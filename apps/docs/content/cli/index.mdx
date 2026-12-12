@@ -1,0 +1,141 @@
+---
+title: The carbon command
+description: Install and update the carbon CLI, manage sessions and Pages, write to Linear, and run commands on other machines.
+sidebar:
+  order: 1
+---
+
+`carbon` is Carbon's command line. You and your agents can start and manage sessions, save drafts, schedule prompts, edit Markdown Pages, work with issues, drive a session's browser, share a dev server, and connect machines. Its main use is letting one agent fan work out into several sessions, each with its own worktree and branch.
+
+Session commands talk to a Carbon server on the same machine. On a Mac, the app starts that server, which keeps running when you quit the window. Linux and headless Macs can run a server too. Use `--machine <name>` to forward supported commands to another connected machine. See [Servers](/cli/servers#work-on-another-machine).
+
+## Install
+
+On a Mac, the Carbon app installs `carbon` for you. Each time it starts, it puts the copy it ships in `~/.local/bin`, along with the skill. Agents in Carbon find it there. To run it from your own terminal, add `~/.local/bin` to your `PATH` if it is not on it already.
+
+Anywhere else, install it with:
+
+```bash
+curl -fsSL https://carbonhq.sh/install.sh | sh
+```
+
+This puts `carbon` (and `carbon-serve`, the server) in `~/.local/bin`. Set `CARBON_INSTALL_DIR` to put them somewhere else. If that directory is not on your `PATH`, the installer says so and prints the line to add.
+
+It also installs the skill that teaches your agents to use `carbon`. See [The skill](#the-skill).
+
+On a machine without the app, a first install goes on to `carbon server install`, which makes the machine a Carbon server. See [Servers](/cli/servers).
+
+Check what you have:
+
+```bash
+carbon --version
+```
+
+`-V` is the short form of `--version`.
+
+## Update
+
+```bash
+carbon update
+```
+
+This finds the newest release and stops if you already have it, so it is safe to run often. Otherwise it installs the new binary over the one you ran, in the same directory, and rewrites the skill.
+
+| Flag | What it does |
+|---|---|
+| `--channel stable` or `--channel beta` | Which releases to take. Beta takes stable releases too. Defaults to the channel this binary came from, so a beta install stays on beta. |
+| `--force` | Install the newest release even if it is the one you have. Repairs a damaged binary. |
+
+Leaving beta does not downgrade you: a beta build stays until a stable release is newer than it. To install one exact release, set `CARBON_VERSION` to its tag, like `CARBON_VERSION=cli-v0.12.1 carbon update --force`.
+
+On a Mac with the Carbon app, `carbon update` does nothing and says so. The CLI comes with the app, so updating the app updates it.
+
+If a background server is installed on this machine, `carbon update` does not restart it, since that stops every running agent. It prints the command that does.
+
+## How it reaches the app
+
+Commands that use Carbon connect to a local socket, normally `~/.carbon/carbon.sock`. Set `CARBON_ENDPOINT` to name a different socket explicitly, including when the server uses a separate `CARBON_HOME` data directory. Remote commands go through this local server's connections; they do not connect the CLI directly to a remote socket. Installation, updates, skill installation and shell completion can run without a server.
+
+Sessions Carbon starts get two things in their environment: `CARBON_SESSION_ID`, naming the session, and `CARBON_ENDPOINT`, naming the app that started it. That is how `carbon` knows which session is calling. From inside a session, a new session is nested under the caller, and `carbon browser` drives the caller's own browser. From your own terminal there is no calling session, so commands that need one take `--session <id>`.
+
+## The skill
+
+```bash
+carbon skill install
+```
+
+Writes the skill to:
+
+- `~/.claude/skills/carbon/SKILL.md`, for Claude Code
+- `~/.codex/skills/carbon/SKILL.md`, for Codex
+- `~/.agents/skills/carbon/SKILL.md`, for pi
+
+The skill is built into the binary, so it always describes the `carbon` you have. The installer and `carbon update` both run `carbon skill install`, so you only need it by hand if a skill file was deleted.
+
+## Shell completion
+
+```bash
+carbon completion zsh > ~/.zfunc/_carbon
+```
+
+Prints a completion script for `bash`, `zsh`, `fish`, `elvish` or `powershell`.
+
+## Commands
+
+Delegated tasks, persisted message delivery and recovery are available with CLI and server 0.13.16 or later. Desktop 0.32.8 bundles that version. On a standalone machine, check `carbon --version`; if the stable channel is older, see [Update](#update) for how to select beta. Update both the CLI and the server that owns the session.
+
+| Command | What it does | Page |
+|---|---|---|
+| `carbon harness` / `carbon model` | Discover availability, capabilities and model settings | [Harnesses and models](/cli/capabilities) |
+| `carbon session` | Start, list, read, wait on, message, answer questions, rename, stop, settle and set aside sessions | [Sessions](/cli/sessions) |
+| `carbon task` | Read a delegated task’s status and result, wait, cancel, or adopt one delegated before an update | [Orchestration](/cli/orchestration#track-a-delegated-task) |
+| `carbon pr` | Watch this session's pull request and get a new turn when checks, reviews or conflicts need it | [Pull request watch](/cli/pull-requests) |
+| `carbon recovery` | Inspect an interruption, resume, retry a confirmed failure or dismiss it | [Recovery](/cli/recovery) |
+| `carbon video` | Save an MP4 to Spaces | [Videos](/using-carbon/spaces#videos) |
+| `carbon draft` | Save a task for later, list drafts, start or remove one | [Drafts](/cli/drafts) |
+| `carbon automation` | Schedule a prompt, then list, edit, run, pause or remove it | [Automations](/cli/automations) |
+| `carbon issue` | Tag sessions, comment on Linear issues and change their status | [Issues](/cli/issues) |
+| `carbon canvas` | Manage the Canvas library, edit documents and control the desktop editor | [Canvas](/cli/canvas) |
+| `carbon pages` | Create slide decks, search and edit Pages, manage attachments and sync Linear documents | [Pages](/cli/pages) |
+| `carbon secret` | Request a one-use secret hand-off for a command, file or browser login | [Secret hand-offs](/cli/secrets) |
+| `carbon browser` | Drive a session's browser: open, read, click, type, screenshot, record | [Browser](/cli/browser) |
+| `carbon share` | Publish a session's dev server as a public link | [Share](/cli/share) |
+| `carbon server` | Make this machine a Carbon server | [Servers](/cli/servers) |
+| `carbon machine` | Manage the machines this server can reach | [Servers](/cli/servers) |
+| `carbon update` | Install the newest release | above |
+| `carbon skill install` | Write the skill for your agents | above |
+| `carbon completion` | Print a shell completion script | above |
+
+For how the session commands fit together, see [Orchestration](/cli/orchestration).
+
+A command group run on its own, like `carbon session`, prints its help. Every command takes `--help` (`-h` for a shorter summary).
+
+Older spellings still work, so scripts and agents with an older skill keep running: `carbon new`, `carbon ls` and `carbon send` are `carbon session new`, `ls` and `send`; `carbon setup` is `carbon server install`; `carbon serve` is `carbon server run`; `carbon share <port>` is `carbon share start <port>`.
+
+## Output and exit codes
+
+Session creation, draft creation and draft start print the new id alone on standard output, and a sentence for you on standard error. So `id=$(carbon session new "…")` captures the id. Pages and secret hand-offs return JSON; `carbon pages read --markdown` prints only the Markdown body.
+
+A failure prints `carbon: <reason>` and exits with 1. A command typed wrong exits with 2 and prints usage.
+
+## When the app and the CLI disagree
+
+The app and the CLI ship separately, so they can drift apart. An older server can still answer commands it understands. When a command needs a version the server cannot handle, it is refused and the message names which side needs updating:
+
+- "this carbon CLI speaks protocol vN, the app speaks vM — run \`carbon update\`" means the CLI is behind. Run `carbon update` and try again.
+- "… — update the Carbon app" means the app is behind. Update the app.
+
+Nothing was created or sent, so retrying after the fix is safe. Updating the app first is the smoother order: the app's next launch updates the CLI too.
+
+## When it cannot reach the app
+
+Three messages distinguish a blocked socket, an absent server and another connection failure:
+
+- **`permission denied reaching Carbon at …`** — the app may well be running. A sandbox, or the permissions on the socket's path, blocked the connection. If the command ran inside a sandbox, run it again with that sandbox lifted for this one command.
+- **`Carbon isn't running. Start the app and try again.`** — no local server is listening at the chosen socket. Open the Mac app, or start the headless server with `carbon server start`.
+- **`could not connect to Carbon at …`** — something else went wrong, and the line says what. It says nothing about whether the app is up.
+
+## Limits
+
+- Commands that use sessions or stored data need a Carbon server running locally. Supported commands can reach its connected machines with `--machine`.
+- Issue comments and status changes write to Linear. GitHub issue tags are supported, but tracker writes use GitHub's own tools. See [Issues](/cli/issues).

@@ -1,0 +1,35 @@
+// The Cloudflare copy of carbonhq.sh, deployed with `pnpm deploy:cloudflare`
+// when Vercel cannot deploy. See CLOUDFLARE.md beside this file.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "carbon-web",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-11-25",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS",
+    // Files that next.config.ts's beforeFiles rewrites land on. Cloudflare serves
+    // a static file before the worker runs, so a rewritten path only finds its
+    // file when the worker is told to look for it; a new one goes in both places.
+    "run_worker_first": ["/design-proposals/carbon-for-designers/figma-style.html", "/.well-known/ard.json"],
+    // Required by run_worker_first, and how Next serves public/ anyway: by exact path.
+    "html_handling": "none",
+    "not_found_handling": "none"
+  },
+  "services": [
+    // Must name this worker. OpenNext reaches the app through it, and so does
+    // proxy.ts, since a worker cannot fetch its own hostname.
+    { "binding": "WORKER_SELF_REFERENCE", "service": "carbon-web" }
+  ],
+  "images": { "binding": "IMAGES" },
+  // Plain settings Vercel holds too. Secrets are stored on the worker itself:
+  // scripts/cloudflare-secrets.mjs.
+  "vars": {
+    "CARBON_GAME_REWARD_INBOX": "crew@carbonhq.sh",
+    "CLOUDFLARE_ACCOUNT_ID": "6ef2f63b419136eed4d57d84700cbc30",
+    "SHOWCASE_R2_BUCKET": "carbon-showcase",
+    "SHOWCASE_PUBLIC_URL": "https://pub-efeffef276894a29a728ccbb1eb53a5a.r2.dev"
+  },
+  "observability": { "enabled": true }
+}

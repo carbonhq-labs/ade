@@ -1,0 +1,102 @@
+.stage {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  perspective: 1400px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+
+.stage[data-dragging] {
+  cursor: grabbing;
+}
+
+.tile {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: var(--tile-w);
+  height: var(--tile-h);
+  margin: calc(var(--tile-h) / -2) 0 0 calc(var(--tile-w) / -2);
+  overflow: hidden;
+  border-radius: calc(var(--tile-h) * 0.045);
+  background: #e6e6e8;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 7%);
+  backface-visibility: hidden;
+  will-change: transform;
+  cursor: pointer;
+  animation: appear 0.3s cubic-bezier(0.65, 0, 0.35, 1) both;
+}
+
+.stage[data-dragging] .tile {
+  cursor: grabbing;
+}
+
+.tile img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+  pointer-events: none;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+/* The reference's paper grain: fine noise multiplied over everything under it. */
+.grain {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.12;
+  mix-blend-mode: multiply;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.95' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.9 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+.panel {
+  container-type: size;
+  --pad: clamp(14px, 5cqh, 72px);
+}
+
+.shot {
+  position: relative;
+  aspect-ratio: 1440 / 900;
+  width: min(calc(100cqw - 2 * var(--pad)), calc((100cqh - 2 * var(--pad)) * 1.6));
+  overflow: hidden;
+  background: #e6e6e8;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 7%);
+  transform-origin: 0 0;
+}
+
+.shot img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+
+.shot iframe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1440px;
+  height: 900px;
+  border: 0;
+  transform-origin: 0 0;
+  background: #fff;
+  transition: opacity 0.3s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tile {
+    animation: none;
+  }
+}

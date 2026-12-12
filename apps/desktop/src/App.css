@@ -1,0 +1,1730 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "./assets/fonts/carbon-sans.css";
+/* Not inside carbon-sans.css: the Canvas agent bundle inlines that file's fonts
+   as base64, and these are 40 MB. */
+@import "./assets/fonts/cjk/carbon-sans-cjk.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+/* Streamdown ships prebuilt classes Tailwind would otherwise never see, since it
+   only scans our own source. Paths are relative to this file. */
+@source "../node_modules/streamdown/dist/*.js";
+
+@custom-variant dark (&:is(.dark *));
+
+/* A sidebar row being reached for — hovered, its menu open, or keyboard focus
+   on one of its buttons — which is when its hover controls show. `:has` rather
+   than `focus-within`, so a row focused by a click doesn't hold them up. */
+@custom-variant row-reached (&:is(:where(.group):hover *, :where(.group)[data-state=open] *, :where(.group):has(:focus-visible) *));
+
+/* Colour is three layers, and which layer a token belongs to is the whole filing
+   system here.
+
+   1. `:root` — what neither the theme nor the mode changes, plus every **alias**.
+   2. `[data-mode="dark|light"]` — the ramp: a lightness per rung, and the veils.
+   3. `[data-theme][data-mode]` — a palette, as thirteen values.
+
+   The aliases are what keep that third block to thirteen. `--card`, `--popover` and
+   `--composer` are all `var(--surface-card)`, so a theme cannot set one and forget
+   another — which is not hypothetical: an earlier pass put a grey composer on a
+   tinted page exactly that way, and only looking at it would have caught it.
+
+   The dark ramp is *derived* — a fixed lightness per rung times a chroma the theme
+   sets at a hue it sets — so a theme that is one hue costs two numbers. Ported
+   themes are not one hue, so they name their rungs outright; both routes end at the
+   same aliases. `--chroma: 0` collapses every `calc()`, which is why Default is
+   exactly the greys it always was rather than a near-grey that rounds well.
+
+   The ramp lives on `[data-mode]` rather than on `:root` on purpose. Both selectors
+   have the same specificity, so a light document matching `:root` too would take any
+   dark token the light block happened to miss — a leak that shows up as one dark
+   card on a light page. index.html hard-codes a `data-mode` in the markup as well as
+   stamping it, so there is no unstamped case for `:root` to have to cover. */
+:root {
+  --radius: 0.625rem;
+  /* fonts.ts reorders these by the reader's languages before first paint. */
+  --carbon-sans-cjk: "Carbon Sans SC", "Carbon Sans TC", "Carbon Sans JP";
+
+  --profile-gray: var(--muted-foreground);
+  --profile-red: #ef4d4d;
+  --profile-orange: #f97316;
+  --profile-green: #14b875;
+  --profile-teal: #05a5b2;
+  --profile-blue: #159de0;
+  --profile-purple: #8b5cf6;
+  --profile-pink: #e83f91;
+
+  /* `transparent`, not a colour, and unconditionally so. The sidebar reads as
+     part of the page rather than as a separate surface, and the honest way to
+     say that is to let the page show through — which also makes it the one
+     token that cannot disagree with a backdrop it is meant to match. */
+  --sidebar: transparent;
+
+  /* Aliases. Everything below is one token wearing several names, so a theme
+     sets the thing and every name follows. */
+  --card: var(--surface-card);
+  --popover: var(--surface-card);
+  /* The composer card's own fill. It was the one raised surface that had to
+     stay a fill — the handoff row was parked behind it and a veil showed the
+     buttons it exists to hide — and it stopped being that when `HandoffRow`
+     started clipping itself. It floats at the window's edge over a transcript
+     that scrolls under it, so it takes `--veil-float` like a menu does. Still
+     its own name: the composer is not a popover, and the next change to
+     floating surfaces should not have to wonder whether it wanted that too. */
+  --composer: var(--surface-card);
+  /* The composer's `/`, `@` and `#` picker. A popover by every other measure,
+     and it takes its own name for one reason: it is the tallest floating
+     surface in the app, so the wash that reads as glass on a menu covers a
+     third of the transcript here and reads as a smear of it. `--veil-panel`
+     under glass rather than `--veil-float`; the same fill as every other
+     surface off it. */
+  --picker: var(--surface-card);
+  /* Not an alias any more, and set per ramp instead — see either `[data-mode]`
+     block. Dark takes `--muted` as it always did; light takes the card colour,
+     because on a near-white page a grey fill reads as a disabled control rather
+     than as the second action beside a filled one. Both sides still resolve
+     through the palette's own tokens, so a ported theme gets its own white. */
+  --accent: var(--muted);
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --secondary-foreground: var(--foreground);
+  --accent-foreground: var(--foreground);
+  --sidebar-foreground: var(--foreground);
+  /* What a filled button is, which is not always what `--primary` is. The two
+     part company wherever the palette's primary is a *colour* rather than a
+     dark rung: Send is the app's one branded control and wears it, and every
+     other filled button — Confirm, Merge, a notice's Answer — is the plain
+     dark button a light page expects. Aliased, so a palette that never splits
+     them writes nothing. */
+  --button-primary: var(--primary);
+  --button-primary-foreground: var(--primary-foreground);
+  /* The mark saying which session row and which tab are current. **Not**
+     `var(--muted)`, which it was, and that alias is the whole of a bug worth
+     writing down: under glass the transparency block swaps this for a veil, and
+     flat — which is every light window in fullscreen — it kept falling back to
+     `--muted`. So the two drawings of the app disagreed about how strongly a
+     selected row is marked, and every attempt to tune the veil moved one of them
+     and not the other. `--surface-selected` is set per ramp to the value its
+     veil composites to, so windowed and fullscreen land in the same place. */
+  --sidebar-accent: var(--surface-selected);
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-ring: var(--ring);
+
+  /* What the app paints edge to edge, behind every surface — the thing the
+     translucent fills composite against. Two stops rather than one colour, so a
+     flat backdrop and a gradient are the same code path: a flat theme is a
+     gradient whose ends agree, and `body` never has to ask which kind it has.
+     Belongs to the theme, deliberately — a backdrop the reader picked
+     separately could not reach `--composer`, which has to stay an opaque fill. */
+  --backdrop-top: var(--background);
+  --backdrop-bottom: var(--background);
+
+  /* The whole of the vibrancy dial. The macOS material behind the window
+     already blurs and dims what it shows, so this alone decides how much of the
+     wallpaper survives — and because it is applied to the stops above rather
+     than to a colour of its own, a theme tints the glass instead of being
+     ignored on the one platform that has any. */
+  --vibrancy-alpha: 80%;
+
+  /* The merge button, and nothing else — the one thing here that is neither the
+     theme's nor the mode's. GitHub's own green: this is the one control that
+     acts on GitHub, and matching the colour it has there is most of what makes
+     it recognisable as the same button. A ported theme does not get to repaint
+     it, because the colour is the meaning. */
+  --accent-merge: oklch(0.546 0.139 149);
+  --accent-merge-hover: oklch(0.617 0.152 149);
+  --accent-merge-foreground: oklch(0.985 0 0);
+  /* The seam in the split merge button, as a whole shadow rather than a colour
+     so the blur travels with it. Light, not dark: a dark line on a green fill
+     reads as a gap cut through the button, which is what a black-looking stroke
+     between the two halves was. The 1px blur softens it from a drawn rule into
+     an edge catching light, which is what GitHub's own divider reads as. */
+  --accent-merge-seam: inset 1px 0 1px oklch(1 0 0 / 10%);
+  /* The rail's update button. Fixed like merge, since a waiting update has to
+     read as one whatever the palette; dark enough to carry white in both modes. */
+  --accent-update: #398fff;
+  --accent-update-foreground: oklch(0.985 0 0);
+}
+
+/* The dark ramp, and Default's palette in the same breath — Default *is* the
+   derived ramp at hue 0 and chroma 0, so it needs no block of its own.
+
+   Multipliers taper at both ends. Chroma that reads as colour at `--card` reads as
+   a tint on the near-white foreground, and text faintly carrying the theme's hue
+   looks like a rendering fault rather than a palette. */
+[data-mode="dark"] {
+  --hue: 0;
+  --chroma: 0;
+
+  --background: oklch(0.145 calc(var(--chroma) * 0.8) var(--hue));
+  --foreground: oklch(0.985 calc(var(--chroma) * 0.12) var(--hue));
+  --surface-card: oklch(0.205 calc(var(--chroma) * 1) var(--hue));
+  /* Not part of the shadcn set. Sits between `--background` and `--card` for
+     tool-call and code chrome that must read as inset rather than as a floating
+     card. The light ramp puts it on the far side of `--background` instead, and
+     that reordering is the point rather than a slip — see the note there. */
+  --surface-raised: oklch(0.19 calc(var(--chroma) * 0.9) var(--hue));
+  --muted: oklch(0.269 calc(var(--chroma) * 1.1) var(--hue));
+  /* What it has always been. The light ramp is where this stops being `--muted`. */
+  --secondary: var(--muted);
+  /* A mix rather than a rung, so a ported palette gets one without declaring it
+     — this is the flat twin of `--veil-selected`, and a literal here would be a
+     neutral grey sitting in Catppuccin's selected row. 15% lands within a
+     rounding error of the `--muted` this used to alias, so dark is unmoved. */
+  --surface-selected: color-mix(in oklab, var(--foreground) 15%, var(--background));
+  --muted-foreground: oklch(0.708 calc(var(--chroma) * 0.9) var(--hue));
+  --primary: oklch(0.922 calc(var(--chroma) * 0.25) var(--hue));
+  --primary-foreground: oklch(0.205 calc(var(--chroma) * 1) var(--hue));
+  --ring: oklch(0.556 calc(var(--chroma) * 1) var(--hue));
+  --destructive: oklch(0.704 0.191 22.216);
+  /* The green, and `--destructive` is the other half of it: added lines against
+     removed ones, an open pull request, an unread session. One value under one
+     name because it was three Tailwind classes under none — `emerald-400` in the
+     transcript, `emerald-500` in the panels and on the sidebar's rail — and a
+     literal cannot flip with the mode, so every one of them went from readable
+     to invisible on a light page (1.6:1 and 2.3:1 measured, against the 4.5 a
+     coloured word needs). Lightness matched to `--destructive` rather than to
+     the Tailwind step it replaces: the pair is read side by side in a diff, and
+     one being lighter than the other reads as emphasis nobody meant. */
+  --accent-add: oklch(0.7 0.15 163);
+  /* A merged pull request, GitHub's purple. Its own token for `--accent-add`'s
+     reason and no other — `purple-500` is legible on both pages, but a literal
+     left beside two tokens is the one the next glyph gets copied from. */
+  --accent-merged: oklch(0.63 0.23 304);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --sidebar-border: oklch(1 0 0 / 8%);
+  /* Hairlines, a two-step ramp beside `--border`. These edge chrome that should
+     read as a seam rather than a drawn rule — the composer card, the picker
+     frame, attachment tiles. They were written inline as white until light mode
+     arrived and a white hairline on a white page turned out to be no hairline. */
+  --hairline: oklch(1 0 0 / 6%);
+  --hairline-strong: oklch(1 0 0 / 8%);
+  --tab-edge-top: color-mix(in oklab, var(--foreground) 18%, transparent);
+  --tab-edge-side: color-mix(in oklab, var(--foreground) 8%, transparent);
+
+  --accent-thinking: oklch(0.62 0.04 264);
+  /* A slash command, wherever one is shown as text. Carries far more chroma
+     than `--accent-thinking` because it marks a word inside a run of ordinary
+     prose rather than tinting a whole row — at 0.04 it would read as grey
+     against the foreground beside it. Light for a yellow (0.82): the hue peaks
+     bright, so a darker one turns olive rather than reading as gold. */
+  --accent-command: oklch(0.82 0.13 90);
+  /* A file mention. Paired with `--accent-command` and deliberately far from it
+     in hue — the two can sit in one sentence (`/review @src/lib/slash.ts`), so
+     they have to be told apart at a glance rather than read as one run. Same
+     lightness and chroma, so neither outranks the other. */
+  --accent-mention: oklch(0.82 0.13 230);
+  /* An issue tag. The third token that can share one sentence with the other
+     two (`/review #DRA-53 @src/lib/issue.ts`), so it takes the same lightness
+     and chroma and a hue as far from both as the wheel allows — violet, which
+     is also what every issue tracker's own links are, so the tag reads as one
+     before it is read as a word. */
+  --accent-issue: oklch(0.82 0.13 310);
+  /* A session tag. The fourth that can share one sentence with the rest
+     (`/review &Fix login (…) #DRA-53 @src/lib/issue.ts`), so it takes the same
+     lightness and chroma and the last hue the wheel has room for: red is
+     `--destructive`'s and the two ends of the remaining gap are 70° from
+     command and from mention alike, which is the spacing those two already
+     keep. It lands on `--accent-add`'s hue, and that is a collision only on
+     paper — additions are drawn in diffs and on the sidebar rail, never inside
+     a run of prompt text, so the two are never read side by side. */
+  --accent-session: oklch(0.82 0.13 160);
+  /* An MCP server mention. Orange, between `--destructive` and command,
+     the one gap left wide enough to read apart from both in a sentence. */
+  --accent-mcp: oklch(0.82 0.13 55);
+
+  /* What a raised surface becomes under transparency: a veil rather than a
+     fill. White here, black in light — a white veil on a light page is
+     invisible, which is the single thing that makes light mode more than an
+     inverted ramp. Percentages do not carry over unchanged — the same alpha
+     moves fewer perceptual steps over a near-white page than over a near-black
+     one — so `--veil-strong` is tuned per mode; see the light block. The
+     arithmetic behind these three is in the transparency block. */
+  /* A well: the track a segmented control's thumb slides in, and anything else
+     that has to read as cut *into* the surface it sits on. A black scrim in
+     both modes, and that is the whole point of it being its own token —
+     `--surface-raised` is a white veil on glass, so a track built from it came
+     out lighter than the menu around it and the recess read as a raised strip.
+     Nothing above a floating surface can be described by adding light to it. */
+  --surface-well: oklch(0 0 0 / 22%);
+  /* The frame the sheets sit in. The well's scrim to start with, kept apart so
+     a palette whose page is already near black can deepen it without deepening
+     every segmented control's track too. */
+  --surface-frame: oklch(0 0 0 / 22%);
+  /* A veil the sheets lay over the page. None by default: the page itself is
+     the sheet, and the frame is what is drawn around it. */
+  --surface-sheet: transparent;
+  /* What rides in a well: the thumb of a segmented control. Mixed off
+     `--surface-card` rather than named, so a ported palette gets one without
+     declaring it — and light rather than equal, because a thumb at the menu's
+     own colour is only as visible as the scrim under it is deep, and deepening
+     the scrim to fix that darkens the whole control instead. */
+  --surface-thumb: color-mix(in oklab, oklch(1 0 0) 16%, var(--surface-card));
+  --veil-card: oklch(1 0 0 / 5.5%);
+  --veil-raised: oklch(1 0 0 / 4%);
+  --veil-strong: oklch(1 0 0 / 11.5%);
+  /* Equal to `--veil-strong` here, and a separate token anyway: the two say
+     different things — "this row is current" against "this is a filled chip" —
+     and on a light page they need different numbers to say them. See the light
+     ramp for what pulled them apart. */
+  --veil-selected: oklch(1 0 0 / 11.5%);
+  /* Floating surfaces take a wash of their own colour, not a veil of white.
+     The other three sit *in* the page, so "the page plus a little light" is
+     what raised means there; a menu sits *over* it, and 5.5% white over the
+     page is the page again with menu text on top of it.
+
+     The number has to be this low to read as glass at all, and the arithmetic
+     is why: a card transmits ~95% of what is behind it, and what is behind a
+     menu is already the backdrop at 80%. At 86% only ~3% of the desktop
+     reached the eye and the menu was a slab. At 62% it is ~8%, which is a
+     surface you can see through. It is only readable because the primitives
+     blur their backdrop — see `backdrop-blur` on the menu, dialog and tooltip
+     frames, which is what stops the transcript showing through the words. */
+  --veil-float: color-mix(in oklab, var(--surface-card) 62%, transparent);
+
+  /* Above the float, below a slab, and the difference from the number over it
+     is area. A menu is a few rows over a fixed strip of page; the picker is
+     fourteen rems of list over a live transcript, so at 62% the words behind it
+     move under the words in it and the blur that hides them reads as a smear
+     rather than as glass. Both ends were looked at on screen: 62% read as
+     blurry, 88% read as a slab, and this sits between them — the surface still
+     transmits, and nothing behind it resolves. */
+  --veil-panel: color-mix(in oklab, var(--surface-card) 76%, transparent);
+
+  /* Enough to lift a filled button off the surface and no more: on a dark
+     palette a filled button and its background are two flat fields, and without
+     this the only thing saying "button" is the fill itself. Straight down, no
+     spread — a shadow with an offset in x reads as a light source the rest of
+     the app doesn't have. */
+  --shadow-button: 0 1px 4px oklch(0 0 0 / 45%);
+  /* The panes' sheet under the titlebar: the button's shadow turned upward,
+     since the strip is what sits behind it. */
+  --shadow-sheet: 0 0 0 1px var(--hairline);
+
+  /* A surface floating at the window's edge — the composer, and whatever else
+     comes to want one. `none` in dark on purpose: depth there is carried by the
+     surface being lighter than the page, and a shadow under a dark card falls on
+     something already darker than itself and shows nothing. It is the light ramp
+     that needs this, where every surface is within a few percent of white and a
+     shadow is the only thing left that can say "above". */
+  --shadow-surface: none;
+  /* The edge of that same floating surface, and the exact twin of the shadow
+     above: the two say "above" in the two modes, and never both at once. A
+     hairline here because dark's floating surface is glass — `--veil-float` is
+     62% of a colour a few percent off the page — so being lighter than the
+     transcript is not on its own enough to draw the box. Light takes the shadow
+     and no edge; see the note there. */
+  --edge-surface: var(--hairline);
+  /* The same idea one step down, for a surface that sits *in* the page rather
+     than floating over it — the user's own message bubble, and whatever else
+     wants separating from the transcript without claiming to hover above it. The
+     split is `--veil-card` against `--veil-float` read in shadows: what a surface
+     means decides which it takes. `none` in dark for `--shadow-surface`'s reason. */
+  --shadow-card: none;
+  /* A raised surface that draws its own edge, so it takes no border. Dark has
+     no drop to cast, so this is the hairline alone. */
+  --shadow-ring: 0 0 0 1px var(--border);
+}
+
+/* The light ramp. Not an inversion of the one above: the rungs reorder rather than
+   flip, and `--surface-raised` is the one that moves furthest — it crosses to the
+   other side of `--background`, because a box that has to read as cut into a
+   near-white page can only go down. The accents move a long way down in lightness
+   too, since a 0.82 yellow on a white page is a highlighter mark, not a word.
+
+   Default is this ramp, at hue 0 and chroma 0 — the same bargain the dark block
+   makes — so these numbers are the ones almost every reader in light mode is
+   looking at, not a fallback nothing reaches. The two ported themes name their own
+   rungs over the top of it. */
+[data-mode="light"] {
+  --profile-orange: #e5660c;
+  --profile-green: #0e9f63;
+  --profile-teal: #0496a2;
+  --profile-blue: #0e8fd0;
+  --hue: 0;
+  --chroma: 0;
+
+  /* Not white, deliberately, and this is the rung that gets asked about: the card
+     is white, so the page has to be the thing it sits on. A white page and a white
+     card are one surface, and every panel edge in the app then has to be drawn as
+     a border rather than read as a step. Far enough down to be a step, far enough
+     up to still read as paper. */
+  --background: oklch(0.965 calc(var(--chroma) * 0.4) var(--hue));
+  --foreground: oklch(0.22 calc(var(--chroma) * 0.5) var(--hue));
+  --surface-card: oklch(1 calc(var(--chroma) * 0.2) var(--hue));
+  /* The rung that reorders hardest, and the clearest case of light being a
+     second palette rather than an inverted one. Its job is to read as cut *into*
+     the page — every use is a `<pre>` of tool arguments or output — and on a
+     near-white page the only direction that reads as inset is down. So in dark
+     it sits between the background and the card, and here it sits below the
+     background, on the far side of it from the card. */
+  --surface-raised: oklch(0.94 calc(var(--chroma) * 0.3) var(--hue));
+  --muted: oklch(0.92 calc(var(--chroma) * 0.5) var(--hue));
+  /* The card colour, not `--muted` — this is the one rung that reorders for the
+     same reason `--surface-raised` does. Dark builds a secondary button by adding
+     light to the page; here there is none left to add, so the fill goes the other
+     way and becomes the lightest surface the palette has, with `--shadow-surface`
+     under it doing the separating. A grey fill on a near-white page is what
+     `disabled` already looks like, and having both say the same thing is the
+     whole of why this moved. `var()`, not `oklch(1 0 0)`, so Latte gets its own
+     `base` and Gruvbox its own `bg0_h` rather than a white neither palette has. */
+  --secondary: var(--surface-card);
+  /* 10%, and the number is chosen to composite to the same colour `--veil-selected`
+     does over this page — L 0.891 either way. That equality is the point: a
+     selected row must not change weight when the window goes fullscreen. */
+  --surface-selected: color-mix(in oklab, var(--foreground) 10%, var(--background));
+  --muted-foreground: oklch(0.52 calc(var(--chroma) * 0.7) var(--hue));
+  --primary: oklch(0.28 calc(var(--chroma) * 0.5) var(--hue));
+  --primary-foreground: oklch(0.99 calc(var(--chroma) * 0.1) var(--hue));
+  --ring: oklch(0.62 calc(var(--chroma) * 0.9) var(--hue));
+  --destructive: oklch(0.55 0.2 25);
+  /* Two rungs below dark's, and the chroma comes down with it — green is where
+     sRGB runs out soonest, so asking for dark's 0.15 here only gets it clipped
+     back to about this anyway, and naming the value that survives is what keeps
+     the swatch honest. 0.02 under `--destructive` in lightness rather than level
+     with it: WCAG weights green far above red, so the pair reads balanced at
+     equal OKLCh lightness and the green would be the one to fall short. */
+  /* Lightened from 0.53/0.114, which sat exactly on the 4.5:1 floor and read as a
+     forest green rather than as the app's own. The chroma rises with the
+     lightness on purpose: green loses its colour fast as it lightens, and 0.575
+     at the old chroma is a grey-green.
+
+     **0.174 is the display-P3 ceiling at this lightness and hue, not an sRGB
+     one, and that is a deliberate reversal.** The value here was 0.12, picked
+     as the most chroma that survives *sRGB* (0.1265, measured) so that what is
+     written is what is drawn. But every Mac this ships on has a P3 panel, and
+     against one the sRGB ceiling is visibly the duller green — the gamut was
+     costing the colour on the only display anybody sees it on. So the ceiling
+     named is P3's, measured the same way by bisection, and an sRGB display
+     clips it back to ~0.127, which is the value that used to be written here.
+     Cost, stated twice over: the swatch is no longer literally what an sRGB
+     screen draws, and 3.72:1 against the page is under AA for normal text.
+     Every use is a mark beside a word — a check, a `+2535`, a state label whose
+     meaning is also in its text — rather than the only carrier of anything. */
+  --accent-add: oklch(0.585 0.174 163);
+  --accent-merged: oklch(0.56 0.2 304);
+  --border: oklch(0 0 0 / 10%);
+  --input: oklch(0 0 0 / 14%);
+  --sidebar-border: oklch(0 0 0 / 8%);
+  /* Half again over dark's 6/8, and for the reason every alpha in this block is
+     larger than its twin: the same coverage over a near-white page moves fewer
+     perceptual steps than over a near-black one. At 6% the composer and the
+     picker frame had, for practical purposes, no edge at all — the surfaces read
+     as a lighter patch of page rather than as something with a boundary. */
+  --hairline: oklch(0 0 0 / 9%);
+  --hairline-strong: oklch(0 0 0 / 13%);
+
+  /* The trio drops a full 0.27 from dark's 0.82, and the hues move with it — a
+     yellow this dark turns olive at 90, so it slides to 75 to stay gold, and the
+     blue gains chroma because a light page eats saturation the way a dark one
+     eats lightness. Tuned against the page rather than mirrored: they clear
+     4.5:1 on `--background`, the floor for a coloured word inside ordinary
+     prose. One lightness, so no tag outranks another.
+
+     Yellow is the exception, and deliberately. At the trio's own L 0.55 it
+     measures `#9d6400` — a brown, and the one colour here that is spent on
+     *attention* as much as on prose: it is the sidebar rail's "this session
+     wants you" mark and the spawned rail's asking title, where a brown reads
+     as a row already dealt with. Yellow's gamut peaks bright, so there is no
+     saturated gold at 4.5:1 — the choice is a gold nobody reads as gold or a
+     gold under the floor, and for a mark whose job is to be found the second
+     is the honest trade. 2.98:1 on the page, stated rather than glossed. */
+  --accent-thinking: oklch(0.55 0.05 264);
+  --accent-command: oklch(0.65 0.14 78);
+  --accent-mention: oklch(0.55 0.16 245);
+  /* Missing here until light mode had a page to be looked at on: the dark ramp
+     declared it, no palette block did, and a token no block sets resolves to
+     nothing at all — so an issue tag drew as plain prose in every ported light
+     palette alike, and nothing said why. Violet at the trio's own lightness. */
+  --accent-issue: oklch(0.55 0.16 310);
+  /* Teal at the same lightness, for the dark ramp's reason. Declared here as
+     well as there because a token no block sets resolves to nothing at all,
+     which is how the issue tag spent a while drawing as plain prose on every
+     light palette with nothing saying why. */
+  --accent-session: oklch(0.55 0.16 160);
+  --accent-mcp: oklch(0.6 0.15 50);
+
+  /* Far shallower than dark's 22%: the same scrim over a near-white surface
+     reads as a hole rather than a recess. */
+  --surface-well: oklch(0 0 0 / 7%);
+  --surface-frame: oklch(0 0 0 / 7%);
+  --surface-sheet: transparent;
+  /* The card colour itself. It is already near-white, so lightening it further
+     has nowhere to go — here the scrim under the thumb is what separates the
+     two, which is the same trick read from the other end. */
+  --surface-thumb: var(--surface-card);
+  /* White, and heavily so — the one number that decides whether light mode is a
+     second palette or an inverted one.
+
+     Black was tried first, on the reasoning that a white veil over a light page
+     is invisible. True of dark's 5.5%, and the wrong conclusion: what a light
+     page needs is not a *different colour* of veil but far more of the same one.
+     At 4% black a card came out darker than the page it sits on, which reads as
+     a well rather than a card — and it disagreed with this app's own flat
+     drawing of itself, since light always goes flat in fullscreen and there a
+     card is `--surface-card`, pure white. Windowed and fullscreen looked like
+     two different products. At 60% white the card is white with the backdrop
+     showing faintly through it, which is the same sentence dark's veil says.
+
+     `--veil-raised` stays black, and that pair is the rule rather than an
+     exception to it: a veil that means *raised* goes white here, one that means
+     *inset or highlighted* goes black — the direction each has to move in on a
+     page this bright. `--surface-well` was already black in both modes for
+     exactly this reason, and this is that observation applied to the rest. */
+  --veil-card: oklch(1 0 0 / 60%);
+  --veil-raised: oklch(0 0 0 / 4%);
+  /* 10%, against dark's 11.5%, because the percentages are not the whole story:
+     the same alpha over a near-white page moves fewer perceptual steps than over
+     a near-black one. Measured on the picker's own highlight — 8% black gave 19
+     levels of separation where dark's white veil gives 28. */
+  --veil-strong: oklch(0 0 0 / 10%);
+  /* Equal to `--veil-strong` today, and a separate token anyway — the two answer
+     different questions and only happen to agree. This one says *which row is
+     current*: the selected session, the active tab in either tab row. That is a
+     standing mark on a row the reader keeps coming back to, where `--veil-strong`
+     fills keycaps, inline code and the highlight tracking the arrow keys down a
+     picker — none of which outlive a glance. The split earned itself on the way
+     here: 20% and 12% were both tried for the row, and each left the picker's
+     moving highlight reading as a slab while one value served both.
+
+     Paired with `--surface-selected` above: both land on L 0.891 over this page,
+     so the mark does not change weight when the window goes fullscreen and the
+     veils come off. Hover is `/50` of this, so whatever is chosen here is halved
+     before the case that needs it most. */
+  --veil-selected: oklch(0 0 0 / 10%);
+  /* Tighter than dark's 62%: what shows through a light surface is a bright
+     desktop, and the same alpha reads as a washed-out surface rather than a
+     glass one. */
+  --veil-float: color-mix(in oklab, var(--surface-card) 74%, transparent);
+  /* Tighter than dark's 88% for the same reason this ramp's float is tighter
+     than dark's: a bright desktop through a light surface washes it out. */
+  --veil-panel: color-mix(in oklab, var(--surface-card) 84%, transparent);
+
+  /* Far lighter than dark's 45%. A shadow that reads as depth against near-black
+     reads as dirt against near-white. */
+  --shadow-button: 0 1px 3px oklch(0 0 0 / 12%);
+  --shadow-sheet: 0 0 0 1px var(--hairline), 0 -1px 3px oklch(0 0 0 / 5%);
+  /* The lit titlebar tab carries the sheet's edge round it, feet included:
+     the hairline as its border and the sheet's soft upward drop as a
+     `drop-shadow`, which follows the flared feet. WebKit rounds a
+     drop-shadow's blur to whole pixels, so 1px and 2px read as the sheet's 3px. */
+  --tab-shadow: drop-shadow(0 0 1px oklch(0 0 0 / 4%)) drop-shadow(0 -1px 2px oklch(0 0 0 / 4%));
+  --tab-edge-top: var(--hairline);
+  --tab-edge-side: var(--hairline);
+  --tab-edge-foot: var(--hairline);
+
+  /* GitHub's green, one rung up. The pair in `:root` is GitHub's *dark* button
+     and it is the one thing there that is neither the theme's nor the mode's —
+     but GitHub ships two greens of its own for the same reason this block
+     exists, and a fill tuned to sit on near-black is a slab on near-white. Still
+     not a theme's to repaint: this is the mode answering, and a ported palette
+     reaches neither. Cost, stated: white on this is 3.84:1 rather than the
+     4.64:1 the darker green gave, so the label is under AA for normal text. The
+     button carries an icon and is the widest control on the pane, which is what
+     makes that a trade rather than a regression — but it is the number to put
+     back first if the button ever loses the icon. */
+  --accent-merge: oklch(0.59 0.155 149);
+  --accent-merge-hover: oklch(0.655 0.165 149);
+  /* Where dark has `none`. Crisp rather than soft, and the rule that makes it so
+     is blur no wider than the offset that carries it — the two stops below are
+     1/2 and 4/4. A shadow whose blur runs three or four times its offset, which
+     is what `shadow-md` and every "elevation" scale are built from, spreads into
+     a halo the surface appears to be lit by rather than an edge it casts. Two
+     softer versions were tried on the composer and both read that way. The tight
+     stop draws the lip; the second, pulled back by its spread, is the only part
+     that says how far above the transcript the card sits. */
+  --shadow-surface:
+    0 1px 1px oklch(0 0 1 / 8%), 0 1px 1px oklch(0 0 0 / 10%), 0 1px 4px oklch(0 0 0 / 8%);
+  /* Transparent, where dark carries a hairline. The shadow above already draws
+     the lip, and a border under it is a second line saying the same thing — read
+     together they double the edge and the crispness the shadow was tuned for is
+     what makes that show. Transparent rather than absent so the border-width
+     stays 1px in both modes: focus swaps the colour in and nothing reflows. */
+  --edge-surface: transparent;
+  /* Lighter and a shade softer than the one above, and both halves are needed:
+     the composer's shadow read as an edge cut under the bubble, because a bubble
+     is not lifted off the page the way a bar at the window's edge is. So the
+     alphas come down to roughly a third, and the blur is let out past the offset
+     that carries it — the exact thing `--shadow-surface` refuses to do, since
+     what reads as a halo on something floating reads as air on something resting.
+     Same two-stop shape, so the two are recognisably one family. */
+  --shadow-card: 0 1px 1px oklch(0 0 1 / 4%), 0 1px 1px oklch(0 0 0 / 6%), 0 1px 4px oklch(0 0 0 / 4%);
+  /* Two hairline rings, a lit top edge and a short drop: first the picked row
+     in Attach project, now the What's new card too. */
+  --shadow-ring: 0 0 0 1px #0000000a, 0 0.85px 0.5px 0 #fff inset, 0 1px 2px 0 #00000017,
+    0 0 0 1px #0000000f;
+
+  /* Below dark's 80%, and it took fixing a bug to get here. An NSVisualEffectView
+     follows the *system* appearance rather than `data-mode`, so a light palette on
+     a Mac set to Dark used to composite over a dark blur: the missing fifth dulled
+     the whole page, which stopped reading as paper and started reading as a grey
+     no token in this block names. 92% bought that back by letting almost none of
+     the desktop through — a window that had given up being glass to avoid looking
+     wrong.
+
+     [useGlass](src/hooks/useGlass.ts) now gives the material the app's own
+     appearance, so the blur is light whenever the palette is, and the number is
+     free to describe the look rather than defend against the mismatch.
+
+     Lower than dark rather than level with it, because the two ramps are not
+     asking the same thing of the same amount. What survives here is a *light*
+     blur under a near-white page, so the desktop reads as a tint on paper; the
+     same fraction under dark's near-black reads as the wallpaper itself. Light
+     needs more of it through before the window looks like glass at all. Still
+     short of 100 for the reason it always was: some of the desktop has to
+     survive, or the veils above have nothing to sit on. */
+  --vibrancy-alpha: 70%;
+}
+
+/* Default's light palette, and the one block that breaks the filing system's own
+   rule — Default *is* the ramp, at hue 0 and chroma 0, so it has never needed a
+   block of its own.
+
+   It needs one now because the tint does not fit the ramp's shape. Rungs there are
+   derived as `chroma * <multiplier>`, and no single chroma produces these: the page
+   wants 0.012 at a multiplier of 0.4 where `--primary` wants 0.17 at 0.5, which is
+   not a tinted neutral at all but a real blue. Setting `--hue`/`--chroma` on
+   `[data-mode="light"]` would also have reached every token a *ported* palette
+   leaves alone, so Latte and Gruvbox light would have taken a cool veil and a cool
+   selected row neither theme asked for. A block keeps all of it here.
+
+   Dark's block carries one token and nothing else — the ramp is untouched in both
+   modes, so it is still what a ported theme falls through to. */
+[data-theme="default"][data-mode="dark"] {
+  /* Every dark palette now names its own, and that is the point rather than the
+     value: how much wallpaper a page can give up before it stops reading as a
+     page depends on the page, so one number for all five is a number tuned for
+     none of them. The ramp's 80% stays as what a *ported* palette falls through
+     to, and every shipping palette names a value here instead. */
+  --vibrancy-alpha: 80%;
+  /* The page is near black with no hue, so the ramp's 22% moved it by a shade
+     nobody could see and the sheet read as the frame. */
+  --surface-frame: oklch(0 0 0 / 45%);
+  /* Darkening alone runs out of room this near black, so the sheet rises too. */
+  --surface-sheet: oklch(1 0 0 / 6%);
+  /* The opaque ladder rises with it, for fullscreen where there is no glass:
+     the ramp's card is the page plus a 5.5% veil, which is the sheet's own
+     colour now, so the bubble and composer sank into it. Glass needs nothing,
+     since its veils stack on the sheet's. */
+  --surface-card: oklch(0.3 0 0);
+  --surface-raised: oklch(0.25 0 0);
+  /* Keycaps and inline code ride on cards, so this stays a step above them. */
+  --muted: oklch(0.36 0 0);
+}
+
+/* On glass the frame's scrim already reads against the desktop showing through,
+   and a white veil on the sheet only greys the glass. Three attributes, so it
+   outweighs the palette block above. */
+[data-theme="default"][data-mode="dark"][data-transparency] {
+  --surface-sheet: transparent;
+}
+
+[data-theme="default"][data-mode="light"] {
+  --background: oklch(0.965 0.012 250);
+  --surface-raised: oklch(0.94 0.01 250);
+  /* L 1 admits no chroma at all — `oklch(1 0.01 250)` leaves sRGB and clips, so
+     the cool tint written there never reached the screen. 0.004 is the most this
+     hue carries at 0.99, and naming the value that survives is what keeps the
+     swatch honest. Chasing the full 0.01 means dropping to L 0.978, which closes
+     the card's step above the page to almost nothing — the one thing this rung
+     cannot give up. */
+  --surface-card: oklch(0.99 0.004 250);
+  --muted: oklch(0.92 0.01 250);
+  --muted-foreground: oklch(0.52 0.01 250);
+  --foreground: oklch(0.22 0.01 250);
+  --primary: oklch(0.65 0.17 250);
+  --primary-foreground: oklch(0.99 0 0);
+  /* The one palette that splits the two. This blue is the app's mark and reads
+     as one on Send; spent on every filled button it becomes the page's loudest
+     colour, worn by controls that are only the second thing on their row. So
+     buttons take the light ramp's own primary — L 0.28, the near-black a light
+     page expects — carrying this palette's tint rather than a flat grey. */
+  --button-primary: oklch(0.28 0.01 250);
+  --button-primary-foreground: var(--surface-card);
+  /* The primary blue itself, at 5.45:1 against the page. It was `oklch(0.8 0.01
+     250)`, which measured 3.03:1 — sitting exactly on the floor a non-text
+     indicator may not go below, where the ramp's own grey ring gives 8.67. A
+     focus ring is the one mark that has to be found rather than noticed. */
+  --ring: var(--primary);
+  --destructive: oklch(0.55 0.2 25);
+  /* Kept in step with the light ramp's own, above, where the reasoning for
+     yellow leaving the trio's lightness is written out. */
+  --accent-command: oklch(0.65 0.14 78);
+  --accent-mention: oklch(0.55 0.16 245);
+  --accent-thinking: oklch(0.55 0.05 264);
+  --surface-selected: oklch(0.9 0.012 250);
+  --vibrancy-alpha: 60%;
+  /* Matched to `--surface-card` above, and clipped the same way before it: this
+     is what the card *becomes* under transparency, so the two have to composite
+     to one colour or a card changes hue when the window goes fullscreen. */
+  --veil-card: oklch(0.99 0.004 250 / 60%);
+  /* Mixed off `--foreground` rather than named, which is `--surface-selected`'s
+     own idiom three lines up and gets the hue for free. These carried the ramp's
+     alphas over a *light* grey-blue ink, and the pair quietly halved all three —
+     10% of L 0.52 moves a near-white page barely half as far as 10% of black. The
+     alphas here are the ones that land back on what the light ramp was tuned to
+     (1.09 / 1.26 / 1.26 against its 1.09 / 1.25 / 1.25). Worth restoring rather
+     than accepting, since `--veil-strong` is the picker's arrow-key highlight and
+     `--veil-selected` says which session row is current — both are marks that have
+     to be found rather than noticed. */
+  --veil-raised: color-mix(in oklab, var(--foreground) 4.5%, transparent);
+  --veil-strong: color-mix(in oklab, var(--foreground) 11.5%, transparent);
+  --veil-selected: color-mix(in oklab, var(--foreground) 11.5%, transparent);
+
+  [aria-label="Settings"] [role="tab"][aria-selected="true"] {
+    background-color: color-mix(in oklab, var(--sidebar-accent) 80%, transparent);
+  }
+
+  .bg-secondary:hover {
+    background-color: color-mix(in oklch, var(--secondary), var(--foreground) 2%);
+  }
+
+  .bg-secondary[aria-expanded="true"] {
+    background-color: var(--secondary);
+  }
+
+  /* This is the one palette that *fills* the bubble, and it is what makes the
+     tags a problem here and nowhere else. */
+  .user-bubble {
+    background: var(--primary);
+    color: var(--primary-foreground);
+    box-shadow: none;
+
+    /* **The bubble is a dark surface as far as a tag is concerned**, whatever
+       mode the window is in — a saturated fill with near-white prose on it — so
+       the runs inside it take dark mode's answer and not this palette's: light
+       and saturated, where the light palette's own accents are mid-tone and sink
+       into it. They were flattened to `inherit` once and boxed on a white fill
+       twice, and all three cost the same thing: the one surface where colour
+       says which kind of thing a word is, saying nothing.
+
+       **Two hues are rotated, and that is what actually fixed it.** Lightness
+       and chroma cannot separate a hue from itself: session reads here because
+       it is 90° off the fill, where mention at 245 and issue at 310 sat 5° and
+       60° off a hue-250 blue and stayed weak however bright they were drawn. So
+       mention goes to cyan and issue to pink on this surface alone. The cost,
+       stated: a mention is blue in the composer and cyan in the bubble, so the
+       kind is no longer one colour across both — paid because a run nobody can
+       tell from the sentence around it was not naming a kind at all.
+
+       Declared as the variables rather than as four colour rules, so anything
+       drawn in the bubble later reads the same set without being listed here —
+       and skipped on a branded bubble, whose fill is light and wants the
+       palette's own. */
+    &:not([data-brand]) {
+      --accent-command: oklch(0.85 0.19 75);
+      --accent-mention: oklch(0.92 0.19 205);
+      /* Past the gamut at this lightness, deliberately: the browser maps it back
+         to the lightest pink sRGB has, which is what was wanted and what a
+         hand-written in-gamut value would have to be re-derived per display. */
+      --accent-issue: oklch(1 0.195 330);
+      --accent-session: oklch(0.95 0.19 150);
+      --accent-mcp: oklch(0.93 0.15 60);
+    }
+  }
+
+  /* The brand fill is stated once for every palette, at the foot of this file,
+     and this restates two of its declarations for one reason: the rule above
+     fills this bubble, and a palette-scoped selector outweighs the plain
+     `.user-bubble[data-brand]` there however the branded one is written. So the
+     fill and the ink have to be taken back here or the blue would win. The
+     accents need no such line — the shared rule declares those *on* the bubble,
+     and a value set on the element beats one inherited from the palette without
+     specificity entering into it. This is the one palette that needs any of it,
+     since it is the only one that fills the bubble itself. */
+  .user-bubble[data-brand] {
+    background: var(--brand);
+    color: var(--brand-ink);
+  }
+}
+
+/* Catppuccin — https://github.com/catppuccin/catppuccin, MIT. Mocha and Latte,
+   using the palette's own token names throughout rather than colours picked to
+   look close.
+
+   The one liberty: Carbon's background is Catppuccin's `mantle` rather than `base`,
+   with `base` standing in as `--surface-raised`. Carbon's ladder is tight near the
+   bottom — background, inset chrome and card sit inside one narrow band — and
+   starting at `base` leaves nothing real between it and `surface0`. Both are
+   background tokens in the palette, so nothing is invented; the whole room is one
+   rung darker than an editor using the same theme. */
+[data-theme="catppuccin"][data-mode="dark"] {
+  --background: #181825; /* mantle */
+  --surface-raised: #1e1e2e; /* base */
+  --surface-card: #313244; /* surface0 */
+  --muted: #45475a; /* surface1 */
+  --muted-foreground: #a6adc8; /* subtext0 */
+  --foreground: #cdd6f4; /* text */
+  --primary: #cdd6f4; /* text */
+  --primary-foreground: #181825; /* mantle */
+  --ring: #7f849c; /* overlay1 */
+  --destructive: #f38ba8; /* red */
+  --accent-command: #f9e2af; /* yellow */
+  --accent-mention: #89b4fa; /* blue */
+  --accent-thinking: #9399b2; /* overlay2 */
+  --vibrancy-alpha: 80%;
+}
+
+/* Latte's ladder runs the other way — `base` is its *lightest* token and
+   `surface0` is darker than the page — so the rungs are re-ordered rather than
+   re-tinted, which is the whole reason light is a second palette and not a filter.
+
+   `crust` is what that reordering buys: `--surface-raised` has to sit below the
+   page here, and Latte has a background token below `mantle` for exactly this. It
+   was `base` before, the same value as the card, which left a tool call's output
+   box invisible inside one. */
+[data-theme="catppuccin"][data-mode="light"] {
+  --background: #e6e9ef; /* mantle */
+  --surface-raised: #dce0e8; /* crust */
+  --surface-card: #eff1f5; /* base */
+  --muted: #ccd0da; /* surface0 */
+  --muted-foreground: #6c6f85; /* subtext0 */
+  --foreground: #4c4f69; /* text */
+  --primary: #4c4f69; /* text */
+  --primary-foreground: #eff1f5; /* base */
+  --ring: #8c8fa1; /* overlay1 */
+  --destructive: #d20f39; /* red */
+  --accent-command: #df8e1d; /* yellow */
+  --accent-mention: #1e66f5; /* blue */
+  --accent-thinking: #8c8fa1; /* overlay1 */
+  --vibrancy-alpha: 60%;
+
+}
+
+/* Gruvbox — https://github.com/morhetz/gruvbox, MIT. The distinct one in the
+   picker, and measurably so: its background is chroma **0.000**, a true neutral,
+   with all the warmth in the cream foreground. That is why it could never have
+   been a hue-and-chroma theme — the derived ramp would tint the background to
+   match the text, which is the one thing Gruvbox does not do.
+
+   Everforest was ported into this slot and taken back out: same author, softer
+   and greener, and on screen it lost exactly the quality above — its greys are
+   green, so the room is tinted and the text sits in it rather than against it.
+   The overlap that made the swap look reasonable is real; the thing worth
+   keeping turned out to be the neutral, not the warmth.
+   */
+[data-theme="gruvbox"][data-mode="dark"] {
+  --background: #1d2021; /* bg0_h */
+  --surface-raised: #282828; /* bg0 */
+  --surface-card: #32302f; /* bg0_s */
+  --muted: #3c3836; /* bg1 */
+  --muted-foreground: #a89984; /* fg4 */
+  --foreground: #ebdbb2; /* fg1 */
+  --primary: #ebdbb2; /* fg1 */
+  --primary-foreground: #1d2021; /* bg0_h */
+  --ring: #7c6f64; /* bg4 */
+  --destructive: #fb4934; /* bright red */
+  --accent-command: #fabd2f; /* bright yellow */
+  --accent-mention: #83a598; /* bright blue */
+  --accent-thinking: #928374; /* gray */
+  --vibrancy-alpha: 80%;
+}
+
+/* The same three background tokens as the dark side, re-dealt: `bg0_h` is
+   Gruvbox's *hard* background, its darkest in the dark palette and its lightest
+   here, so it takes the card either way, and `bg0_s` — the soft one — drops below
+   the page to be the inset. */
+[data-theme="gruvbox"][data-mode="light"] {
+  --background: #fbf1c7; /* bg0 */
+  --surface-raised: #f2e5bc; /* bg0_s */
+  --surface-card: #f9f5d7; /* bg0_h */
+  --muted: #ebdbb2; /* bg1 */
+  --muted-foreground: #7c6f64; /* fg4 */
+  --foreground: #3c3836; /* fg1 */
+  --primary: #3c3836; /* fg1 */
+  --primary-foreground: #fbf1c7; /* bg0 */
+  --ring: #7c6f64; /* fg4 */
+  --destructive: #9d0006; /* faded red */
+  --accent-command: #b57614; /* faded yellow */
+  --accent-mention: #076678; /* faded blue */
+  --accent-thinking: #928374; /* gray */
+  --vibrancy-alpha: 60%;
+}
+
+/* One Dark Pro — https://github.com/Binaryify/OneDark-Pro, MIT. Atom's One Dark by
+   way of the VS Code theme of that name.
+
+   **Surfaces from the `darker` variant, text from the main one**, both upstream and
+   both in that repo. The four rungs land at L 0.250 / 0.272 / 0.339 / 0.387, which is
+   Catppuccin's shape (+0.027 / +0.081 / +0.080) rather than Nord's flat one — Nord
+   was tried in this slot and cut for exactly that, its steps sitting ~0.04 apart with
+   nothing able to separate.
+
+   **The foreground pair is deliberately not One Dark Pro's own, and this is the part
+   worth reading.** Upstream's `editor.foreground` is `#abb2bf` at L 0.762, and its
+   description text sits at 0.566. Carbon's dark ramp asks for 0.985 and 0.708 — so
+   taking the editor's values wholesale put *body prose* below the lightness this app
+   uses for secondary labels, and every muted string in the chrome (`Pinned`, `All
+   Projects`, a breadcrumb, a panel tab) below that again. It read as the theme being
+   washed out; it was a calibration meant for code being asked to carry prose.
+
+   So both move up, staying inside the palette: `#d7dae0` (0.888) takes foreground
+   and `#9da5b4` (0.720) takes muted, landing on the ramp's own figure almost exactly.
+   That leaves `#abb2bf`, One Dark's signature silver, doing neither — its lightness
+   is what made it wrong for both jobs here, and the character it carries survives in
+   the two greys either side of it.
+
+   `--accent-thinking` moves for the same reason: `#5c6370` is the comment colour and
+   the honest analogue, and at L 0.498 it is dimmer than any other theme's, so the
+   next grey up carries it. */
+[data-theme="one-dark-pro"][data-mode="dark"] {
+  --background: #1e2227; /* darker: sideBar.background */
+  --surface-raised: #23272e; /* darker: editor.background */
+  --surface-card: #323842;
+  --muted: #3e4452; /* focusBorder */
+  --muted-foreground: #9da5b4;
+  --foreground: #d7dae0;
+  --primary: #d7dae0;
+  --primary-foreground: #1e2227; /* darker: sideBar.background */
+  --ring: #4d78cc;
+  --destructive: #e06c75; /* red */
+  --accent-command: #e5c07b; /* yellow */
+  --accent-mention: #61afef; /* blue */
+  --accent-thinking: #7f848e;
+  --vibrancy-alpha: 80%;
+}
+
+/* Cobalt2 — https://github.com/wesbos/cobalt2-vscode, MIT. The one theme here with
+   no light side, and the only one that sets `darkOnly`: there is no light variant
+   upstream, and #193549 is not a colour that inverts into one.
+
+   Ported from the VS Code repo and not from `wesbos/cobalt2`, which is the original
+   Sublime theme and carries **no licence file** — no licence is not a permissive
+   one, so that repo grants nothing however freely it is shared. The colours are the
+   same either way; only one of the two may be shipped.
+
+   The page is `editor.background`, not the darker chrome Cobalt2 paints its sidebar
+   with. That inverts how the theme dresses a VS Code window, deliberately: there the
+   navy is the surface you read, and in Carbon the surface you read is the transcript,
+   which sits on `--background`. Taking the chrome colour instead would put the colour
+   the theme is known for on cards and menus only.
+
+   **Darkening it was tried twice and taken back both times**, which is worth writing
+   down because the numbers argue for it and the screen does not. At L 0.317 this is
+   the lightest page of any theme shipping — lighter than One Dark Pro's was when it
+   read as washed out, and within 0.007 of Nord, which was cut for exactly that. What
+   the numbers miss is chroma: Nord had almost none, so the vibrancy bleed had no
+   colour to join and read as haze, while this navy is emphatic enough to stay navy.
+   `sideBar.background` (0.248) read as murk and `panel.background` (0.264) was no
+   better, and those two are adjacent to 0.317 in the whole palette — there is no
+   value in between to compromise on. So the outlier stands, on purpose.
+
+   Comments here are blue and italic rather than grey — `--accent-thinking` is that
+   blue, since dimmed prose in a transcript is the nearest thing Carbon has to one. */
+[data-theme="cobalt2"][data-mode="dark"] {
+  --background: #193549; /* editor.background */
+  --surface-raised: #243e51;
+  --surface-card: #1f4662;
+  --muted: #355166;
+  --muted-foreground: #aaa; /* sideBar.foreground */
+  --foreground: #fff; /* editor.foreground */
+  --primary: #fff; /* editor.foreground */
+  --primary-foreground: #193549; /* editor.background */
+  --ring: #437da3;
+  --destructive: #ff628c; /* red */
+  --accent-command: #ffc600; /* yellow, and the colour the theme is known by */
+  --accent-mention: #9effff; /* light blue */
+  --accent-thinking: #0088ff; /* comment */
+  --vibrancy-alpha: 80%;
+}
+
+@theme inline {
+  --font-sans: var(--app-font, 'Carbon Sans Variable'), var(--carbon-sans-cjk), sans-serif;
+  --font-heading: var(--font-sans);
+  --font-mono: 'Geist Mono Variable', ui-monospace, monospace;
+
+  /* Semantic sizes. Components use `text-chat`/`text-code`/… and never a raw
+     `text-sm`, so each class of text is sized in one place.
+
+     Two reader settings move them (src/lib/fontSize.ts): `--fs-ui` is every
+     size that is not code, `--fs-code` every size that is. Tool output stays
+     one px under code, as it sits by default.
+
+     Everything in the transcript is one size — headings, prose, tool rows, list
+     items alike. Weight and color carry hierarchy instead, so a heading is bold
+     rather than bigger. Only code and tool output scale separately. */
+  --text-chat: var(--fs-ui, 0.8125rem);
+  --text-chat--line-height: 1.65;
+  --text-code: var(--fs-code, 0.875rem);
+  --text-code--line-height: 1.6;
+  /* Tool output is reference material next to the conversation, so it sits one
+     step down from chat text. */
+  --text-tool: calc(var(--fs-code, 0.875rem) - 1px);
+  --text-tool--line-height: 1.55;
+  /* Chrome outside the transcript — sidebar, headers, panel. */
+  --text-ui: var(--fs-ui, 0.8125rem);
+  --text-ui--line-height: 1.4;
+  /* **Not `--text-composer`, and not `--text-input` before it.** A font-size
+     token and a colour token share one utility name, and the colour wins it —
+     `--color-input` is shadcn's and `--color-composer` is the composer card's
+     own fill, so `text-composer` painted the prose in the card's colour and
+     applied no size at all. The box then inherited 16px where the token said
+     14, which is also why its caret stood a line taller than the text beside
+     it. Nothing here may be named after a surface that has a fill.
+
+     The default matches `--text-chat`: what the reader types and what comes
+     back are one conversation, so a composer a step down read as small rather
+     than as chrome. */
+  --text-prompt: var(--fs-ui, 0.8125rem);
+  --text-prompt--line-height: 1.5;
+  /* The stray raw sizes, mostly in the shadcn primitives (menus, buttons,
+     tooltips), scale with the UI setting rather than staying put beside it.
+     `--ui-scale` is unitless because calc cannot divide a length by one. */
+  --text-xs: calc(0.75rem * var(--ui-scale, 1));
+  --text-sm: calc(0.875rem * var(--ui-scale, 1));
+
+  --color-surface-raised: var(--surface-raised);
+  --color-surface-well: var(--surface-well);
+  --color-surface-frame: var(--surface-frame);
+  --color-surface-thumb: var(--surface-thumb);
+  --color-accent-add: var(--accent-add);
+  --color-accent-merged: var(--accent-merged);
+  --color-accent-thinking: var(--accent-thinking);
+  --color-accent-command: var(--accent-command);
+  --color-accent-mention: var(--accent-mention);
+  --color-accent-issue: var(--accent-issue);
+  --color-accent-session: var(--accent-session);
+  --color-accent-mcp: var(--accent-mcp);
+  --color-accent-merge: var(--accent-merge);
+  --color-accent-merge-hover: var(--accent-merge-hover);
+  --color-accent-merge-foreground: var(--accent-merge-foreground);
+  --color-accent-update: var(--accent-update);
+  --color-accent-update-foreground: var(--accent-update-foreground);
+
+  /* A highlight travelling across the text, not a fade of the whole line —
+     `background-clip: text` is what confines it to the glyphs, so the element
+     using this must also set a transparent text fill. 200% sizing gives the
+     gradient somewhere to travel from and to. */
+  --animate-shimmer: shimmer 2s linear infinite;
+  /* A recording light: fades out and back rather than pinging outwards. */
+  --animate-rec-blink: rec-blink 1.2s ease-in-out infinite alternate;
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-hairline: var(--hairline);
+  --color-edge-surface: var(--edge-surface);
+  --color-hairline-strong: var(--hairline-strong);
+  --color-veil-strong: var(--veil-strong);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-button-primary-foreground: var(--button-primary-foreground);
+  --color-button-primary: var(--button-primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-picker: var(--picker);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-composer: var(--composer);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+
+  @keyframes shimmer {
+    from {
+      background-position: 200% 0;
+    }
+    to {
+      background-position: -200% 0;
+    }
+  }
+
+  @keyframes rec-blink {
+    from {
+      opacity: 1;
+    }
+    to {
+      opacity: 0.2;
+    }
+  }
+}
+
+/* Streamdown puts the border and radius on the same element that scrolls
+   horizontally, and a scrolling box paints its border unclipped by its own
+   radius — the corners visibly break apart. The border has to move out to the
+   non-scrolling wrapper. Plain CSS rather than an arbitrary variant because
+   these compete with Streamdown's own utilities at equal specificity, where
+   source order decides and Tailwind's ordering isn't ours to control. */
+[data-streamdown="code-block"] {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+/* `!important` because these compete with Streamdown's own utilities on the same
+   element, where equal specificity makes source order decide — and the order of
+   a dependency's classes against ours isn't something we control. */
+[data-streamdown="code-block-body"] {
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+}
+
+/* An image sharing its line with text is a badge, not a picture — Greptile
+   opens every finding with one inside the heading. Streamdown gives every image
+   `my-4` and leaves it on the baseline, so the words beside it sink to the
+   badge's bottom edge and the line pads out. Only `p` and the headings are
+   named: Streamdown unwraps a paragraph holding nothing but an image, so a
+   standalone screenshot never matches this and keeps its own rhythm. */
+:is(p, h1, h2, h3, h4, h5, h6) [data-streamdown="image-wrapper"] {
+  margin-block: 0;
+  vertical-align: middle;
+}
+
+/* Reveal the copy control for the block under the cursor, not every block in a
+   hovered message. */
+[data-streamdown="code-block-actions"] {
+  opacity: 0;
+  transition: opacity 150ms;
+}
+
+[data-streamdown="code-block"]:hover [data-streamdown="code-block-actions"] {
+  opacity: 1;
+}
+
+/* A prompt running a branded plugin's own command — Greptile's, today. The
+   colour arrives as `--brand` on the element ([pluginBrand.ts]) and this is
+   where it becomes a surface.
+
+   The fill, in every palette. A 16% wash over the bubble's own card was the
+   first answer and it left the text colour the palette chose alone, which is
+   what recommended it — but a wash that faint over a near-white card in a light
+   palette and over a near-black one in a dark palette is two different colours,
+   neither of them the brand, and on both it read as a tint rather than as a
+   thing that had been branded. Solid says it once and says it the same
+   everywhere.
+
+   **The ink has to come with it, and that is the whole cost.** A brand is a
+   colour somebody else picked and this one is a bright mint, so neither the
+   light palettes' dark foreground nor the dark palettes' near-white one is
+   right for all of them — the second is unreadable outright. So the ink is
+   derived from the fill instead and the palette has no say: 20% of the brand
+   over black, which is a near-black of the brand's own hue and better than 9:1
+   on Greptile's green. Stated ceiling: it assumes a *light* brand, which is the
+   only kind here — a dark one would want the mix taken towards white, and the
+   day a second vendor earns an entry is the day to decide that rather than
+   guess at it now.
+
+   Glass doesn't enter into it. `--card` becomes a veil under transparency and
+   this replaces `--card`, so a branded bubble is simply opaque where its
+   neighbours are not — which is what a fill is, and what the default light
+   palette's own bubble has always been. */
+.user-bubble[data-brand] {
+  --brand-ink: color-mix(in oklab, var(--brand) 20%, black);
+  background: var(--brand);
+  color: var(--brand-ink);
+  /* Declared on the bubble, so it beats the palette's own inherited value
+     whatever the selectors weigh. A command is coloured and nothing else, so on
+     this fill it reads as prose — and the fill is what says it in its place:
+     the bubble is only ever branded because the message runs that command. */
+  --accent-command: var(--brand-ink);
+}
+
+/* MarkdownTable's scroll box, horizontal-only. `overflow-y: auto` here feeds
+   itself under classic scrollbars: the horizontal bar eats interior height,
+   the table no longer fits, and a vertical bar appears for exactly one
+   scrollbar's worth of scroll. The box has no max-height, so there is never
+   anything real to scroll vertically — hidden costs nothing and ends the
+   loop. Same overlay treatment as the sidebar: thin, invisible until the
+   cursor is over the table. */
+.md-table-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.md-table-scroll:hover {
+  scrollbar-color: color-mix(in oklab, var(--color-muted-foreground) 35%, transparent)
+    transparent;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  /* `font-family` inherits as computed, with html's CJK order already baked in,
+     so text tagged ja or zh restates it to pick up its own order. */
+  :where(:lang(ja), :lang(zh)) {
+    @apply font-sans;
+  }
+
+  html {
+    @apply font-sans;
+    /* Traffic lights float over our own header under `titleBarStyle: Overlay`,
+       so the header reserves this much lead space on macOS. Tall enough to clear
+       a 28px control with breathing room — at exactly 28px the toggle butts
+       against the window edge. `trafficLightPosition.y` in tauri.conf.json (and the
+       dev conf, whose window list replaces it whole) is
+       half of this plus 2 (the lights are 14pt, laid 9pt up from the inset's
+       floor), so the two move together or the lights leave the row's centre.
+       Its `x` is 13, the same inset the lights get from the top. */
+    --titlebar-h: 40px;
+    /* Native light spacing varies with macOS. Leave enough room after the
+       group to match the visible gaps between the navigation glyphs. */
+    --traffic-lights-w: 82px;
+  }
+
+  /* The one surface that reaches the window edge, and the only thing in the app
+     that paints the backdrop — the sidebar has no fill of its own and the right
+     panel's `--sidebar` is `--background` under another name, so both read
+     straight through to here. */
+  body {
+    @apply text-foreground overscroll-none;
+    background-color: var(--background);
+    background-image: linear-gradient(
+      to bottom,
+      var(--backdrop-top),
+      var(--backdrop-bottom)
+    );
+    font-synthesis: none;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Every rule from here down lives on `body`, and none of it is style: the
+     palette blocks above are `[data-theme][data-mode]`, two attributes, so they
+     out-specify any `html[…]` selector aimed at the same element. Overriding a
+     palette token from an `html` attribute silently loses. On `body` it isn't a
+     specificity contest at all — the palette sets the token on `<html>` and
+     these set it again one element down, where inheritance decides. */
+
+  /* Transparency: raised surfaces stop being fills and become veils, so they
+     layer over the backdrop instead of sitting on it. Present for every windowed
+     session and stamped pre-paint, so this is the app's ordinary state rather
+     than a mode; [useGlass](src/hooks/useGlass.ts) takes it away only in
+     fullscreen and only where the reader asked for that.
+
+     These are the values the vibrancy block used to carry, and that is the
+     answer to whether the two stack: they are the *same declarations*, so
+     turning both on sets each token once rather than veiling a veil. What is
+     left of vibrancy below is the body's own fill and nothing else.
+
+     The values are `--veil-*`, set by the ramp rather than written here, because
+     each one has to be tuned to the page it lands on — the same alpha moves far
+     fewer perceptual steps over near-white than over near-black, and the two that
+     mean *inset* have to change colour outright. Dark's 5.5% white composites to `--card`'s own
+     `oklch(0.205 0 0)` over Default's background, so on that theme nothing moves
+     and cards only stop being slabs. Under another theme they pick its hue up,
+     which is the point — a card is one step above whatever it sits on rather
+     than a colour restated per theme. One thing does change on every theme: two
+     of these nested now stack, so a tile inside the composer card reads a step
+     lighter than the card instead of vanishing into it. */
+  html[data-transparency] body {
+    --card: var(--veil-card);
+    /* `--composer` is deliberately *not* given the same treatment, and this is
+       the one place that rule lives. It is the only raised surface with
+       something parked behind it — the handoff row — so a veil there would show
+       the buttons it exists to hide. It costs the composer its glass and buys
+       the one thing on that edge that has to be opaque.
+
+       `--popover` and `--composer` take a different one: `--veil-float`, a wash
+       of their own colour rather than a veil of white. Both float *over* the
+       page instead of sitting in it, so a white veil there composites onto the
+       backdrop and leaves it the page with their text on top — which is the
+       failure they used to be excluded to avoid, not an argument that floating
+       surfaces should be fills. Both are readable only because their frames
+       carry `backdrop-blur`; see `--veil-float` for the arithmetic.
+
+       Nothing is excluded now. The two that were are both fixed at the source:
+       the composer no longer hides the handoff row by being opaque, and the
+       alert no longer needs a fill to be read over an unfilled sidebar.
+
+       All three are aliases of `--surface-card`, so naming them one at a time
+       here is what splits them — the alias binds them in a palette and this
+       parts them on glass, which is exactly the pair of jobs each was written
+       for. */
+    --popover: var(--veil-float);
+    --composer: var(--veil-float);
+    /* Heavier than the two above it — see `--veil-panel`. This is the one
+       floating surface tall enough that the wash reads as what is behind it
+       rather than as glass. */
+    --picker: var(--veil-panel);
+    /* The one highlight that lands on the backdrop rather than inside a menu:
+       the sidebar has no fill here, so a selected session row — and the panel's
+       active tab, which shares the token — is drawn straight onto it. The `/50`
+       hover survives it: Tailwind compiles the modifier to a `color-mix`, which
+       multiplies the alpha rather than replacing it. */
+    --sidebar-accent: var(--veil-selected);
+    /* The rest of the scale. `--surface-raised` fills the tool-call argument and
+       output boxes; `--muted` fills keycaps, Streamdown's inline code, and every
+       ghost button's hover, so it was putting a slab under a word mid-sentence.
+
+       Opacity modifiers come through these unharmed: `a` of a veil over the
+       page composites to exactly `a` of the flat colour over the same page, so
+       `bg-muted/40` in the sidebar's shortcut hint is the colour it always was.
+       Only a surface with a different base underneath it — a keycap inside an
+       opaque tooltip — lands a shade lighter than before. */
+    --surface-raised: var(--veil-raised);
+    --muted: var(--veil-strong);
+  }
+
+  /* Vibrancy is the macOS flavour of transparency, not a second one — hence
+     `[data-transparency]` in the selector. The desktop is behind the window,
+     not inside it: the native material does the blurring and the webview only
+     has to get out of its way, so the body's fill is the single hole punched
+     through the app.
+
+     The gate can never fail today, because `useGlass` only ever adds vibrancy
+     while windowed and transparency is unconditional there. It is written down
+     anyway: the pair it rules out — opaque cards over a translucent body — is a
+     flat slab laid on a live material, and a rule that holds because of a hook
+     is one edit away from not holding.
+
+     The backdrop carries the alpha rather than a colour of its own, so the same
+     two stops describe both drawings of the app: windowed on macOS the theme
+     tints the real desktop, and in fullscreen or off macOS it is the surface
+     itself. Nothing about the theme changes between them, only what is behind
+     it — which is the whole reason fullscreen no longer has to go flat. */
+  html[data-vibrancy][data-transparency] body {
+    /* Only the gradient may paint here: an opaque `background-color` under it
+       would sit between the translucent stops and the material and there would
+       be nothing to see through to. */
+    background-color: transparent;
+    background-image: linear-gradient(
+      to bottom,
+      color-mix(in oklab, var(--backdrop-top) var(--vibrancy-alpha), transparent),
+      color-mix(in oklab, var(--backdrop-bottom) var(--vibrancy-alpha), transparent)
+    );
+  }
+
+  /* The app owns every scroll container, so the webview must never add its own. */
+  html,
+  body,
+  #root {
+    @apply h-full overflow-hidden;
+  }
+
+  /* Demo pages are documents, not the app, and their content runs past the
+     window: every `demo/*.html` carries `data-demo` to get page scroll back.
+     Only `html` scrolls. `body` is `overscroll-none`, so made a scroll box of
+     its own it takes the wheel, has nothing to scroll and passes nothing up —
+     the page then moved by its scrollbar alone. */
+  html[data-demo] {
+    @apply h-auto overflow-auto;
+  }
+  html[data-demo] body,
+  html[data-demo] #root {
+    @apply h-auto overflow-visible;
+  }
+
+  ::-webkit-scrollbar {
+    @apply w-2 h-2;
+  }
+
+  ::-webkit-scrollbar-track {
+    @apply bg-transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    @apply rounded-full bg-border;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    @apply bg-muted-foreground/40;
+  }
+}
+
+@layer utilities {
+  /* The full shimmer: the travelling gradient plus the clip and transparent
+     fill that confine it to the glyphs. `--animate-shimmer` alone animates a
+     background nothing can see, and the four classes it needs alongside it were
+     being retyped per call site. Colors are the muted/foreground pair, so it
+     reads as the same text brightening rather than a tinted highlight. */
+  .shimmer-text {
+    animation: var(--animate-shimmer);
+    /* Own compositing layer, and `inline-block` is what lets it have one: a
+       `background-position` animation is not accelerated, so every frame is
+       a repaint, and painted into its parent it repainted the whole
+       document's tile set — which on WebKit fed a leak of retired backing
+       stores at ~1GB/hour of use (DRA-159). `will-change` is inert on a plain
+       inline span, since transforms do not apply to non-replaced inlines. */
+    display: inline-block;
+    will-change: transform;
+    background-image: linear-gradient(
+      90deg,
+      var(--color-muted-foreground) 35%,
+      var(--color-foreground) 50%,
+      var(--color-muted-foreground) 65%
+    );
+    background-size: 200% 100%;
+    background-clip: text;
+    color: transparent;
+  }
+
+  /* Motion is decoration here — the label's tense already carries the state,
+     and the text stays legible without the animation. */
+  @media (prefers-reduced-motion: reduce) {
+    .shimmer-text {
+      animation: none;
+    }
+  }
+
+  /* Thin scrollbar that appears while the list is hovered. The gutter is
+     reserved permanently, so the thumb showing never reflows the rows — the
+     gutter is the container's right padding.
+
+     Standard properties, not ::-webkit-scrollbar. WebKit re-resolves the pseudo
+     styles only when the bar itself takes pointer events, so a hover-driven
+     pseudo rule shows up late and never clears. `scrollbar-color` lives on the
+     element and invalidates like any other property, so `:hover` just works.
+     Setting it also disables the base layer's pseudo styling here. */
+  /* A swatch that *is* its theme. The element carries `data-theme`/`data-mode`
+     itself, so the palette blocks match it exactly as they match `<html>`, and
+     every token below resolves to that theme's own — which is why no table of
+     colours in the settings file can drift from the palettes it stands for.
+
+     **The two stops are re-declared here, and that is not belt-and-braces.**
+     `:root` declares `--backdrop-top: var(--background)`, which resolves *at
+     `:root`* and inherits down as an already-computed colour — so without these
+     two lines every swatch painted the document's backdrop and all three read as
+     one near-black square. Re-declaring makes them resolve against the swatch's
+     own `--background` instead. A theme that sets its own stops still wins:
+     `[data-theme][data-mode]` is unlayered, and unlayered beats `@layer
+     utilities` whatever the specificity says.
+
+     Two tokens, not one. Every theme Carbon ships is dark, so the backdrop alone
+     is three near-blacks a millimetre apart — true, and useless as a picker. The
+     card wedge is what tells them apart, and it is the surface the reader is
+     about to see under every card in the app. */
+  .theme-swatch {
+    --backdrop-top: var(--background);
+    --backdrop-bottom: var(--background);
+    background-image:
+      linear-gradient(135deg, transparent 0 52%, var(--surface-card) 52% 100%),
+      linear-gradient(to bottom, var(--backdrop-top), var(--backdrop-bottom));
+  }
+
+  /* No bar at all. For a short strip of chips that scrolls sideways: a
+     horizontal bar under them eats interior height and reads as chrome on a
+     row that is already one control tall. Both properties are needed — the
+     standard one, and the pseudo the base layer sizes above. */
+  .scrollbar-none {
+    scrollbar-width: none;
+  }
+
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
+
+  .scrollbar-overlay {
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+
+  .scrollbar-overlay:hover {
+    scrollbar-color: color-mix(in oklab, var(--color-muted-foreground) 35%, transparent)
+      transparent;
+  }
+}
+
+/* A sidebar row being dragged. Forced on everything, since the rows, links
+   and buttons the pointer crosses each carry a cursor of their own. */
+body.session-drag,
+body.session-drag * {
+  cursor: grabbing !important;
+}
+/* Width reclaims the docked column; the fixed-width body slides without reflowing its rows. */
+.sidebar-docked {
+  display: flex; flex-shrink: 0; min-width: 0; width: 0; overflow: hidden;
+  visibility: hidden; pointer-events: none; transition: none; --sidebar-hide-delay: 180ms;
+}
+.sidebar-slide-body { display: flex; flex-shrink: 0; width: max-content; height: 100%; min-height: 0; }
+.sidebar-docked > .sidebar-slide-body { transform: translateX(-100%); transition: none; }
+.app-shell[data-sidebar-motion="true"] .sidebar-docked[data-ready="true"] {
+  transition: width 180ms cubic-bezier(0.32, 0.72, 0, 1), visibility 0s var(--sidebar-hide-delay);
+}
+.app-shell[data-sidebar-motion="true"] .sidebar-docked[data-ready="true"] > .sidebar-slide-body { transition: transform 180ms cubic-bezier(0.32, 0.72, 0, 1); }
+.app-shell[data-sidebar-motion="true"] header [role="tablist"] { transition: margin-left 180ms cubic-bezier(0.32, 0.72, 0, 1); }
+.sidebar-docked[data-open="true"] { width: var(--sidebar-width); visibility: visible; pointer-events: auto; --sidebar-hide-delay: 0s; }
+.sidebar-docked[data-open="true"] > .sidebar-slide-body { transform: none; }
+.sidebar-floating {
+  opacity: 0; visibility: hidden; pointer-events: none;
+}
+.sidebar-floating[data-open="true"] {
+  opacity: 1; visibility: visible; pointer-events: auto;
+}
+@starting-style {
+  .sidebar-docked[data-ready="true"][data-open="true"] { width: 0; }
+  .sidebar-docked[data-ready="true"][data-open="true"] > .sidebar-slide-body { transform: translateX(-100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-shell[data-sidebar-motion="true"] .sidebar-docked[data-ready="true"],
+  .app-shell[data-sidebar-motion="true"] .sidebar-docked[data-ready="true"] > .sidebar-slide-body,
+  .app-shell[data-sidebar-motion="true"] header [role="tablist"] { transition: none; }
+}
+
+/* The summary lies over the canvas and reserves nothing: opening it must not move the chat. */
+.conversation-content { display: flex; height: 100%; min-height: 0; }
+.conversation-summary {
+  position: absolute; z-index: 20; inset: 8px 8px 12px auto; display: flex; flex-direction: column; width: 320px; pointer-events: none;
+  opacity: 0; transform: translateX(calc(100% + 12px)); visibility: hidden;
+  transition: opacity 160ms ease-out, transform 160ms ease-out, visibility 0s 160ms;
+}
+.conversation-summary[data-state="open"] {
+  opacity: 1; transform: none; visibility: visible;
+  transition-duration: 220ms, 220ms, 0s; transition-delay: 0s;
+}
+.conversation-summary > * { pointer-events: auto; }
+.conversation-summary[data-state="closed"] > * { pointer-events: none; }
+/* Docked over the right margin while the right panel is shut; the clipped width is its slide. */
+.conversation-rail {
+  position: absolute; z-index: 20; inset: 0 0 0 auto; display: flex; width: 0; overflow: hidden; visibility: hidden;
+  transition: width 160ms ease-out, visibility 0s 160ms;
+}
+.conversation-rail[data-state="open"] { width: 320px; visibility: visible; transition-duration: 220ms, 0s; transition-delay: 0s; }
+.conversation-rail-body { display: flex; flex-direction: column; flex-shrink: 0; width: 320px; min-height: 0; }
+/* The transcript's scrollbar stops at the rail instead of running under it. The same width
+   padded on the left keeps the centred column where it was, which the rail's own threshold
+   (768px plus its width on each side) always leaves room for. */
+.conversation-column:has(~ .conversation-rail[data-state="open"]) .chat-scroll { margin-right: 320px; padding-left: 320px; }
+.chat-scroll::-webkit-scrollbar,
+#pinned-summary::-webkit-scrollbar { width: 5px; }
+/* A turn off screen skips layout and paint (#400). A long transcript is thousands of rows, and
+   every pin, avatar and rail reading forced a layout of all of them: a 7,000-event session spent
+   65s of its 70s backfill relaying out turns nobody could see. `auto` remembers each turn's last
+   drawn height, so the scrollbar and the rail stay true once a turn has been seen. The newest
+   turn is left out: it is the one streaming and the one the pin measures. */
+.chat-turn:not(:last-child) { content-visibility: auto; contain-intrinsic-size: auto 480px; }
+.summary-popover {
+  width: min(320px, calc(100vw - 24px)); max-height: min(var(--radix-popover-content-available-height), calc(100dvh - 72px));
+  transform-origin: var(--radix-popover-content-transform-origin);
+}
+.summary-popover[data-state="open"] { animation: summary-enter 220ms ease-out; }
+.summary-popover[data-state="closed"] { animation: summary-exit 160ms ease-out; pointer-events: none; }
+.summary-popover > * { max-height: inherit; }
+@keyframes summary-enter {
+  from { opacity: 0; transform: translateX(calc(100% + 12px)); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes summary-exit {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateX(calc(100% + 12px)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .conversation-summary { transform: none; transition: opacity 80ms ease-out, visibility 0s 80ms; }
+  .conversation-summary[data-state="open"] { transition-duration: 80ms, 0s; transition-delay: 0s; }
+  .conversation-rail, .conversation-rail[data-state="open"] { transition: none; }
+  .summary-popover[data-state="open"] { animation: summary-fade-in 80ms ease-out; }
+  .summary-popover[data-state="closed"] { animation: summary-fade-out 80ms ease-out; }
+}
+@keyframes summary-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes summary-fade-out { from { opacity: 1; } to { opacity: 0; } }
+
+/* Round the inset so WebKit keeps toolbar icons on whole pixels during animations. */
+.library-pane {
+  container-type: inline-size;
+  --library-content-inset: round(down, 5.5cqw, 1px);
+  --library-header-inset: var(--library-content-inset);
+}
+@media (max-width: 1000px) {
+  .library-pane { --library-content-inset: 28px; }
+}
+@media (max-width: 720px) {
+  .library-pane { --library-content-inset: 12px; --library-header-inset: 20px; }
+}
+
+@container main-rail (max-width: 650px) {
+  [role="tablist"] {
+    --view-tabs-inset: -10px;
+  }
+  .toolbar-divider {
+    position: static;
+  }
+}
+
+.new-task-activity {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+.new-task-activity[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .new-task-activity {
+    transition: grid-template-rows 280ms cubic-bezier(0.4, 0, 0.2, 1), opacity 190ms ease-out;
+  }
+  .new-task-activity[data-open="true"] {
+    transition-duration: 320ms, 240ms;
+    transition-timing-function: cubic-bezier(0.25, 0.72, 0.25, 1), ease-out;
+  }
+  .activity-chevron { transition: rotate 230ms cubic-bezier(0.23, 1, 0.32, 1); }
+  .content-backdrop:has([aria-controls="new-task-activity"]:focus-visible) .new-task-activity,
+  [aria-controls="new-task-activity"]:focus-visible .activity-chevron { transition: none; }
+}
+
+/* A sidebar project's chats folding open and shut, as one block. The block is
+   a one-child grid whose track runs between 0fr and 1fr, which animates to its
+   real height where `height: auto` cannot. Durations match FOLD_IN_MS and
+   FOLD_OUT_MS. */
+.sidebar-fold-in, .sidebar-fold-out { display: grid; }
+.sidebar-fold-in > *, .sidebar-fold-out > * { min-height: 0; overflow: hidden; }
+.sidebar-fold-in { animation: sidebar-fold-in 340ms cubic-bezier(0.23, 1, 0.32, 1) both; }
+.sidebar-fold-out { animation: sidebar-fold-out 260ms cubic-bezier(0.23, 1, 0.32, 1) both; pointer-events: none; }
+@keyframes sidebar-fold-in {
+  from { grid-template-rows: 0fr; opacity: 0; }
+  to { grid-template-rows: 1fr; opacity: 1; }
+}
+@keyframes sidebar-fold-out {
+  from { grid-template-rows: 1fr; opacity: 1; }
+  to { grid-template-rows: 0fr; opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-fold-in { animation: none; }
+  .sidebar-fold-out { display: none; }
+}
+
+/* A titlebar tab, drawn the way a browser draws its own (CBN-357, after Dray's
+   strip). At rest it is flat on the frame, and hover lays the sidebar row's
+   hover fill behind it as a 28px pill on the strip's centre line.
+
+   Lit, it is a piece of the sheet: the sheet's colour under a rounded top,
+   running down to the header's floor, which is the sheet's top, with a concave
+   flare at each foot. The fill is opaque — `--background` under the sheet's
+   veil — because the frame is a scrim and nothing painted on a scrim lifts
+   back off it; exact wherever the body is opaque, short only a glass window's
+   wallpaper tint.
+
+   Its edge is a 1px border, top and sides, every tab carrying it transparent
+   so lighting one moves nothing. Light draws the sheet's hairline round it,
+   feet included. Dark lights it from above, as Chromium's dark tab is:
+   brightest along the top, dimmer down the sides, gone before the feet. */
+.tab-strip {
+  --tab-r: 10px;
+  border: 1px solid transparent;
+  border-bottom-width: 0;
+  /* Down to the floor, below the strip's other controls; this lifts the label
+     back onto their centre line. */
+  height: calc(var(--titlebar-h) - 2px);
+  align-self: flex-end;
+  padding-bottom: 3px;
+  isolation: isolate;
+  /* Over the gliding lit shape (`.tab-ghost`), which passes under labels. */
+  z-index: 1;
+}
+
+/* Unlayered, so the rule above outweighs Tailwind's `z-10` on the tab in hand;
+   above the lit tab too, or a tab dragged across it slides under its fill. */
+.tab-strip[data-held] {
+  z-index: 20;
+}
+
+.tab-strip::before {
+  content: "";
+  position: absolute;
+  /* 28px, the strip's other hover pills, centred with the label. */
+  inset: calc(var(--titlebar-h) / 2 - 17px) 1px calc(var(--titlebar-h) / 2 - 14px);
+  z-index: -1;
+  /* The lit tab's curve less the inset, so the two read as one shape. */
+  border-radius: calc(var(--tab-r) - 2px);
+  pointer-events: none;
+  transition: background-color 150ms ease-out;
+}
+
+.tab-strip:not([data-lit]):is(:hover, [data-held])::before {
+  background: color-mix(in oklab, var(--sidebar-accent) 50%, transparent);
+}
+
+.tab-strip[data-lit] {
+  z-index: 10;
+  filter: var(--tab-shadow, none);
+  border-radius: var(--tab-r) var(--tab-r) 0 0;
+  /* Fill, then the edge, then fill again under the border: where the edge
+     fades out, the border must still be tab and not the strip showing through. */
+  background:
+    linear-gradient(var(--surface-sheet), var(--surface-sheet)) padding-box,
+    linear-gradient(var(--background), var(--background)) padding-box,
+    linear-gradient(
+        var(--tab-edge-top),
+        var(--tab-edge-side) 45%,
+        var(--tab-edge-foot, transparent) 72%
+      )
+      border-box,
+    linear-gradient(var(--surface-sheet), var(--surface-sheet)) border-box,
+    linear-gradient(var(--background), var(--background)) border-box;
+}
+
+/* The flares: a square outside each foot holding a quarter circle of frame,
+   edged in the foot's colour, the rest the tab's fill. Two layers, as the
+   tab's own fill is, so a translucent sheet still has its floor under it.
+   Off the padding box, so each arc's line lands in the border's own column. */
+.tab-strip[data-lit]::before,
+.tab-strip[data-lit]::after {
+  content: "";
+  position: absolute;
+  inset: auto;
+  bottom: 0;
+  z-index: 0;
+  width: var(--tab-r);
+  height: var(--tab-r);
+  border-radius: 0;
+  pointer-events: none;
+  --edge: transparent calc(var(--tab-r) - 1.5px), var(--tab-edge-foot, transparent) calc(var(--tab-r) - 1px),
+    var(--tab-edge-foot, transparent) calc(var(--tab-r) - 0.5px), var(--surface-sheet) var(--tab-r);
+  --floor: transparent calc(var(--tab-r) - 0.5px), var(--background) var(--tab-r);
+}
+
+.tab-strip[data-lit]::before {
+  right: 100%;
+  background:
+    radial-gradient(circle at 0 0, var(--edge)),
+    radial-gradient(circle at 0 0, var(--floor));
+}
+
+.tab-strip[data-lit]::after {
+  left: 100%;
+  background:
+    radial-gradient(circle at 100% 0, var(--edge)),
+    radial-gradient(circle at 100% 0, var(--floor));
+}
+
+/* The lit shape on its way between two tabs (`TabStrip`), under every label
+   in the row. The tab it heads for draws no shape of its own until it lands. */
+.tab-strip.tab-ghost[data-lit] {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  z-index: 0;
+  pointer-events: none;
+  visibility: hidden;
+  /* Squashed from its feet, which stay on the sheet. */
+  transform-origin: bottom;
+}
+
+.tab-strip.tab-ghost[data-on] {
+  visibility: visible;
+}
+
+.tab-strip[data-lit][data-morphing] {
+  filter: none;
+  background: none;
+
+  &::before,
+  &::after {
+    background: none;
+  }
+}

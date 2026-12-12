@@ -1,0 +1,33 @@
+---
+title: Recovery
+description: Inspect interrupted sessions and message delivery, then resume work or retry a confirmed failure.
+sidebar:
+  order: 14
+---
+
+If the server restarts or you lose a reply from a CLI command, inspect what Carbon saved before sending the same work again. Recovery distinguishes interrupted work from a message Carbon has not submitted. It requires the [current CLI and server](/cli#commands).
+
+## Inspect first
+
+```bash
+carbon recovery list
+carbon recovery list <session-id>
+carbon session delivery <session-id> <message-id>
+```
+
+`recovery list` shows interruption IDs and the actions available for each. Check the owning machine with `--machine <name>` for remote work. If the status is uncertain, open the session and check its transcript and any affected files before acting. Carbon does not retry uncertain submissions automatically.
+
+## Resume, retry or dismiss
+
+| Command | When to use it |
+| --- | --- |
+| `carbon recovery resume <session-id> <id>` | Continue from an interruption. This sends a continuation once for that interruption ID. It does not replay the old commands or approvals. |
+| `carbon recovery retry <session-id> <id>` | Retry a message only when Carbon confirms it failed before submission. |
+| `carbon recovery dismiss <session-id> <id>` | Hide an outcome you already inspected. This does not retry it or change the saved task result. |
+
+If a create command lost its reply, use the same request ID and arguments to see the recorded outcome. If Carbon still cannot confirm the outcome, inspect the session or checkout rather than creating another. See [Retry a create or message](/cli/orchestration#retry-a-create-or-message).
+
+## Limits
+
+- Saved messages survive restart, but saved does not mean submitted. Submitted does not mean the agent completed the work.
+- Recovery does not undo changes made before the interruption or change a published task result.

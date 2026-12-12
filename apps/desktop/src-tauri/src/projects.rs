@@ -1,0 +1,858 @@
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    process::Stdio,
+};
+
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::{Deserialize, Serialize};
+use tokio::{fs, io::AsyncReadExt, sync::Mutex};
+use ts_rs::TS;
+
+use crate::{
+    binpath,
+    events::now_rfc3339,
+    git,
+    github::{self, PrUnavailable},
+    sink::Sink,
+    store::{config_dir, read_json, write_atomic},
+    Fail,
+};
+
+/// A directory the user attached, and the root a session runs in. Distinct from
+/// [`crate::store::SessionIndexItem::project_path`], which records where a
+/// session *did* run — a project can be detached without rewriting history.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    /// The primary folder: where a new session runs, and the project's key.
+    /// Canonicalized at attach time, so this is the only spelling of the path
+    /// that ever reaches the index.
+    pub path: String,
+    /// Folder name as of attaching, or what the reader renamed it to. Cached so
+    /// a project whose directory was since renamed or removed still has a label.
+    pub name: String,
+    /// Further source folders, never holding `path`. The agent may work in
+    /// them beside the primary, and a session that ran in one lists under
+    /// this project.
+    #[serde(default)]
+    pub folders: Vec<String>,
+    /// A preset icon name or a small PNG data URL. Older clients fall back to
+    /// their default icon while keeping the project record readable.
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    /// Pinned projects lead the sidebar.
+    #[serde(default)]
+    pub pinned: bool,
+    /// Which space the project belongs to, or `None` for one nobody filed.
+    /// The tag is the whole record of a space — there is no spaces file — so a
+    /// space exists exactly while some project names it, and the last project
+    /// leaving takes it with them.
+    #[serde(default)]
+    pub space: Option<String>,
+    /// Which project launch reopens, and nothing else. It was the sort key too,
+    /// which moved every picker's rows on each pick; order is now the file's
+    /// own, set by the reader in Settings.
+    pub last_selected: String,
+}
+
+static PROJECTS_LOCK: Mutex<()> = Mutex::const_new(());
+const PROJECT_ICON_DATA_URL: &str = "data:image/png;base64,";
+
+/// Resolves symlinks and drops any trailing slash, so `/x/proj` and `/x/proj/`
+/// can't become two projects and split the sidebar's grouping. A leading `~/`
+/// is the reader's home: typing a path on a server, they rarely know its
+/// absolute spelling.
+async fn canonical(path: &str) -> Result<String> {
+    let expanded = match path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        Some(rest) => home()?.join(rest),
+        None => PathBuf::from(path),
+    };
+    let resolved = fs::canonicalize(&expanded)
+        .await
+        .with_context(|| format!("no such directory: {path}"))?;
+    if !resolved.is_dir() {
+        bail!("not a directory: {path}");
+    }
+
+    #[cfg(windows)]
+    crate::skills::repair_project_links(&resolved).await?;
+    Ok(resolved.to_string_lossy().into_owned())
+}
+
+fn home() -> Result<PathBuf> {
+    std::env::home_dir().context("could not resolve home directory")
+}
+
+/// Reads `projects.json` in the reader's own order. A missing or empty file
+/// means no projects yet, not an error — same convention as the session index.
+///
+/// Unsorted on purpose: files written before order was manual were saved
+/// most-recent-first, so that is simply where an existing list starts.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn list_projects() -> Result<Vec<Project>, Fail> {
+    Ok(read_json(&projects_path().await?).await?)
+}
+
+async fn projects_path() -> Result<std::path::PathBuf> {
+    Ok(config_dir().await?.join("projects.json"))
+}
+
+/// Caller must hold `PROJECTS_LOCK`: this rewrites the whole file, so a
+/// concurrent writer would drop the other's entry.
+async fn write_projects(projects: &[Project]) -> Result<()> {
+    write_atomic(&projects_path().await?, serde_json::to_string(projects)?).await
+}
+
+/// Attaches a directory at the end of the list and selects it. Re-attaching a known project is a
+/// no-op apart from the selection, so the picker's "Attach" can double as
+/// "switch to one I already have" without growing duplicates.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn add_project(path: &str) -> Result<Vec<Project>, Fail> {
+    let path = canonical(path).await?;
+
+    let _guard = PROJECTS_LOCK.lock().await;
+    let _across = crate::store::lock_across_processes("projects.json").await;
+    let mut projects = list_projects().await?;
+    let now = now_rfc3339();
+
+    match projects.iter_mut().find(|p| p.path == path) {
+        Some(existing) => existing.last_selected = now,
+        None => projects.push(Project {
+            name: basename(&path),
+            path,
+            folders: Vec::new(),
+            icon: None,
+            color: None,
+            pinned: false,
+            space: None,
+            last_selected: now,
+        }),
+    }
+
+    write_projects(&projects).await?;
+
+    Ok(projects)
+}
+
+/// Detaches a project. Sessions that ran in it are untouched — they keep their
+/// own recorded paths and stay in the sidebar.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn remove_project(path: &str) -> Result<Vec<Project>, Fail> {
+    let _guard = PROJECTS_LOCK.lock().await;
+    let _across = crate::store::lock_across_processes("projects.json").await;
+    let mut projects = list_projects().await?;
+
+    projects.retain(|p| p.path != path);
+    write_projects(&projects).await?;
+
+    Ok(projects)
+}
+
+/// What the Edit project dialog saves: name, mark and folders, the first of
+/// `folders` becoming the primary. A changed primary changes the project's key;
+/// sessions that ran in the old one still list under it while that folder stays.
+///
+/// A folder already in another project is refused rather than moved, since
+/// taking it would quietly move that project's sessions too.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn update_project(
+    path: &str,
+    name: String,
+    icon: Option<String>,
+    color: Option<String>,
+    folders: Vec<String>,
+    replace_appearance: Option<bool>,
+) -> Result<Vec<Project>, Fail> {
+    let mut wanted: Vec<String> = Vec::new();
+    for folder in &folders {
+        let folder = canonical(folder).await?;
+        if !wanted.contains(&folder) {
+            wanted.push(folder);
+        }
+    }
+    if wanted.is_empty() {
+        return Err(anyhow!("a project needs at least one folder").into());
+    }
+
+    let _guard = PROJECTS_LOCK.lock().await;
+    let _across = crate::store::lock_across_processes("projects.json").await;
+    let mut projects = list_projects().await?;
+    let Some(i) = projects.iter().position(|p| p.path == path) else {
+        return Err(anyhow!("no such project: {path}").into());
+    };
+    for (j, other) in projects.iter().enumerate() {
+        if j == i {
+            continue;
+        }
+        if let Some(taken) = wanted.iter().find(|f| other.holds(f)) {
+            return Err(anyhow!("{taken} is already in {}. Remove it there first.", other.name).into());
+        }
+    }
+
+    let project = &mut projects[i];
+    let rest = wanted.split_off(1);
+    let primary = wanted.remove(0);
+    let name = name.trim();
+    project.name = if name.is_empty() { basename(&primary) } else { name.to_string() };
+    apply_project_appearance(project, icon, color, replace_appearance)?;
+    project.path = primary;
+    project.folders = rest;
+    write_projects(&projects).await?;
+
+    Ok(projects)
+}
+
+/// Updates the mark without touching the project's name or source folders.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn set_project_appearance(
+    path: &str,
+    icon: Option<String>,
+    color: Option<String>,
+) -> Result<(), Fail> {
+    let _guard = PROJECTS_LOCK.lock().await;
+    let _across = crate::store::lock_across_processes("projects.json").await;
+    let mut projects = list_projects().await?;
+    let project = projects
+        .iter_mut()
+        .find(|p| p.path == path)
+        .ok_or_else(|| anyhow!("no such project: {path}"))?;
+    apply_project_appearance(project, icon, color, Some(true))?;
+    Ok(write_projects(&projects).await?)
+}
+
+/// Older clients submit a folder fallback on every edit, so only an explicit replacement can overwrite an upload.
+fn apply_project_appearance(
+    project: &mut Project,
+    icon: Option<String>,
+    color: Option<String>,
+    replace: Option<bool>,
+) -> Result<()> {
+    let uploaded = project
+        .icon
+        .as_deref()
+        .is_some_and(|icon| icon.starts_with(PROJECT_ICON_DATA_URL));
+    if replace.unwrap_or(!uploaded) {
+        validate_project_icon(icon.as_deref())?;
+        project.icon = icon.filter(|value| !value.is_empty());
+        project.color = color.filter(|value| !value.is_empty());
+    }
+    Ok(())
+}
+
+/// Decode and bound saved PNGs because every client receives them inline in the project list.
+fn validate_project_icon(icon: Option<&str>) -> Result<()> {
+    let Some(icon) = icon else { return Ok(()) };
+    if !icon.starts_with("data:") {
+        return Ok(());
+    }
+    let png = icon
+        .strip_prefix(PROJECT_ICON_DATA_URL)
+        .filter(|data| data.len() <= 32 * 1024)
+        .and_then(|data| STANDARD.decode(data).ok())
+        .context("The project image must be a PNG no larger than 64 × 64 pixels.")?;
+    let mut reader = png::Decoder::new_with_limits(std::io::Cursor::new(png), png::Limits { bytes: 128 << 10 })
+        .read_info()
+        .context("The project image could not be opened.")?;
+    let info = reader.info();
+    ensure!(info.width <= 64 && info.height <= 64, "The project image must fit within 64 × 64 pixels.");
+    ensure!(info.animation_control.is_none(), "The project image must be a still image.");
+    let size = reader.output_buffer_size().context("The project image is too large.")?;
+    reader.next_frame(&mut vec![0; size]).context("The project image could not be opened.")?;
+    reader.finish().context("The project image is incomplete.")?;
+    Ok(())
+}
+
+/// Pins a project to the top of the sidebar, or unpins it.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn set_project_pinned(path: &str, pinned: bool) -> Result<Vec<Project>, Fail> {
+    let _guard = PROJECTS_LOCK.lock().await;
+    let _across = crate::store::lock_across_processes("projects.json").await;
+    let mut projects = list_projects().await?;
+    let Some(project) = projects.iter_mut().find(|p| p.path == path) else {
+        return Ok(projects);
+    };
+    if project.pinned != pinned {
+        project.pinned = pinned;
+        write_projects(&projects).await?;
+    }
+
+    Ok(projects)
+}
+
+impl Project {
+    /// The primary first, then the rest.
+    pub fn all_folders(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.path.as_str()).chain(self.folders.iter().map(String::as_str))
+    }
+
+    fn holds(&self, folder: &str) -> bool {
+        self.all_folders().any(|f| {
+            #[cfg(windows)]
+            { crate::git::same_path(Path::new(f), Path::new(folder)) }
+            #[cfg(not(windows))]
+            { f == folder }
+        })
+    }
+}
+
+/// Every folder of the project holding `cwd` except the one the agent runs
+/// in. Matched on path components, so a worktree inside a folder counts as it
+/// and `/x/app` never claims `/x/app2`; the deepest folder wins where they nest.
+pub fn extra_folders_in(projects: &[Project], cwd: &str) -> Vec<String> {
+    #[cfg(windows)]
+    let cwd = crate::git::resolved(Path::new(cwd));
+    let found = projects
+        .iter()
+        .flat_map(|p| p.all_folders().map(move |f| (p, f)))
+        .filter(|(_, f)| {
+            #[cfg(windows)]
+            { cwd.starts_with(crate::git::resolved(Path::new(f))) }
+            #[cfg(not(windows))]
+            { Path::new(cwd).starts_with(f) }
+        })
+        .max_by_key(|(_, f)| f.len());
+    let Some((project, home)) = found else { return Vec::new() };
+    project.all_folders().filter(|f| *f != home).map(str::to_string).collect()
+}
+
+/// [`extra_folders_in`] over the projects file. An unreadable file is no extra
+/// folders, never a refused spawn.
+pub async fn extra_folders(cwd: &str) -> Vec<String> {
+    let mut folders = list_projects().await.map(|projects| extra_folders_in(&projects, cwd)).unwrap_or_default();
+    if let Some(shared) = crate::atoms::shared_folder_for(cwd).await.filter(|path| !folders.contains(path)) {
+        folders.push(shared);
+    }
+    folders
+}
+
+/// Stamps a project as the most recently selected, which is what launch
+/// reopens. Order is untouched. Unknown paths are ignored rather than inserted —
+/// attaching is [`add_project`]'s job.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn set_last_selected_project(path: &str) -> Result<(), Fail> {
+    let _guard = PROJECTS_LOCK.lock().await;
+    let _across = crate::store::lock_across_processes("projects.json").await;
+    let mut projects = list_projects().await?;
+
+    let Some(project) = projects.iter_mut().find(|p| p.path == path) else {
+        return Ok(());
+    };
+
+    project.last_selected = now_rfc3339();
+
+    Ok(write_projects(&projects).await?)
+}
+
+/// Files a project under a space, or clears it with `None`. A blank name is
+/// the same as clearing: an empty string would draw a nameless entry in the
+/// switcher that nothing could ever be moved out of.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn set_project_space(path: &str, space: Option<String>) -> Result<Vec<Project>, Fail> {
+    let _guard = PROJECTS_LOCK.lock().await;
+    let _across = crate::store::lock_across_processes("projects.json").await;
+    let mut projects = list_projects().await?;
+
+    // By index, not `iter_mut().find()`: the borrow checker will not let the
+    // not-found arm hand the list back while a mutable borrow of it is alive.
+    let Some(i) = projects.iter().position(|p| p.path == path) else {
+        return Ok(projects);
+    };
+
+    projects[i].space = normalize_space(space);
+    write_projects(&projects).await?;
+
+    Ok(projects)
+}
+
+/// Steps a project `delta` places in the order every picker draws. Past either
+/// end is a no-op rather than a wrap, matching the spaces list beside it.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn move_project(path: &str, delta: isize) -> Result<Vec<Project>, Fail> {
+    let _guard = PROJECTS_LOCK.lock().await;
+    let _across = crate::store::lock_across_processes("projects.json").await;
+    let mut projects = list_projects().await?;
+
+    if move_by(&mut projects, path, delta) {
+        write_projects(&projects).await?;
+    }
+
+    Ok(projects)
+}
+
+/// The edit [`move_project`] makes, split from the file so it can be tested.
+/// Answers whether anything moved.
+fn move_by(projects: &mut Vec<Project>, path: &str, delta: isize) -> bool {
+    let Some(from) = projects.iter().position(|p| p.path == path) else {
+        return false;
+    };
+    let to = from as isize + delta;
+    if delta == 0 || to < 0 || to >= projects.len() as isize {
+        return false;
+    }
+    let project = projects.remove(from);
+    projects.insert(to as usize, project);
+    true
+}
+
+/// A blank name is the same as no space: an empty string would draw a nameless
+/// entry in the switcher that nothing could ever be moved out of.
+fn normalize_space(space: Option<String>) -> Option<String> {
+    space.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// The edit [`retag_space`] makes, split from the file so it can be tested
+/// without a `~/.carbon` to write into. Answers whether anything moved.
+fn retag(projects: &mut [Project], from: &str, to: Option<String>) -> bool {
+    let to = normalize_space(to);
+    let mut moved = false;
+
+    for project in projects.iter_mut() {
+        if project.space.as_deref() != Some(from) {
+            continue;
+        }
+        project.space = to.clone();
+        moved = true;
+    }
+
+    moved
+}
+
+/// Moves every project filed under one space to another, or out of any space
+/// with `None` — a rename and a removal being the same operation.
+///
+/// One call rather than one per project, and that is the whole point: the
+/// caller's own record of which spaces exist is updated beside this, so a run
+/// of writes half of which failed would leave tags and that record describing
+/// different worlds. Here it is one read, one edit and one write under the
+/// lock, so it either all lands or none of it does.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn retag_space(from: &str, to: Option<String>) -> Result<Vec<Project>, Fail> {
+    let _guard = PROJECTS_LOCK.lock().await;
+    let _across = crate::store::lock_across_processes("projects.json").await;
+    let mut projects = list_projects().await?;
+
+    // A space nobody had filled yet carries no tag, so changing nothing is the
+    // ordinary path for renaming one — and a rewrite that moves no value is one
+    // every other reader of this file has to survive for no reason.
+    if retag(&mut projects, from, to) {
+        write_projects(&projects).await?;
+    }
+
+    Ok(projects)
+}
+
+// ── attaching from GitHub ─────────────────────────────────────────────────────
+
+/// Where a picked repo is cloned, under the reader's real home — never
+/// `CARBON_HOME`, which moves Carbon's data, where a clone is the reader's work.
+const CLONE_DIR: &str = "carbon";
+/// Under `CLONE_DIR`, where a clone runs until it is finished. Never a clone's
+/// own root, so `local_copies` passes over it.
+const STAGING_DIR: &str = ".cloning";
+
+/// A repository the signed-in `gh` user can reach.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct GithubRepo {
+    /// `owner/name`.
+    pub slug: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Where it already lives on this machine: an attached project, or a
+    /// directory in `~/carbon` whose GitHub remote names it. Picking one of these
+    /// attaches it rather than cloning again.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// One line of git's progress while a repo clones.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+pub struct CloneProgress {
+    pub slug: String,
+    pub line: String,
+}
+
+/// Every repository the signed-in `gh` user can reach — own, collaborator,
+/// organisation member — newest push first, with the ones already on this
+/// machine moved to the front.
+///
+/// Fails the way the PR panel's read does, so a missing or logged-out `gh`
+/// arrives typed and the dialog draws the same setup reading.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn github_repos() -> Result<Vec<GithubRepo>, PrUnavailable> {
+    let home = home().map_err(|e| PrUnavailable::Other(e.to_string()))?;
+    let out = github::gh(
+        &home.to_string_lossy(),
+        &[
+            "api",
+            "--paginate",
+            "user/repos?per_page=100&sort=pushed&affiliation=owner,collaborator,organization_member",
+            "--jq",
+            ".[] | {slug: .full_name, description}",
+        ],
+    )
+    .await
+    .map_err(github::unavailable)?;
+
+    let mut repos = out
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(serde_json::from_str::<GithubRepo>)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| PrUnavailable::Other(format!("could not read gh's answer: {e}")))?;
+
+    let here = local_copies(&home).await;
+    for repo in &mut repos {
+        repo.path = here.get(&repo.slug.to_lowercase()).cloned();
+    }
+    // Stable, so each half keeps gh's newest-first order.
+    repos.sort_by_key(|repo| repo.path.is_none());
+
+    Ok(repos)
+}
+
+/// Lowercased `owner/name` → where that repo already lives here. Attached
+/// projects are read first and win, being the copy the reader chose.
+async fn local_copies(home: &Path) -> HashMap<String, String> {
+    let mut dirs: Vec<String> = list_projects()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| p.path)
+        .collect();
+    let attached = dirs.len();
+    if let Ok(mut entries) = fs::read_dir(home.join(CLONE_DIR)).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            dirs.push(entry.path().to_string_lossy().into_owned());
+        }
+    }
+
+    let slugs = futures_util::future::join_all(dirs.iter().enumerate().map(|(i, dir)| async move {
+        if i < attached { git::github_slug(dir).await } else { clone_of(dir).await }
+    }))
+    .await;
+    let mut found = HashMap::new();
+    for (dir, slug) in dirs.into_iter().zip(slugs) {
+        if let Some(slug) = slug {
+            found.entry(slug.to_lowercase()).or_insert(dir);
+        }
+    }
+    found
+}
+
+/// Clones `slug` into `~/carbon/<name>` and attaches it, emitting git's progress
+/// as `clone_progress` while it runs.
+///
+/// A folder already there is attached where it is a clone of `slug` — the
+/// reader cloned it before, or picked it twice — and refused otherwise, since
+/// cloning beside it is impossible and over it would destroy something.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn clone_github_repo(slug: String, sink: Sink) -> Result<Vec<Project>, Fail> {
+    let name = repo_name(&slug).ok_or_else(|| anyhow!("not a GitHub repository: {slug}"))?;
+    let parent = home()?.join(CLONE_DIR);
+    let dir = parent.join(name);
+    let path = dir.to_string_lossy().into_owned();
+    let shown = format!("~/{CLONE_DIR}/{name}");
+
+    if fs::try_exists(&dir).await.unwrap_or(false) {
+        return match clone_of(&path).await {
+            Some(found) if found.eq_ignore_ascii_case(&slug) => add_project(&path).await,
+            Some(found) => {
+                Err(anyhow!("{shown} already holds {found}. Move it aside, or attach it by path.").into())
+            }
+            None => Err(anyhow!(
+                "{shown} already exists and is not a clone of {slug}. Move it aside, or attach it by path."
+            )
+            .into()),
+        };
+    }
+
+    // Cloned beside the destination and renamed in, so `~/carbon/<name>` only
+    // ever holds a finished clone: a half-downloaded or failed one is never
+    // listed as Cloned or attached by a second pick. A leftover from a clone
+    // that was killed is cleared first, or every retry fails on it; one clone
+    // per name at a time is what makes that clearing safe.
+    let Some(_running) = Running::claim(name) else {
+        return Err(anyhow!("{shown} is already being cloned.").into());
+    };
+    let staging = parent.join(STAGING_DIR).join(name);
+    let _ = fs::remove_dir_all(&staging).await;
+    fs::create_dir_all(staging.parent().unwrap_or(&parent)).await.map_err(anyhow::Error::from)?;
+    clone(&slug, &staging, &sink).await.map_err(|e| anyhow!(e))?;
+    fs::rename(&staging, &dir).await.map_err(|e| anyhow!("could not move the clone into {shown}: {e}"))?;
+    add_project(&path).await
+}
+
+/// A clone into `~/carbon/<name>` in flight, released on drop so a failed or
+/// cancelled clone frees the name too.
+struct Running(String);
+
+static RUNNING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+impl Running {
+    fn claim(name: &str) -> Option<Running> {
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        if running.iter().any(|n| n == name) {
+            return None;
+        }
+        running.push(name.to_string());
+        Some(Running(name.to_string()))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|n| n != &self.0);
+    }
+}
+
+/// The GitHub repo `dir` is a clone of, read only where `dir` is a repository's
+/// own root. A plain folder inside some other checkout answers that checkout's
+/// remote, and attaching it would put sessions in a subfolder.
+async fn clone_of(dir: &str) -> Option<String> {
+    if !fs::try_exists(Path::new(dir).join(".git")).await.unwrap_or(false) {
+        return None;
+    }
+    git::github_slug(dir).await
+}
+
+/// The name half of `owner/name`, or `None` unless both halves are spelled the
+/// way GitHub allows: the name becomes a directory and the slug an argument to
+/// `gh`, so a `..` or a leading `-` must never reach either.
+fn repo_name(slug: &str) -> Option<&str> {
+    let (owner, name) = slug.split_once('/')?;
+    let fits = |s: &str| {
+        !s.is_empty()
+            && !s.starts_with('-')
+            && s != "."
+            && s != ".."
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
+    (fits(owner) && fits(name)).then_some(name)
+}
+
+/// `gh repo clone`, on gh's own protocol and login. `Err` is the tail of what
+/// gh and git said, the sentence the reader would have seen in a terminal.
+async fn clone(slug: &str, dir: &Path, sink: &Sink) -> Result<(), String> {
+    let bin = binpath::gh().await.ok_or(github::NO_CLI)?;
+    let mut command = binpath::command(bin);
+    let mut child = command
+        .args(["repo", "clone", slug])
+        .arg(dir)
+        // git writes progress to a terminal alone unless asked.
+        .args(["--", "--progress"])
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        // A credential prompt nobody can answer is a clone that never returns.
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("could not run gh: {e}"))?;
+
+    let mut stderr = child.stderr.take().ok_or("gh gave no stderr")?;
+    let mut buf = [0u8; 4096];
+    let mut pending = String::new();
+    // Lines ended by `\n` are messages; `\r` ends a progress redraw, which is
+    // shown live and never kept for the error.
+    let mut said: Vec<String> = Vec::new();
+    loop {
+        let n = stderr.read(&mut buf).await.map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        pending.push_str(&String::from_utf8_lossy(&buf[..n]));
+        while let Some(end) = pending.find(['\r', '\n']) {
+            let message = pending.as_bytes()[end] == b'\n';
+            let line = pending[..end].trim().to_string();
+            pending.drain(..=end);
+            if line.is_empty() {
+                continue;
+            }
+            let _ = sink.emit("clone_progress", CloneProgress { slug: slug.to_string(), line: line.clone() });
+            if message && !line.starts_with("Cloning into") {
+                said.push(line);
+            }
+        }
+    }
+
+    let status = child.wait().await.map_err(|e| e.to_string())?;
+    if status.success() {
+        return Ok(());
+    }
+    let tail = said[said.len().saturating_sub(4)..].join("\n");
+    Err(if tail.is_empty() { "gh repo clone failed".to_string() } else { tail })
+}
+
+/// Trailing path segment. Mirrors the frontend's `basename` so a project's
+/// cached label matches what the UI would derive from the path.
+fn basename(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map_or(path.to_string(), |name| name.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_written_before_spaces_existed_still_reads() {
+        // The file is rewritten whole, so one entry failing to parse is the
+        // whole index of projects gone.
+        let project: Project = serde_json::from_str(
+            r#"{"path":"/a","name":"a","lastSelected":"2026-08-01T00:00:00Z"}"#,
+        )
+        .unwrap();
+
+        assert_eq!(project.space, None);
+    }
+
+    fn filed(path: &str, space: Option<&str>) -> Project {
+        Project {
+            path: path.into(),
+            name: path.into(),
+            folders: Vec::new(),
+            icon: None,
+            color: None,
+            pinned: false,
+            space: space.map(Into::into),
+            last_selected: "2026-08-01T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn extra_folders_are_the_project_s_others() {
+        let mut carbon = filed("/x/carbon", None);
+        carbon.folders = vec!["/x/t3code".into(), "/x/carbon/sub".into()];
+        let projects = vec![carbon, filed("/x/carbon2", None)];
+
+        assert_eq!(extra_folders_in(&projects, "/x/carbon"), ["/x/t3code", "/x/carbon/sub"]);
+        assert_eq!(
+            extra_folders_in(&projects, "/x/carbon/.claude/worktrees/a"),
+            ["/x/t3code", "/x/carbon/sub"]
+        );
+        assert_eq!(extra_folders_in(&projects, "/x/carbon/sub"), ["/x/carbon", "/x/t3code"]);
+        assert!(extra_folders_in(&projects, "/x/carbon2").is_empty());
+        assert!(extra_folders_in(&projects, "/elsewhere").is_empty());
+    }
+
+    #[test]
+    fn a_project_written_before_folders_existed_still_reads() {
+        let project: Project = serde_json::from_str(
+            r#"{"path":"/a","name":"a","space":null,"lastSelected":"2026-08-01T00:00:00Z"}"#,
+        )
+        .unwrap();
+
+        assert!(project.folders.is_empty());
+        assert!(!project.pinned);
+        assert_eq!(project.icon, None);
+    }
+
+    #[test]
+    fn project_details_edits_keep_an_upload_until_explicitly_replaced() -> Result<()> {
+        let mut project = filed("/a", None);
+        let uploaded = format!("{PROJECT_ICON_DATA_URL}iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+        project.icon = Some(uploaded.clone());
+        project.color = Some("blue".into());
+
+        for replace in [None, Some(false)] {
+            apply_project_appearance(&mut project, Some("folder".into()), Some("gray".into()), replace)?;
+            assert_eq!(project.icon.as_deref(), Some(uploaded.as_str()));
+            assert_eq!(project.color.as_deref(), Some("blue"));
+        }
+
+        apply_project_appearance(&mut project, Some("rocket".into()), Some("red".into()), Some(true))?;
+        assert_eq!(project.icon.as_deref(), Some("rocket"));
+        apply_project_appearance(&mut project, Some("star".into()), Some("blue".into()), None)?;
+        assert_eq!(project.icon.as_deref(), Some("star"));
+        Ok(())
+    }
+
+    #[test]
+    fn move_by_steps_one_place_and_stops_at_the_ends() {
+        let paths = |ps: &[Project]| ps.iter().map(|p| p.path.clone()).collect::<Vec<_>>();
+        let mut projects = vec![filed("/a", None), filed("/b", None), filed("/c", None)];
+
+        assert!(move_by(&mut projects, "/c", -1));
+        assert_eq!(paths(&projects), ["/a", "/c", "/b"]);
+        assert!(!move_by(&mut projects, "/a", -1));
+        assert!(!move_by(&mut projects, "/b", 1));
+        assert!(!move_by(&mut projects, "/missing", 1));
+        assert_eq!(paths(&projects), ["/a", "/c", "/b"]);
+    }
+
+    #[test]
+    fn retag_moves_one_space_and_leaves_the_rest() {
+        let mut projects = vec![
+            filed("/a", Some("Work")),
+            filed("/b", Some("Personal")),
+            filed("/c", None),
+            filed("/d", Some("Work")),
+        ];
+
+        assert!(retag(&mut projects, "Work", Some("Client".into())));
+        let spaces: Vec<_> = projects.iter().map(|p| p.space.as_deref()).collect();
+        assert_eq!(spaces, [Some("Client"), Some("Personal"), None, Some("Client")]);
+    }
+
+    #[test]
+    fn retag_to_nothing_is_how_a_space_is_removed() {
+        let mut projects = vec![filed("/a", Some("Work")), filed("/b", Some("Personal"))];
+
+        assert!(retag(&mut projects, "Work", None));
+        assert_eq!(projects[0].space, None);
+        assert_eq!(projects[1].space.as_deref(), Some("Personal"));
+    }
+
+    #[test]
+    fn retagging_a_space_no_project_carries_writes_nothing() {
+        // A space made and not yet filled is renamed in the caller's own list
+        // alone, so the file must not be rewritten to change nothing.
+        let mut projects = vec![filed("/a", Some("Work"))];
+
+        assert!(!retag(&mut projects, "Empty", Some("Renamed".into())));
+        assert_eq!(projects[0].space.as_deref(), Some("Work"));
+    }
+
+    #[test]
+    fn a_blank_name_files_a_project_under_nothing() {
+        // Otherwise the switcher draws a nameless entry nothing can leave.
+        assert_eq!(normalize_space(Some("  ".into())), None);
+        assert_eq!(normalize_space(Some(" Work ".into())), Some("Work".into()));
+    }
+
+    #[test]
+    fn one_clone_per_name_until_it_ends() {
+        let first = Running::claim("one-clone-test").unwrap();
+        assert!(Running::claim("one-clone-test").is_none());
+        drop(first);
+        assert!(Running::claim("one-clone-test").is_some());
+    }
+
+    #[test]
+    fn repo_name_takes_what_github_spells_and_nothing_else() {
+        assert_eq!(repo_name("monorepo-labs/carbon"), Some("carbon"));
+        assert_eq!(repo_name("acme/.github"), Some(".github"));
+        assert_eq!(repo_name("a_b/c.d-e"), Some("c.d-e"));
+        for bad in ["carbon", "/carbon", "acme/", "acme/..", "acme/.", "-x/y", "x/-y", "a/b/c", "a/b c", "a/b;rm"] {
+            assert_eq!(repo_name(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn basename_handles_trailing_slash_and_root() {
+        assert_eq!(basename("/Users/y/proj"), "proj");
+        assert_eq!(basename("/Users/y/proj/"), "proj");
+        assert_eq!(basename("/"), "/");
+    }
+}

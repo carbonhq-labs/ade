@@ -1,0 +1,91 @@
+import { describe, expect, it } from "vitest";
+
+import { honoursMode, stanceFor, parseModeFallbacks } from "./permission";
+
+describe("honoursMode", () => {
+  it("offers every stance where a harness takes every stance", () => {
+    for (const mode of ["plan", "manual", "auto", "bypassPermissions"] as const) {
+      expect(honoursMode("claude_code", mode)).toBe(true);
+    }
+  });
+
+  /// Codex names no plan mode, so offering one would promise a stance it does
+  /// not have.
+  it("hides plan on codex and nothing else", () => {
+    expect(honoursMode("codex", "plan")).toBe(false);
+    expect(honoursMode("codex", "manual")).toBe(true);
+    expect(honoursMode("codex", "auto")).toBe(true);
+  });
+
+  /// pi honours none of them: its gate is an extension the reader installs and
+  /// configures on disk, which no stance passed at spawn can reach.
+  it("leaves pi nothing to pick between", () => {
+    for (const mode of ["plan", "manual", "auto", "bypassPermissions"] as const) {
+      expect(honoursMode("pi", mode)).toBe(false);
+    }
+  });
+});
+
+describe("stanceFor", () => {
+  it("only offers Vibe's supported policies", () => {
+    for (const mode of ["manual", "auto", "bypassPermissions"] as const) {
+      expect(honoursMode("vibe", mode)).toBe(true);
+    }
+    expect(honoursMode("vibe", "plan")).toBe(false);
+    expect(stanceFor("vibe", "plan")).toBe("manual");
+    expect(stanceFor("vibe", "dontAsk")).toBe("auto");
+  });
+
+  it("keeps a stance the harness honours", () => {
+    expect(stanceFor("claude_code", "plan")).toBe("plan");
+    expect(stanceFor("codex", "manual")).toBe("manual");
+    expect(stanceFor("fx", "manual")).toBe("manual");
+  });
+
+  /// fx runs bypass as `full-access` and `dontAsk` as `auto`, so recording
+  /// `dontAsk` as a bypass would claim a freedom the session does not have.
+  it("honours bypass on fx and falls dontAsk to auto", () => {
+    expect(stanceFor("fx", "bypassPermissions")).toBe("bypassPermissions");
+    expect(stanceFor("fx", "dontAsk")).toBe("auto");
+  });
+
+  /// `plan` is narrower than anything fx has, so it falls the other way: a
+  /// session inheriting `plan` must not come out freer than it was asked to be.
+  it("never widens plan on fx", () => {
+    expect(honoursMode("fx", "plan")).toBe(false);
+    expect(stanceFor("fx", "plan")).toBe("manual");
+  });
+
+  /// pi honours nothing, so every stance records as the ungated one it will
+  /// actually run at — `plan` included, now that the picker no longer offers it.
+  it("records pi as ungated whatever it inherits", () => {
+    for (const mode of ["plan", "manual", "auto", "bypassPermissions"] as const) {
+      expect(stanceFor("pi", mode)).toBe("bypassPermissions");
+    }
+  });
+
+  /// A session can arrive on a stance its harness never offered — a spawned one
+  /// takes its parent's — so this is not the picker's filter restated. What is
+  /// recorded has to be what will actually happen.
+  it("records what will happen for an inherited stance nothing honours", () => {
+    expect(stanceFor("pi", "auto")).toBe("bypassPermissions");
+    expect(stanceFor("pi", "manual")).toBe("bypassPermissions");
+    expect(stanceFor("codex", "plan")).toBe("bypassPermissions");
+  });
+
+  /// The alarming direction to be wrong in. A session recorded `plan` and
+  /// spawned without `--tools` reads as read-only while it writes.
+  it("never invents a restriction the spawn will not carry", () => {
+    for (const mode of ["auto", "manual", "dontAsk"] as const) {
+      expect(stanceFor("pi", mode)).not.toBe("plan");
+    }
+  });
+});
+
+describe("shared mode policy validation", () => {
+  it("rejects a misspelled source or target before a stance can reach storage", () => {
+    expect(() => parseModeFallbacks({ plan: "manul" })).toThrow("Invalid approval policy");
+    expect(() => parseModeFallbacks({ plna: "manual" })).toThrow("Invalid approval policy");
+    expect(stanceFor("grok", "plan")).toBe("manual");
+  });
+});

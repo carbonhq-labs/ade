@@ -1,0 +1,46 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# The root's private runbooks only; apps/docs is the public docs site.
+/docs
+# Staged from vscode-material-icons on every Vite start — see vite.config.ts
+apps/desktop/public/file-icons
+apps/desktop/public/opf-fonts
+
+# Next.js
+.next
+out
+.vercel
+*.tsbuildinfo
+.gstack/
+
+# Cloudflare failover build: OpenNext's output, wrangler's state, and the
+# local secrets file `wrangler dev` reads.
+.open-next
+.wrangler
+.dev.vars*
+
+# Release runbook. Local only — it names hosts and checks that are
+# operator business, not the public repo's.
+apps/desktop/RELEASING.md

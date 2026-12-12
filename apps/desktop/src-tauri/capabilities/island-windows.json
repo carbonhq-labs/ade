@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "island-windows",
+  "description": "Windows Island, capture and annotation windows",
+  "platforms": ["windows"],
+  "windows": ["island", "island-capture", "island-ink"],
+  "permissions": ["core:default", "dialog:allow-open", "core:window:allow-start-dragging"]
+}

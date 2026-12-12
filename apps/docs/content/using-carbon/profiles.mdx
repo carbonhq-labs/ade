@@ -1,0 +1,58 @@
+---
+title: Profiles
+description: Group projects into profiles, like work and personal, switch between them in the sidebar, and keep other profiles' sessions and notifications out of sight.
+sidebar:
+  order: 6
+---
+
+A profile is a named set of projects. Switch to one and Carbon shows only its projects and their sessions. Use profiles to keep work and personal projects apart, or to share your screen without showing everything else you have running.
+
+A profile only changes what you see. Every session in every profile keeps running.
+
+## Create a profile
+
+Open Settings (`⌘,`) → **Profiles** and click **New profile**. Type a name. Click the icon beside the name to choose a filled icon and a preset color, then click **Create** or press `⏎`.
+
+Click any existing profile icon in Settings to change its icon and color. Choices are saved on this device.
+
+## File a project into a profile
+
+In Settings → **Profiles**, the **Projects** list shows every attached project. Each row has a menu reading **No profile** or the profile's name. Pick a profile from it. A project belongs to one profile at most.
+
+A project you attach starts with no profile. It shows under **All Profiles** until you file it. So attach new projects from **All Profiles**, then file them: attached while a profile is up, the project is not in that profile, and the composer drops it at once.
+
+## Switch profiles
+
+Profiles appear as a row of icons at the bottom of the session sidebar. Click an icon to switch directly to it. Hover an icon to see its name. **All Profiles** comes first. Use the chevrons to switch to the previous or next profile. They wrap through **All Profiles**, and the carousel keeps the selected icon visible. Use the keyboard arrow keys to focus a control, then press Enter or Space to switch.
+
+When you switch:
+
+- The sidebar lists only sessions in that profile's projects.
+- The composer's project picker lists only that profile's projects.
+- If the composer's project is outside the profile, it moves to one inside it.
+- If the open session is outside the profile, it closes.
+- `⌘⇧↑` / `⌘⇧↓` and the `&` session picker see only that profile's sessions.
+
+**All Profiles** shows everything, including projects with no profile.
+
+## Rename, reorder or remove a profile
+
+All in Settings → **Profiles**:
+
+- **Rename**: click the pencil, type the new name, click **Save**. Projects in the profile move with it.
+- **Reorder**: drag a profile by its grip, or focus the grip and use `↑` / `↓`. The footer lists profiles in this order.
+- **Remove**: click the bin, then confirm. Its projects go back to no profile.
+
+Removing or renaming a profile never touches projects or sessions.
+
+## Notifications
+
+While a profile is up, sessions outside it stay quiet. They raise no in-app card and no macOS notification when they finish or ask for something. Switch to their profile, or to **All Profiles**, to see them.
+
+The Dock badge counts sessions in every profile, since it names none of them. [Carbon Island](/settings/island) also reads pending permission and question cards across profiles; turn it off in Settings → Island when you need those hidden.
+
+## Limits
+
+- The list of profiles you made is kept on this Mac. A project's profile is stored with the project.
+- A profile switch does not pause anything. An agent in a hidden profile can still ask for permission and wait there until you come back.
+- `⌘,` can be changed in Settings → Shortcuts.

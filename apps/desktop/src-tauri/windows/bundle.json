@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "resources": {
+      "../../target/cli/release/carbon.exe": "bin/carbon.exe",
+      "target/release/carbon-serve.exe": "bin/carbon-serve.exe",
+      "target/release/carbon-helper.exe": "carbon-helper.exe"
+    }
+  }
+}

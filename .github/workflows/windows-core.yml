@@ -1,0 +1,89 @@
+name: Windows core tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+    paths:
+      - ".github/workflows/windows-core.yml"
+      - "apps/desktop/src-tauri/src/atoms/**"
+      - "apps/desktop/src-tauri/src/atoms.rs"
+      - "apps/desktop/src-tauri/src/board/**"
+      - "apps/desktop/src-tauri/src/fixtures/board-preview.pdf"
+      - "apps/desktop/src-tauri/src/store.rs"
+      - "apps/desktop/src-tauri/src/skills.rs"
+      - "apps/desktop/src-tauri/src/spaces_images.rs"
+      - "apps/desktop/src-tauri/src/canvas_library.rs"
+      - "apps/desktop/src-tauri/src/git.rs"
+      - "apps/desktop/src-tauri/src/files.rs"
+      - "apps/desktop/src-tauri/src/accounts.rs"
+      - "apps/desktop/src-tauri/src/apps.rs"
+      - "apps/desktop/src-tauri/src/agent_updates.rs"
+      - "apps/desktop/src-tauri/src/binpath.rs"
+      - "apps/desktop/src-tauri/src/github.rs"
+      - "apps/desktop/src-tauri/src/local_servers.rs"
+      - "apps/desktop/src-tauri/src/local_servers/**"
+      - "apps/desktop/src-tauri/src/terminal.rs"
+      - "apps/desktop/src-tauri/src/terminal/**"
+      - "apps/desktop/src-tauri/src/mcp/**"
+      - "apps/desktop/src-tauri/src/mcp_servers.rs"
+      - "apps/desktop/src-tauri/src/session.rs"
+      - "apps/desktop/src-tauri/src/ssh.rs"
+      - "apps/desktop/src-tauri/src/ssh/*.ps1"
+  pull_request:
+    paths:
+      - ".github/workflows/windows-core.yml"
+      - "apps/desktop/src-tauri/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-core-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  storage-and-processes:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CMAKE_BUILD_PARALLEL_LEVEL: 3
+      CARBON_NO_ANALYTICS: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          workspaces: apps/desktop/src-tauri
+          cache-on-failure: true
+      - name: Test Atoms sync, Board attachments, private files, processes and local agents
+        working-directory: apps/desktop/src-tauri
+        run: |
+          $env:CARBON_HOME = Join-Path $env:RUNNER_TEMP 'Carbon core tests'
+          $env:TS_RS_EXPORT_DIR = Join-Path $env:RUNNER_TEMP 'Carbon test types'
+          python.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'MCP fixtures require Python on PATH' }
+          cargo test --locked --no-default-features --features serve --lib --message-format short -- `
+            atoms::shared::tests:: atoms::windows_fs::tests:: store::windows_files:: `
+            atoms::check_windows::tests:: atoms::tests::a_check_keeps atoms::tests::a_failing_check `
+            board::ui::tests::pdf_attachment board::tests::attachments_keep_boards_limits `
+            store::tests::private_file_replacement store::tests::file_lock_excludes `
+            store::tests::junction_checks store::tests::windows_worktree `
+            store::tests::the_index_cache_sees_a_file_replaced_under_it `
+            skills::tests::rediscovery_repairs_shared_junctions skills::tests::copied_junctions `
+            skills::tests::a_shared_skill_is_linked skills::tests::renaming_a_shared_skill `
+            pages::images::tests::restores_inline_generation_history pages::images::tests::backfilled_generations `
+            canvas_library::tests:: `
+            git::tests::removes_a_locked_worktree_and_its_branch git::tests::worktree_round_trip_from_a_canonical_project_path `
+            files::tests::nested_tree_entries files::tests::matches_on_a_path_segment `
+            files::tests::splits_the_directory files::tests::flags_what_git_ignores `
+            canvas_media::tests:: local_servers::tests:: terminal::tests:: apps::tests::powershell_ binpath::tests:: `
+            session::tests::windows_cleanup session::tests::a_busy_session_holds_up_only_itself `
+            ssh::tests::windows_ mcp:: mcp_servers::tests:: github::tests::background_gh_reads_output_without_an_account

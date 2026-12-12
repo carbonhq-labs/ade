@@ -1,0 +1,302 @@
+[package]
+name = "carbon"
+version = "0.33.7"
+description = "A Tauri App"
+authors = ["you"]
+edition = "2021"
+license = "Apache-2.0"
+# Two binaries once the helper exists; `tauri dev` runs `cargo run` bare.
+default-run = "carbon"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "ade_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [], optional = true }
+
+[dependencies]
+tempfile = { version = "3", optional = true }
+raw-window-handle = { version = "0.6", optional = true }
+tauri = { version = "2", features = ["devtools", "macos-private-api", "protocol-asset"], optional = true }
+tauri-plugin-opener = { version = "2", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query"] }
+rmcp = { version = "3.10", default-features = false, features = ["client", "auth", "reqwest-tls-no-provider"] }
+async-trait = "0.1"
+zeroize = "1"
+semver = "1"
+shell-words = "1"
+
+anyhow = "1.0.103"
+# Edits the agents' own `config.toml` in place, keeping their comments and key
+# order (mcp_servers.rs). Already in the lock through tauri-utils.
+toml_edit = "0.25"
+chrono = "0.4"
+chrono-tz = "0.10"
+# Codex compresses its older rollouts, which the token ledger reads (token_ledger.rs).
+zstd = "0.13"
+tokio = { version = "1", features = ["full"] }
+# `v7` for session ids, which want to sort by creation. `v4` for the analytics
+# install id, which wants to say nothing at all — v7 embeds the moment it was
+# minted. See analytics.rs.
+uuid = { version = "1.16", features = ["v4", "v7", "serde"] }
+# Generates the TS mirror of the event model; `cargo test` writes ../src/types/.
+# Serde aliases, catch-alls and custom conversions are handled by Rust, not ts-rs.
+ts-rs = { version = "12", features = ["serde-json-impl", "no-serde-warnings"] }
+# `kill(pid, 0)`: whether the process named in a worktree lock is still alive,
+# which is what separates a lock Carbon may clear from one it must not.
+libc = "0.2"
+carbon-proto = { path = "../../../crates/carbon-proto" }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-updater = { version = "2", optional = true }
+fff-search = "0.11.0"
+# ACP provides buffer pairs; libgit2 already ships through fff-search.
+git2 = { version = "0.21", default-features = false }
+# Watches the docs panel's open files. Already in the tree behind `fff-search`,
+# whose index keeps itself current the same way. Not to be confused with
+# `notify-rust` below, which posts desktop banners.
+notify = "9.0.0-rc.4"
+# Attached images travel to the CLI as base64 content blocks.
+base64 = "0.23"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Desktop notifications are posted directly rather than through
+# `tauri-plugin-notification`: only the handle `show` returns reports a click,
+# and the plugin drops it. `preview-macos-un` is not optional — the default
+# backend is `NSUserNotificationCenter`, which macOS no longer delivers for a
+# GUI app at all. See notifications.rs.
+notify-rust = { version = "4.18", features = ["preview-macos-un"], optional = true }
+
+# Linear's GraphQL API and PostHog's capture endpoint — the only two services
+# this app talks to directly, `gh` and `claude` being reached by spawning them
+# instead. `rustls` rather than the platform TLS so a Linux build needs no
+# OpenSSL. See issues/linear.rs and analytics.rs.
+reqwest = { version = "0.13", default-features = false, features = [
+  "json",
+  "query",
+  # Not `rustls`, which brings aws-lc-rs: ring is already the provider under
+  # opentunnel and the updater, so `http()` in lib.rs installs that one.
+  "rustls-no-provider",
+  # A remote session's attachment uploads as it is read, reporting progress.
+  "stream",
+] }
+# Only to install ring as the process's provider for `reqwest` (`http()`).
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+
+# Local speech-to-text. The engine is `transcribe-cpp` (MIT, "The transcribe.cpp
+# authors") — its own repo, not the Handy app's; `cpal` captures the microphone
+# and `rubato` resamples it to the 16kHz mono every model here expects. Audio
+# never leaves the machine. See transcription/.
+cpal = { version = "0.18", optional = true }
+rubato = { version = "5", optional = true }
+# Voice activity detection, pure Rust with its weights compiled in: dictation
+# cuts the pauses out before the model reads the audio.
+earshot = { version = "1.2", optional = true }
+futures-util = "0.3"
+# Verifies a downloaded model against the catalog's hash. A partial file left by
+# a killed process is otherwise indistinguishable from a whole one.
+sha2 = "0.11"
+# Public addresses for Remote access and shared dev servers (tunnel.rs). TLS
+# ends in this process, so the relay sees no plaintext, and the address is kept.
+opentunnel = "0.5.1"
+# The Host-rewriting proxy in front of a shared dev server. Both already in the
+# tree under `reqwest`.
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+# A refused Studio request answers a body of its own beside the daemon's
+# streamed ones. Already in the tree under `reqwest`.
+http-body-util = "0.1"
+http-range = "0.1"
+tauri-plugin-window-state = { version = "2", optional = true }
+# `carbon-serve`'s WebSocket. The server half alone, and no TLS: it binds localhost.
+tokio-tungstenite = { version = "0.30", optional = true, default-features = false, features = ["handshake"] }
+# The file route's query string. Already in the tree under `reqwest`'s `url`.
+form_urlencoded = { version = "1", optional = true }
+# Unpacks the headless Chromium a server downloads, since a fresh Ubuntu has no
+# `unzip`. Deflate alone, through the flate2 `png` already pulls in. The
+# updater's own zip is an older major and Windows-only, so Mac and Linux
+# build this one alone. See headless/download.rs.
+zip = { version = "9", optional = true, default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1", optional = true }
+# The This Mac row's pairing QR for the phone. SVG alone: no `image` tree.
+qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
+rquickjs = "0.14"
+serde_yaml_ng = "0.10"
+pulldown-cmark = { version = "0.13", default-features = false }
+portable-pty = "0.9.0"
+
+png = "0.18"
+
+[target.'cfg(windows)'.dependencies]
+tauri = { version = "2", features = ["tray-icon"], optional = true }
+bzip2 = { version = "0.6", optional = true }
+tar = { version = "0.4", optional = true }
+windows = { version = "0.62", features = [
+  "Data_Pdf",
+  "Devices_Enumeration",
+  "Data_Xml_Dom",
+  "Foundation",
+  "Storage_Streams",
+  "UI_Notifications",
+  "Win32_Media_Audio_Endpoints",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
+  "Win32_System_WinRT",
+  "Win32_UI_Shell",
+] }
+windows-sys = { version = "0.61", features = [
+  "Win32_Graphics_Gdi",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_Networking_WinSock",
+  "Win32_System_DataExchange",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_JobObjects",
+  "Win32_System_Console",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Power",
+  "Win32_System_Registry",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Input_Touch",
+  "Win32_UI_Shell",
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Threading",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Pipes",
+  "Win32_System_IO",
+  "Win32_UI_WindowsAndMessaging",
+] }
+windows-registry = "0.6"
+iana-time-zone = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+# Metal on macOS, CPU everywhere else — the backend is chosen at *build* time,
+# so it cannot be switched per model or per machine. Split across two tables
+# rather than one entry, since the `metal` feature does not compile elsewhere.
+[target.'cfg(target_os = "macos")'.dependencies]
+# macOS hands a *silent* stream to a process without microphone permission
+# rather than refusing it, so nothing downstream can tell "denied" from "quiet
+# room". This is what actually raises the system prompt. See transcription/.
+tauri-plugin-macos-permissions = { version = "2.3", optional = true }
+transcribe-cpp = { version = "0.4", default-features = false, features = [
+  "metal",
+], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gio = { version = "0.18", optional = true }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+transcribe-cpp = { version = "0.4", default-features = false, optional = true }
+
+# Embedded Chromium for the in-app browser. Behind a
+# feature so a build without the CEF binaries on disk still compiles: the
+# `cef-dll-sys` build script downloads ~130MB and runs CMake, which is not
+# something `cargo check` should need. See cef/cef.rs.
+#
+# `desktop` is the shipped app: Tauri, its plugins and every Mac-only
+# dependency. Off, what is left is the core `carbon-serve` runs — which is what
+# lets that build on a Linux box with no WebKit, ALSA or cmake. See
+# SERVE-PLAN.md.
+[features]
+default = ["desktop"]
+desktop = [
+  "dep:bzip2",
+  "dep:tar",
+  "dep:gio",
+  "dep:tauri",
+  "dep:tauri-build",
+  "dep:tauri-plugin-opener",
+  "dep:tauri-plugin-dialog",
+  "dep:tauri-plugin-updater",
+  "dep:tauri-plugin-macos-permissions",
+  "dep:tauri-plugin-window-state",
+  "dep:notify-rust",
+  "dep:cpal",
+  "dep:rubato",
+  "dep:earshot",
+  "dep:transcribe-cpp",
+  # The client half of the serve wire, for remote servers (servers.rs). TLS
+  # for `wss://` through a tunnel: rustls on the system's roots, both already
+  # in the tree under `reqwest`, so no OpenSSL and no new crate.
+  "dep:tokio-tungstenite",
+  "tokio-tungstenite/connect",
+  "tokio-tungstenite/rustls-tls-native-roots",
+  "dep:form_urlencoded",
+  # The app's binary is also the Mac's background server (`carbon --serve`),
+  # which falls back to headless Chromium while the app is closed. See
+  # MAC-SERVER-PLAN.md.
+  "dep:zip",
+  "dep:flate2",
+]
+cef = ["desktop", "dep:cef", "dep:tempfile", "dep:raw-window-handle"]
+# `connect` and TLS: a server reaches other machines too (machines.rs).
+serve = [
+  "dep:tokio-tungstenite",
+  "tokio-tungstenite/connect",
+  "tokio-tungstenite/rustls-tls-native-roots",
+  "dep:form_urlencoded",
+  "dep:zip",
+  "dep:flate2",
+]
+
+[target.'cfg(any(target_os = "macos", target_os = "linux", windows))'.dependencies.cef]
+version = "154.5.0"
+optional = true
+default-features = false
+
+# Unconditional, not CEF's alone: the composer's paste reads NSPasteboard
+# (attachments.rs). tao already compiles all three, so this costs no build.
+[target.'cfg(target_os = "macos")'.dependencies.objc2]
+version = "0.6"
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-app-kit]
+version = "0.3"
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-foundation]
+version = "0.3"
+
+# The sidebar's swipe reads NSEvent's gesture phases (trackpad.rs). Already in
+# the lock through tao.
+[target.'cfg(target_os = "macos")'.dependencies.block2]
+version = "0.6"
+
+[[bin]]
+name = "carbon"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+# The core over a WebSocket, no Tauri. `required-features` keeps it out of
+# `tauri build`, which builds default features only. See SERVE-PLAN.md.
+[[bin]]
+name = "carbon-serve"
+path = "src/bin/carbon_serve.rs"
+required-features = ["serve"]
+
+# CEF's renderer, GPU and utility processes run this instead of the app.
+# Copied five times into `Contents/Frameworks/Carbon Helper*.app` by the bundle
+# step; a single binary, since only the bundle name tells them apart.
+[[bin]]
+name = "carbon-helper"
+path = "src/bin/carbon_helper.rs"
+required-features = ["cef"]
+
+[[example]]
+name = "linux-update"
+path = "../scripts/linux-packaging/update.rs"
+required-features = ["desktop"]
+
+[dev-dependencies]
+# Paused-clock tests for the engine's idle unload; a real ten-minute sleep is untestable.
+tokio = { version = "1", features = ["test-util"] }

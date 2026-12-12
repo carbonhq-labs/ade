@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "windows-main",
+  "description": "Let the main window close to the notification area while Island stays available.",
+  "platforms": ["windows"],
+  "windows": ["main"],
+  "permissions": ["core:window:allow-hide"]
+}

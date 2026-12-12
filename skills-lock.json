@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "skills": {
+    "great-ui": {
+      "source": "matthieu-pm/great-ui",
+      "sourceType": "github",
+      "skillPath": "SKILL.md",
+      "computedHash": "df11ed31b981493dee6fdf8dc7f2e4c72e7ff9b78bfaacaa1d637b4143d91e88"
+    },
+    "reverse-engineer-anything": {
+      "source": "morluto/rea",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/reverse-engineer-anything/SKILL.md",
+      "computedHash": "4b8dce31a8a905c2842f893ba166a6ddb87defb9e9f88ed95df250d082f75786"
+    }
+  }
+}

@@ -1,0 +1,99 @@
+/* Each lane carries its bot's colour as --lane, set inline: its badge, its
+   track and its Working tag take it, so the card matches the avatar, the panel
+   and Crew. Done, Stopped and Failed keep the app's own status colours. */
+
+.subagent-badge {
+  background: color-mix(in oklab, var(--lane) 14%, transparent);
+  transition: background-color 0.3s, box-shadow 0.3s;
+}
+
+/* The agent at work sits lifted on the card with a hairline in its colour,
+   breathing outward; the tinted badge is a resting one. */
+.subagent-lane[data-state="working"] .subagent-badge {
+  background: var(--color-card);
+  animation: subagent-breathe 2.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+@keyframes subagent-breathe {
+  0%, 100% {
+    box-shadow: 0 0 0 1px color-mix(in oklab, var(--lane) 35%, transparent),
+      0 0 0 1px color-mix(in oklab, var(--color-foreground) 0%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 1px color-mix(in oklab, var(--lane) 35%, transparent),
+      0 0 0 5px color-mix(in oklab, var(--color-foreground) 6%, transparent);
+  }
+}
+
+.subagent-lane[data-state="stopped"] .subagent-badge,
+.subagent-lane[data-state="failed"] .subagent-badge {
+  background: var(--color-muted);
+}
+
+.subagent-track i {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  position: relative;
+  overflow: hidden;
+  background: color-mix(in oklab, var(--color-muted-foreground) 18%, transparent);
+}
+
+.subagent-track i::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--lane);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.subagent-track i[data-part="on"]::after {
+  transform: scaleX(1);
+}
+
+/* The part in hand fills part way with a light running along it: the harness
+   reports no progress within a step, so it never claims more than that. */
+.subagent-track i[data-part="run"]::after {
+  transform: scaleX(0.6);
+  transition-duration: 2.4s;
+  background: linear-gradient(
+      90deg,
+      var(--lane) 0 30%,
+      color-mix(in oklab, var(--lane) 35%, var(--color-card)) 50%,
+      var(--lane) 70% 100%
+    )
+    0 0 / 250% 100%;
+  animation: subagent-sheen 1.6s linear infinite;
+}
+
+@keyframes subagent-sheen {
+  from { background-position: 100% 0; }
+  to { background-position: -150% 0; }
+}
+
+/* A lane that ended without finishing keeps what it did, in grey. */
+.subagent-lane[data-state="stopped"] .subagent-track i::after {
+  background: var(--color-muted-foreground);
+}
+
+.subagent-lane[data-state="failed"] .subagent-track i::after {
+  background: var(--color-destructive);
+}
+
+.subagent-tag-working {
+  background: color-mix(in oklab, var(--lane) 16%, transparent);
+}
+
+.subagent-tag-working svg {
+  color: var(--lane);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .subagent-lane[data-state="working"] .subagent-badge,
+  .subagent-track i[data-part="run"]::after {
+    animation: none;
+  }
+}

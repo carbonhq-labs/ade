@@ -1,0 +1,86 @@
+---
+title: Spaces and Pages
+description: Write and organize Markdown Pages, keep and edit browser recordings as videos, use tabs and revision history, reference Pages in tasks, and sync linked Linear documents.
+sidebar:
+  order: 7
+---
+
+Spaces is Carbon's document workspace. It holds Markdown Pages, slide decks and videos. Open **Spaces** from the app's navigation rail or press `⌘P`. Pages are enabled by default.
+
+To group projects and sessions, use [Profiles](/using-carbon/profiles).
+
+## Create and organize Pages
+
+Click **New Page** in the sidebar, press `⌘⇧P`, or choose **Create → New Page**. Write a title and body. A Page can stand on its own or belong to several projects.
+
+To link projects, open **Document display options and metadata** beside the edited date. Check projects under **Linked projects**. Each project link points to the same document; it does not make a copy.
+
+The sidebar has **All**, **Pages**, **Linear**, project filters and **Trash**. Above the Page list, **All**, **Favorites** and **Recent** narrow the results. Recent means edited in the last week. Use the list and grid controls to change the layout, and search to find words in titles and bodies. Star a Page to favorite it. **Move to trash** and **Restore document** live in its **Document options** menu.
+
+Pages belong to their Carbon server. **Create** also offers **New Page on …** for connected servers. A remote Page stays on its server; linking it to a project does not put it in a repository or worktree. The active Profile filters Pages by their linked projects; unlinked Pages remain visible.
+
+## Create slides
+
+Open **Slides → Create → New slide deck** for a blank deck. To start from a Page, open **Document options → Create slides with agent**. The task composer opens with the saved Page and a request to build a deck. Send the request to your agent.
+
+Open the deck in Spaces to edit slide text, add slides, or change the design. Edits save automatically. Choose **Present** to present from the current slide. Arrow keys move through the deck and **Esc** returns to the editor. Choose **Export PowerPoint** to save a `.pptx` file.
+
+## Work in tabs
+
+Opening a Page opens a tab, or switches to its existing tab. **New tab** (+) opens another list on All. Each list tab keeps its own section, project, filter, search and layout. Sidebar choices change the active tab.
+
+Drag tabs to reorder them. `⌘⇧[` and `⌘⇧]` move between tabs; `⌘1`–`⌘8` pick by position and `⌘9` picks the last. `⌘W` closes a tab when more than one is open. On a lone Page it returns to the list; on a lone list it leaves Spaces. Tabs are kept between launches.
+
+## Write Markdown
+
+The rich editor supports headings, formatting, nested lists and checklists, links, images, tables, code blocks and formulas. Type `/` to insert a block. Select text to format it. Code blocks retain their language, including Mermaid diagram source.
+
+Open **Document options** (⋯) for **Markdown source** or **Preview**. Source mode preserves constructs outside the rich editor's schema, including HTML, frontmatter, footnotes, reference links and callouts. A Page body can hold up to 256 KiB.
+
+In **Document display options and metadata**, turn on **Formatting toolbar** or **Full width**. **Open outline** shows the headings beside the document in edit or preview mode.
+
+Changes save automatically. `⌘S` saves immediately. If another writer changes the Page, Carbon keeps your draft. Choose **Review changes** to compare it with the saved Page, then **Use saved version**, **Save my version** or **Keep editing**. Another edit before your save raises another conflict.
+
+## History and references
+
+Choose **Document options → Version history** to inspect earlier revisions. Restoring writes a new revision and retains the Page's current project links, favorite and Trash state.
+
+Open **Spaces → Images** to browse generated session images and images attached to Pages. Choose **Upload images** to add PNG, JPEG, GIF, or WebP files directly. Search by filename, Page title, or session title. Select a thumbnail for a full-size preview, or select the source title beneath it to return to the Page or session. Images attached to chat as references stay in the conversation.
+
+**Use in task**, in the same menu, adds a saved Page reference to the composer. You can also choose **Reference a Page** from the composer's attachment menu or context menu. Conversation references cite a specific revision. Opening one shows that saved content, with an action to open the current Page.
+
+**Copy document link** copies a link to the Page. **Link another Page** inserts a live link inside a document. **Linked from** lists Pages that refer to it.
+
+## Attachments and previews
+
+Choose **Document options → Attach files…**. Images can appear inline; file links open a preview where the file type supports it. Preview renders formulas and Mermaid diagrams. Attachments can be up to 20 MiB and stay available independently of sessions and worktrees.
+
+## Videos
+
+Choose **Save to Spaces** under a video in chat: a browser recording, or any MP4 the agent names in its reply, such as a render it made. Carbon copies the MP4 to a standalone project on the server that holds it. The video survives deletion of its source session. If a save fails, choose **Try again**. Saving the same video again returns the existing one.
+
+Three more ways in. Open an MP4 in a task's Files view and choose **Save to Spaces** above it. In **Spaces → Videos**, choose **Import videos** to pick MP4 files from this Mac. An agent can save its own render with `carbon video save <path>`. Only MP4 files can be saved.
+
+Choose **Open in Spaces**, or click its card in **Spaces → Videos**. The first time you open a video on a server, choose **Set up**. Setup needs Node.js 22.18 or later and downloads about 1 GB of editor and rendering tools.
+
+The editor opens with the video as one clip. Drag a clip edge to trim it. **Main track magnet** starts on, so trimming a clip's start closes the gap it leaves; turn it off in the timeline toolbar to keep gaps. Studio saves your timeline automatically. Reopen its card to continue editing. Open **Exports** and choose **Export MP4** to render a separate file. Play it from the panel or, for a video on this Mac, choose **Show in Finder**. Deleting the video removes its edits and exports.
+
+Manual editing works without an AI account. To let an agent edit this video, choose **Copy MCP config** and add the configuration to an agent running on the server that owns it. Ask the agent to read the timeline and make a change. The edit appears in Studio. To undo an agent edit, open **Version history**, select the version you want, and choose **Restore this version**. Recordings and exports stay on the owning server.
+
+## Agent access
+
+Agents can search, read and update the same Pages through `carbon pages`. Writes require the revision they read, so a stale write leaves the document unchanged. Ask an agent to read a Page before editing it. Run `carbon pages --help` for the available commands.
+
+## Linear documents
+
+Choose **Create → Import from Linear**, or open **Linear** in the sidebar and click a document to import and open it. Browsing does not link a document; importing does. Connect Linear first through the [Issues page](/settings/issues#linear).
+
+A linked Page shows its sync status below the editor. You can sync it, open the original or unlink it while keeping the Carbon Page. Linked documents sync in both directions. Page links and attachments stay in Carbon; syncing their Markdown does not upload their files to Linear.
+
+If both sides changed, Carbon preserves both versions and asks which to keep. Linear has no atomic conditional document update, so a remote edit in the brief interval between checking and writing can still race the sync.
+
+## Limits
+
+- **Google Drive** in the sidebar is a placeholder.
+- Pages are managed documents, separate from repository Markdown files you open in a session's Docs panel.
+- Shortcuts on this page can be changed in Settings → Shortcuts.

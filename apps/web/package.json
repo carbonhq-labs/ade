@@ -1,0 +1,45 @@
+{
+  "name": "@carbon/web",
+  "private": true,
+  "license": "Apache-2.0",
+  "version": "0.0.0",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test:download": "node --no-warnings=MODULE_TYPELESS_PACKAGE_JSON --test scripts/linux-download.test.mjs",
+    "test:newsletter": "node --test scripts/newsletter.test.mjs",
+    "test:changelog": "node --no-warnings=MODULE_TYPELESS_PACKAGE_JSON --test scripts/changelog.test.mjs",
+    "test:showcase": "node --no-warnings=MODULE_TYPELESS_PACKAGE_JSON --test scripts/showcase.test.mjs",
+    "newsletter:setup": "node --env-file-if-exists=.env.local scripts/setup-newsletter.mjs",
+    "newsletter:templates": "node --env-file-if-exists=.env.local scripts/newsletter-templates.mjs",
+    "newsletter:welcome": "node --env-file-if-exists=.env.local scripts/welcome-email.mjs",
+    "newsletter:welcome-enable": "node --env-file-if-exists=.env.local scripts/enable-welcome.mjs"
+  },
+  "dependencies": {
+    "@blobatar/react": "^2.7.0",
+    "@heroicons/react": "^2.2.0",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "@opennextjs/cloudflare": "1.20.19",
+    "@yogesharc/thinking-orbs": "^0.1.2",
+    "blobatar": "^2.7.0",
+    "lucide-react": "^1.60.0",
+    "markdown-for-agents": "^1.4.0",
+    "next": "^16.4.6",
+    "open-bot-avatar": "0.2.1",
+    "posthog-js": "^1.438.13",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.3",
+    "@types/node": "^22.20.5",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "tailwindcss": "^4.3.3",
+    "typescript": "~7.0.2",
+    "wrangler": "4.170.0"
+  }
+}

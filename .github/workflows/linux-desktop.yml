@@ -1,0 +1,165 @@
+name: Validate Linux desktop packages
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/linux-desktop.yml'
+      - '.github/workflows/release-linux-beta.yml'
+      - '.github/scripts/*linux*'
+      - 'apps/desktop/**'
+      - 'apps/cli/**'
+      - 'apps/island/linux/**'
+      - 'apps/web/src/lib/linux-download.ts'
+      - 'pnpm-lock.yaml'
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: true
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            arch: x86_64
+          - runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 0
+      # Fedora and Ubuntu expose CBLAS differently. Keep the decoder portable across CPUs too.
+      TRANSCRIBE_CMAKE_ARGS: '-DTRANSCRIBE_USE_SYSTEM_BLAS=OFF -DGGML_NATIVE=OFF -DTRANSCRIBE_X86_CONSERVATIVE=ON -DGGML_OPENMP=OFF'
+      CEF_PATH: ${{ github.workspace }}/apps/desktop/src-tauri/target/cef-sdk
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libclang-dev clang cmake ninja-build libnss3 xvfb xauth sway xwayland dbus-daemon python3-gi python3-gi-cairo gir1.2-gtk-3.0 python3-websocket libxss1 libgbm1 libx11-xcb1 pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libasound2-dev rpm libarchive-tools libsodium-dev pulseaudio pulseaudio-utils libasound2-plugins espeak-ng
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://codeload.github.com/jedisct1/minisign/tar.gz/refs/tags/0.11 -o minisign.tar.gz
+          echo "74c2c78a1cd51a43a6c98f46a4eabefbc8668074ca9aa14115544276b663fc55  minisign.tar.gz" | sha256sum -c
+          tar xf minisign.tar.gz
+          cmake -S minisign-0.11 -B minisign-build
+          cmake --build minisign-build
+          echo "$RUNNER_TEMP/minisign-build" >> "$GITHUB_PATH"
+      - run: pnpm install --frozen-lockfile --filter carbon...
+      - name: Test release manifests and downloads
+        run: |
+          python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
+          cd apps/web
+          pnpm test:download
+      - name: Test GTK companion
+        working-directory: apps/island/linux
+        run: xvfb-run -a /usr/bin/python3 -B -m unittest
+      - name: Build native CLI sidecar
+        run: bash apps/desktop/scripts/linux-packaging/build-cli.sh '${{ matrix.target }}'
+      - name: Set the Linux beta version in this checkout
+        if: inputs.release && startsWith(github.ref, 'refs/tags/linux-v')
+        working-directory: apps/desktop
+        run: |
+          python3 scripts/linux-packaging/beta.py prepare "$GITHUB_REF_NAME"
+          echo "LINUX_BETA_TAG=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+      - name: Build desktop and Chromium helper
+        working-directory: apps/desktop
+        run: |
+          pnpm build
+          cd src-tauri
+          cargo build --locked --release --target "$TARGET" --features cef,tauri/custom-protocol --bin carbon --bin carbon-helper
+          cargo build --locked --release --target "$TARGET" --features cef,tauri/custom-protocol --example linux-update
+          cp "target/$TARGET/release/carbon" "target/$TARGET/release/carbon-desktop"
+      - name: Bundle Linux installers
+        working-directory: apps/desktop
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          release="src-tauri/target/$TARGET/release"
+          python3 scripts/linux-packaging/stage-cef.py "$TARGET"
+          pnpm tauri bundle --ci --no-sign --target "$TARGET" --features cef --bundles deb,rpm,appimage --config src-tauri/tauri.cli.conf.json --config "$release/cef-package.conf.json"
+          bash scripts/linux-packaging/repack-appimage.sh "$release/bundle/appimage"
+          find "$release/bundle" -mindepth 2 -maxdepth 2 -type d -exec rm -r {} +
+          if [[ -n ${LINUX_BETA_TAG:-} ]]; then
+            python3 scripts/linux-packaging/beta.py package "$LINUX_BETA_TAG" "$release/bundle"
+          fi
+      - name: Test Ubuntu installation and removal
+        run: |
+          scripts="$PWD/apps/desktop/scripts/linux-packaging"
+          bundle="$PWD/apps/desktop/src-tauri/target/$TARGET/release/bundle"
+          docker run --rm -v "$bundle/deb:/packages:ro" -v "$scripts:/tests:ro" ubuntu:24.04 bash -ec '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y --no-install-recommends /packages/*.deb
+            name=$(dpkg-deb -f /packages/*.deb Package)
+            dpkg --verify "$name"
+            carbon-cli --version
+            python3 -B /tests/test-server.py /usr/bin/carbon-desktop
+            apt-get purge -y "$name"
+            test ! -e /usr/bin/carbon-desktop
+          '
+      - name: Test Fedora installation
+        run: |
+          scripts="$PWD/apps/desktop/scripts/linux-packaging"
+          bundle="$PWD/apps/desktop/src-tauri/target/$TARGET/release/bundle"
+          docker run --rm -v "$bundle/rpm:/packages:ro" -v "$scripts:/tests:ro" fedora:43 bash -ec '
+            dnf install -y --setopt=install_weak_deps=False /packages/*.rpm
+            rpm -V "$(rpm -qp --qf "%{NAME}" /packages/*.rpm)"
+            carbon-cli --version
+            python3 -B /tests/test-server.py /usr/bin/carbon-desktop
+          '
+      - name: Test dictation on a virtual microphone
+        working-directory: apps/desktop
+        run: bash scripts/linux-packaging/test-dictation.sh "src-tauri/target/$TARGET/release/bundle/deb"
+      - name: Sign and verify test packages
+        if: ${{ !inputs.release }}
+        working-directory: apps/desktop
+        run: |
+          key="$RUNNER_TEMP/carbon-test.key"
+          pnpm tauri signer generate --ci -p test -w "$key" >/dev/null
+          export TAURI_SIGNING_PRIVATE_KEY_PATH="$key" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=test
+          bash scripts/linux-packaging/sign.sh "$TARGET"
+          python3 scripts/linux-packaging/verify.py "$TARGET" --test-public-key "$key.pub"
+      - name: Sign and verify release packages
+        if: inputs.release
+        working-directory: apps/desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          test -n "$TAURI_SIGNING_PRIVATE_KEY"
+          bash scripts/linux-packaging/sign.sh "$TARGET"
+          unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+          python3 scripts/linux-packaging/verify.py "$TARGET"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: inputs.release
+        with:
+          name: linux-desktop-${{ matrix.arch }}
+          compression-level: 0
+          path: apps/desktop/src-tauri/target/${{ matrix.target }}/release/linux-artifacts/*
+          if-no-files-found: error

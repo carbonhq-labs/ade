@@ -1,0 +1,164 @@
+.section {
+  --line: color-mix(in srgb, var(--specimen-paper) 16%, transparent);
+  --quiet: color-mix(in srgb, var(--specimen-paper) 66%, transparent);
+  --surface: color-mix(in srgb, var(--specimen-paper) 5%, var(--specimen-ink));
+  padding: clamp(24px, 5vw, 72px) var(--gutter) clamp(72px, 12vh, 156px);
+}
+
+.layout {
+  display: grid;
+  width: min(1200px, 100%);
+  gap: 32px clamp(36px, 7vw, 118px);
+  margin-inline: auto;
+}
+
+.intro h2 {
+  margin: 0 0 22px;
+  font-size: clamp(38px, 5vw, 68px);
+  font-weight: 400;
+  letter-spacing: -0.05em;
+  line-height: 1;
+}
+
+.download {
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  gap: 8px;
+  padding-inline: 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 13px;
+}
+.download svg,
+.copy svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.item summary {
+  display: flex;
+  min-height: 63px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-inline: -12px;
+  padding: 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: clamp(17px, 1.65vw, 22px);
+  letter-spacing: -0.02em;
+  list-style: none;
+}
+.item summary::-webkit-details-marker { display: none; }
+.item summary svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  color: var(--quiet);
+}
+.item[open] summary svg { transform: rotate(180deg); }
+
+@media (hover: hover) {
+  .item:not([open]) summary:hover { background: var(--surface); }
+  .item:not([open]) summary:hover svg { color: var(--specimen-paper); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .item summary { transition: background-color 150ms ease-out; }
+  .item summary svg { transition: transform 120ms ease-out, color 150ms ease-out; }
+
+  @supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+    .item { interpolate-size: allow-keywords; }
+    .item::details-content {
+      height: 0;
+      overflow: clip;
+      opacity: 0;
+      transition: height 300ms ease-out, opacity 240ms ease-out, content-visibility 300ms allow-discrete;
+    }
+    .item[open]::details-content {
+      height: auto;
+      opacity: 1;
+    }
+  }
+}
+
+.answer {
+  display: grid;
+  min-width: 0;
+  gap: 14px;
+  padding: 0 0 24px;
+  color: var(--quiet);
+  font-size: 15px;
+  line-height: 1.55;
+}
+.answer p,
+.answer h3 { margin: 0; }
+.answer h3 {
+  margin-top: 8px;
+  color: var(--specimen-paper);
+  font-size: 17px;
+  font-weight: 500;
+}
+.answer a {
+  color: var(--specimen-paper);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.answer p code {
+  overflow-wrap: anywhere;
+  color: var(--specimen-paper);
+  font-size: 0.88em;
+}
+.answer strong { color: var(--specimen-paper); }
+
+.snippet {
+  display: flex;
+  min-width: 0;
+  align-items: start;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.snippet pre {
+  min-width: 0;
+  flex: 1;
+  overflow-x: auto;
+  margin: 0;
+  padding: 12px 0 12px 14px;
+  color: var(--specimen-paper);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.copy {
+  display: grid;
+  width: 40px;
+  height: 43px;
+  flex: none;
+  place-items: center;
+  color: var(--quiet);
+  cursor: pointer;
+}
+.copy:hover { color: var(--specimen-paper); }
+.download:hover { background: var(--surface); }
+
+.copy:focus-visible,
+.download:focus-visible,
+.item summary:focus-visible {
+  outline: 2px solid var(--specimen-paper);
+  outline-offset: 3px;
+}
+
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (min-width: 800px) {
+  .layout { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); }
+}

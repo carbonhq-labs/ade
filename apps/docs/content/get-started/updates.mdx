@@ -1,0 +1,54 @@
+---
+title: Updates and channels
+description: Check for Mac app updates, read the changelog, and update the CLI and your agents.
+sidebar:
+  order: 3
+---
+
+Carbon checks for a new version at launch. It checks again when you return to the window if six hours have passed since the last successful check. While Carbon stays open, it also checks hourly whether an update check is due. When it finds one, it downloads it in the background. You choose when to restart onto it.
+
+## Install an update
+
+A blue download button appears above usage in the navigation rail. Hover over it to see download progress. Once the download finishes, click the button to restart. Carbon installs the update and opens again.
+
+While any session is mid-turn, the button waits. It is dimmed, and hovering it says "Waiting for the running turn to finish." Restarting would cut those turns off, so it is not offered until they end.
+
+Sessions survive the restart. The background process that runs them moves onto the new version on its own, once no turn is running.
+
+If the install fails, hover over the download button or open Settings → About to see "Couldn't install the update." If the update installed but Carbon could not reopen itself, it says "Update installed. Quit and open Carbon again."
+
+## Check for updates by hand
+
+Two places do the same thing:
+
+- The menu bar: **Carbon → Check for Updates…**
+- Settings → About → **Updates**, with the **Check for updates** button.
+
+The answer shows for a few seconds: "Up to date", the download's progress, or "Couldn't check for updates". If a new version is ready, Settings shows **Restart to update** on the same button.
+
+## Beta updates
+
+Carbon updates from the beta channel. There is no stable release yet, so every install gets new versions as they ship, and there is no setting to change it.
+
+## What's new
+
+After an update with something worth showing, a **What's new in Carbon** card appears in the bottom-left corner, listing the first few changes. Click **View all** for the full list, or **Dismiss**. It comes back each launch until you press one of the two.
+
+The full changelog is in Settings → **Changelog**, newest first. Settings → About → **What's new** → **View changelog** goes there too. The same list is at [carbonhq.sh/changelog](https://carbonhq.sh/changelog).
+
+## The `carbon` CLI updates with the app
+
+The [`carbon` command line](/cli) ships inside the release app. Each time Carbon starts, it puts its copy in `~/.local/bin` if the one there differs. It also refreshes its agent skill. `carbon update` on a Mac whose server is managed by the app tells you to update the app instead.
+
+On a Linux server or a Mac without the desktop app, the CLI and server have their own releases. Use `carbon update`, or update a connected server from [Settings → Servers](/reference/remote-access#update-remote-servers). Each remote server keeps its own stable or beta choice.
+
+## Your agents
+
+Each agent CLI has its own version, apart from Carbon's. When an agent you use has a newer version out, the new-task composer shows a line under it, like "Codex update available", with an **Update** button. That runs the agent's own updater.
+
+For pi and fx, the update waits while one of their sessions is mid-turn. If an update fails, the line shows why and offers **Run in Terminal**.
+
+## Limits
+
+- The app does not restart itself onto an update. You click **Restart to update** when it suits you.
+- If you check for updates from the menu while the sidebar is hidden, the answer is drawn nowhere. Use Settings → About instead.

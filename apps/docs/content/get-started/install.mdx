@@ -1,0 +1,145 @@
+---
+title: Install Carbon
+description: What Carbon needs, how to download and install it, how to add an agent CLI, and what happens on first launch.
+sidebar:
+  order: 1
+---
+
+[Download Carbon](https://carbonhq.sh/download) for macOS, Linux or Windows. The download page marks beta builds. Install the app and at least one coding agent CLI.
+
+## macOS requirements
+
+- macOS 11 or later.
+- Apple silicon or Intel. There is one universal download for both.
+- At least one agent CLI: Claude Code, Codex, pi, fx, Mistral Vibe or Grok Build. See [Agents](/using-carbon/agents).
+- git, for branches and worktrees. A folder that is not a git repository still works, without those two.
+- Optional: the GitHub CLI (`gh`), signed in. Carbon uses it to list your repositories when you attach a project, and for the pull request tab.
+
+## Install on macOS
+
+<Steps>
+  <Step title="Download">
+    On the [download page](https://carbonhq.sh/download), select **macOS** and click **Download for macOS**. You get a universal `.dmg` for Apple silicon and Intel.
+  </Step>
+  <Step title="Install">
+    Open the dmg and drag Carbon into Applications. Eject the disk image after copying.
+  </Step>
+  <Step title="Open">
+    Open Carbon from Applications. Do not run it from the disk image: Carbon cannot start its background server from a mounted installer or a temporary macOS location.
+
+    If macOS blocks a build you downloaded from Carbon's site, see [macOS blocks Carbon](/reference/troubleshooting#macos-blocks-carbon). Signing and notarization depend on the build; do not assume a beta has passed Apple's notarization.
+  </Step>
+</Steps>
+
+## Install on Linux
+
+Select **Linux** on the [download page](https://carbonhq.sh/download). It lists Intel / AMD (`x86_64`) and ARM64 (`aarch64`) separately. Run `uname -m` in a terminal to check your architecture.
+
+The [Linux beta](https://github.com/matthieu-pm/carbonhq/releases/tag/linux-v0.33.6-beta.1) is a manual download. Its release page includes a signature for each package and a checksum file. The [Linux server](/server) is a separate, headless install.
+
+Choose the package for your distribution when a signed download is available:
+
+- **Debian / Ubuntu (`.deb`):** install the downloaded file with `sudo apt install ./<downloaded-file>.deb` from its folder. Apt resolves declared package dependencies.
+- **Fedora / RPM (`.rpm`):** install the downloaded file with `sudo dnf install ./<downloaded-file>.rpm` from its folder.
+- **AppImage:** follow the steps below. AppImages still need the host runtime libraries and desktop tools listed below.
+
+For an AppImage:
+
+1. Download the file for your architecture and keep it in a permanent folder.
+2. In your file manager, allow the file to run as a program. You can also run `chmod +x` followed by the downloaded file's path in a terminal.
+3. Open the AppImage from your desktop session. You need a graphical Linux desktop and the same agent CLIs and git described below.
+
+To check your download, save `SHA256SUMS` from the same release alongside the package and run `sha256sum --ignore-missing -c SHA256SUMS` in that folder.
+
+### Linux runtime dependencies
+
+Run Carbon in a graphical desktop session. The current Linux desktop needs **X11**, or **Xwayland** within a Wayland session. Embedded Chromium also needs permission to create user namespaces. If your distribution restricts them, check its policy for the Carbon browser helper.
+
+Install these through your distribution's package manager. Package names vary by distribution:
+
+- **GTK 3** and **WebKitGTK 4.1** runtime libraries for the desktop shell.
+- **Python 3**, **PyGObject** (`python3-gi`), **GI Cairo bindings** (`python3-gi-cairo`) and **python3-websocket** for the Linux desktop integration.
+- **fontconfig** for font discovery.
+- **xclip** on X11, or **wl-clipboard** on Wayland, for clipboard integration.
+- **scrot** for X11 screenshots. On Wayland, use a desktop screenshot portal or **grim** and **slurp**.
+- **pactl** from **pulseaudio-utils** for muting speakers during dictation.
+- **ffmpeg** for media capture and processing.
+- For an AppImage, your distribution's **FUSE 2** compatibility library if launching reports a missing `libfuse.so.2`.
+
+Debian package names such as `python3-gi-cairo` and `python3-websocket` may have different equivalents on RPM distributions. A package installing successfully does not confirm that every desktop helper is installed. Start the app from a terminal if it fails to open, and check its error output for missing libraries or tools.
+
+On X11, hold Shift and draw during dictation to insert an annotated screenshot between spoken phrases. On Wayland, use Capture to annotate a still. If your desktop doesn’t offer a shortcut picker, bind `/usr/bin/python3 ~/.carbon/island-linux.py --toggle` and `/usr/bin/python3 ~/.carbon/island-linux.py --capture` after launching Carbon and enabling Island. Settings shows the commands for your Carbon home.
+
+If Chromium waits on first launch, check for a desktop keyring prompt. If no compatible installer is available, use the [server setup](/server) from an existing Carbon client.
+
+## Install on Windows
+
+The [Windows beta](https://github.com/matthieu-pm/carbonhq/releases/tag/windows-v0.33.7-beta.1) targets Windows 11 x64. The installer is **unsigned**, so Windows may warn that it cannot verify the publisher.
+
+1. On the [download page](https://carbonhq.sh/download), save the Windows installer and **SHA-256 checksum** in the same folder.
+2. In that folder, open PowerShell and run `Get-FileHash .\Carbon_0.33.7_x64-setup.exe -Algorithm SHA256`.
+3. Compare the hash with the value in `SHA256SUMS`. If they differ, discard the download. A matching checksum confirms the file matches the release. It does not authenticate the publisher.
+4. Open the installer to install Carbon for your account.
+
+## Install an agent
+
+Carbon installs no agent and stores no agent login. Each agent keeps its own, exactly as it does in your terminal. If an agent already works in your terminal, it works in Carbon.
+
+You pick the agent in the composer's model picker. An agent that is not installed has a small red dot on its mark. Pick it anyway and the composer tells you:
+
+> Codex isn't installed, so this session can't start.
+
+Beside that line are two buttons:
+
+- **Copy command** copies the vendor's own install command. Paste it into a terminal.
+- **Install guide** opens the vendor's install page.
+
+Carbon never runs the installer for you. These are the commands it offers:
+
+| Agent | Install command |
+|---|---|
+| Claude Code | `curl -fsSL https://claude.ai/install.sh \| bash` |
+| Codex | `curl -fsSL https://chatgpt.com/codex/install.sh \| sh` |
+| pi | `curl -fsSL https://pi.dev/install.sh \| sh` |
+| fx | `curl -fsSL https://fx.sh/setup.sh \| bash` |
+| Mistral Vibe | `curl -fsSL https://mistral.ai/vibe/install.sh \| bash` |
+| Grok Build | `curl -fsSL https://x.ai/cli/install.sh \| bash` |
+
+Then sign in to the agent. [Agents](/using-carbon/agents#signing-in) says how, and [Accounts](/settings/accounts) shows who each agent runs as.
+
+:::note
+Carbon looks for each agent once and remembers the answer. If you install an agent while Carbon is running, it still reads as missing. Quit with **Quit completely** (see below) and open Carbon again, so the background process looks again.
+:::
+
+## First launch
+
+Carbon opens on a new task: a composer in the middle of the window, and the sidebar on the left. [Your first session](/get-started/first-session) walks through the rest.
+
+{/* screenshot: the empty window on first launch, composer centered, sidebar with New Task and Issues */}
+
+### Carbon keeps running after you quit
+
+Your sessions run in a background process, not in the window. Close the window or quit the app and the agents keep working. Open Carbon again and you find them where you left them.
+
+When you quit (`⌘Q`, or the window's close button), Carbon asks first:
+
+- **Quit** closes the app. Sessions keep running in the background.
+- **Quit completely** closes the app and stops this Mac's background server and its agents. Sessions on other servers keep running.
+- **Cancel** keeps Carbon open.
+
+### The browser downloads in the background
+
+Carbon has a built-in browser, and it runs on Chromium. Chromium is not in the download, since it is a few hundred megabytes. A few seconds after the window first opens, Carbon fetches it in the background. There is nothing to click.
+
+You can see how far it has got in Settings → Integrations → **Browser**, and on the browser tab while it is still downloading. If the download fails, Carbon tries again; you can also press **Retry** there. **Remove** deletes it; it comes back the next time Carbon starts.
+
+## The `carbon` command line
+
+The app includes the `carbon` command line. On launch, a release build copies it to `~/.local/bin/carbon` and installs its agent skill. It lets you and your agents start sessions, message other sessions, work with Pages and drive the browser, even with the app window closed. See [carbon CLI](/cli).
+
+If Terminal cannot find it, try `~/.local/bin/carbon --help` and put `~/.local/bin` on your shell's `PATH`.
+
+## Limits
+
+- Linux desktop availability depends on published signed packages for your architecture. Headless Linux servers use a separate install: see [Connect a server](/server).
+- Carbon does not install an agent or sign you in to one. Each agent uses its own login, subscription or key.

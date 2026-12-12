@@ -1,0 +1,143 @@
+<style>
+  .motion-header-project-actions { display: none !important; }
+  .motion-loading .motion-loading-mark {
+    width: 48px;
+    height: 48px;
+    background: currentColor;
+    -webkit-mask: url("/carbon/logomark.svg") center / contain no-repeat;
+    mask: url("/carbon/logomark.svg") center / contain no-repeat;
+  }
+  .motion-loading .motion-loading-label,
+  .hf-loader:not(:has(.hf-loader-progress)) > .hf-loader-title {
+    position: relative;
+    width: min(112px, 70vw);
+    height: 3px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: color-mix(in srgb, currentColor 16%, transparent);
+    text-indent: -100vw;
+    white-space: nowrap;
+  }
+  .motion-loading .motion-loading-label::after,
+  .hf-loader:not(:has(.hf-loader-progress)) > .hf-loader-title::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: currentColor;
+    transform-origin: left center;
+    transform: scaleX(var(--carbon-load, 0));
+    transition: transform 160ms ease-out;
+  }
+  .hf-loader:not(:has(.hf-loader-progress)) > .hf-loader-detail {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  #carbon-opening {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    pointer-events: none;
+  }
+  @starting-style {
+    .hf-loader:not(:has(.hf-loader-progress)) > .hf-loader-title::after { transform: scaleX(0); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .motion-loading .motion-loading-label::after,
+    .hf-loader:not(:has(.hf-loader-progress)) > .hf-loader-title::after { transition: none; }
+  }
+</style>
+<script>
+// Main track magnet on until the reader turns it off: with it off, trimming a
+// clip's start leaves a gap the export opens on. Only where nothing is saved,
+// so the reader's own choice in this video's Studio stands.
+try {
+  if (localStorage.getItem("hf-studio-ui-preferences") === null) {
+    localStorage.setItem("hf-studio-ui-preferences", JSON.stringify({ rippleEditEnabled: true }));
+  }
+} catch {}
+</script>
+<script>
+(() => {
+  // Studio replaces its loading screen several times. Keep one bar through those mounts.
+  let opening;
+  let progress = 0;
+  const rootStyle = document.documentElement.style;
+  const observer = new MutationObserver(() => {
+    const root = document.getElementById("root");
+    if (!root) return;
+    const loader = root.querySelector(".motion-loading");
+    if (!opening) {
+      if (!loader?.querySelector(".motion-loading-label")) return;
+      opening = loader.cloneNode(true);
+      opening.id = "carbon-opening";
+      opening.removeAttribute("data-overlay");
+      opening.setAttribute("aria-hidden", "true");
+      document.body.append(opening);
+    }
+    const editor = root.querySelector("[data-editor-initializing]");
+    const presented = editor?.dataset.editorInitializing === "false";
+    if (!loader && !presented) {
+      // Hand recovery and retry screens back to Studio immediately.
+      opening.remove();
+      opening = undefined;
+      progress = 0;
+      rootStyle.removeProperty("--carbon-load");
+      return;
+    }
+    const next = presented ? 1 : root.querySelector("[data-studio-timeline]") ? 0.75
+      : editor ? 0.5 : root.querySelector(".motion-project-surface") ? 0.25 : 0;
+    if (next <= progress) return;
+    progress = next;
+    rootStyle.setProperty("--carbon-load", String(progress));
+    if (presented) {
+      observer.disconnect();
+      setTimeout(() => opening.remove(), matchMedia("(prefers-reduced-motion: reduce)").matches ? 32 : 200);
+    }
+  });
+  observer.observe(document.documentElement, {
+    childList: true, subtree: true, attributes: true, attributeFilter: ["data-editor-initializing"],
+  });
+
+  // The webview buffers custom-scheme replies. Deliver agent revisions through
+  // Studio's file-change listener so its pending-edit and conflict checks run.
+  const NativeEventSource = window.EventSource;
+  class ProjectChanges extends EventTarget {
+    constructor() {
+      super();
+      this.closed = false;
+      this.poll();
+    }
+    async poll() {
+      try {
+        const response = await fetch("/carbon/agent-revision", { cache: "no-store" });
+        if (response.ok && !this.closed) {
+          const revision = await response.text();
+          if (this.revision !== undefined && this.revision !== revision) {
+            this.dispatchEvent(new MessageEvent("file-change", { data: JSON.stringify({ path: "." }) }));
+          }
+          this.revision = revision;
+        }
+      } catch {
+        // A reconnect picks up the last revision this frame observed.
+      } finally {
+        if (!this.closed) this.timer = setTimeout(() => this.poll(), 2000);
+      }
+    }
+    close() {
+      this.closed = true;
+      clearTimeout(this.timer);
+    }
+  }
+  window.EventSource = class extends NativeEventSource {
+    constructor(url, options) {
+      const target = new URL(url, location.href);
+      if (target.origin === location.origin && target.pathname === "/api/events") return new ProjectChanges();
+      super(url, options);
+    }
+  };
+})();
+</script>

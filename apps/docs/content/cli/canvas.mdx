@@ -1,0 +1,133 @@
+---
+title: Canvas
+description: Edit project canvases and control the desktop Design workspace from the CLI.
+---
+
+Run `carbon canvas` inside an attached project, or pass `--project /absolute/project/path`. Use `projects` to discover attached projects and `attach` to attach the selected directory. On another machine, pass `--machine NAME` and that machine's project path.
+
+## Create and edit a canvas
+
+```bash
+canvas=$(carbon canvas create | jq -r .name)
+frame=$(carbon canvas --canvas "$canvas" layer add Frame page-1 --name Checkout | jq -r .data.id)
+carbon canvas --canvas "$canvas" layer preset "$frame" "iPhone 16"
+carbon canvas --canvas "$canvas" layer add Text page-1 --parent "$frame" --name Heading
+carbon canvas --canvas "$canvas" read
+```
+
+Commands print JSON. A document read returns `data` and `revision`. Pass that revision to an edit with `--revision REV` when the edit depends on what you read. A stale revision fails before saving. `undo` and `redo` traverse CLI edits retained by the running server. The server checks the saved content before restoring an edit.
+
+| Command | Actions |
+| --- | --- |
+| Library | `projects`, `attach`, `list`, `search`, `create`, `folder`, `move`, `rename`, `archive`, `restore` |
+| Document | `read`, `undo`, `redo`, `import-svg`, `export-svg` |
+| `page` | `list`, `add`, `rename`, `paint`, `remove` |
+| `layer` | `list`, `add`, `rename`, `text`, `move`, `nudge`, `resize`, `presets`, `preset`, `parent`, `style`, `replace-color`, `remove` |
+| Drawing | `layer shape`, `shape-count`, `pen`, `pencil`, `path`, `points`, `point`, `flip`, `fill-rule`, `media` |
+| React | `layer code`, `css` |
+| Inspector layout | `layer flow`, `layout-align`, `gap`, `padding`, `sizing`, `align`, `rotate`, `measure` |
+| Inspector appearance | `layer colors`, `color-opacity`, `radius` |
+| `effect` | `kind`, `opacity`, `reorder`, `list`, `add`, `set`, `image`, `enable`, `disable`, `move`, `remove`, `add-stop`, `set-stop`, `remove-stop` |
+| `token` | `list`, `add`, `rename`, `set`, `duplicate`, `apply`, `remove`, `import` |
+| `stroke` | `list`, `draw`, `erase` |
+| `comment` | `list`, `add`, `edit`, `remove`, `send` |
+
+Use `--folder designs/mobile` to target a nested canvas. `list --archived` finds canvases to restore. Read the document to discover page, layer, effect, stop, and token IDs. `layer style` accepts editor properties such as `fontSize`, `display`, and `padding`. Use an `@TOKEN_ID` value to link a page background, effect color, gradient stop or style. `effect image` loads an image file on the project's machine. `token import DESIGN.md` imports supported YAML and CSS definitions. Add `--source-project PATH` to import from another attached project.
+
+```bash
+carbon canvas --canvas "$canvas" stroke draw page-1 '[[40,30],[55,45],[80,42]]'
+carbon canvas --canvas "$canvas" token import DESIGN.md
+carbon canvas --canvas "$canvas" layer flow "$frame" vertical
+```
+
+## Draw and lay out layers
+
+```bash
+carbon canvas --canvas "$canvas" layer flow "$frame" grid --columns 3
+carbon canvas --canvas "$canvas" layer padding "$frame" horizontal 16px
+carbon canvas --canvas "$canvas" layer gap "$frame" column 8px
+star=$(carbon canvas --canvas "$canvas" layer shape Star page-1 --parent "$frame" --count 7 | jq -r .data.id)
+carbon canvas --canvas "$canvas" layer measure "$star"
+carbon canvas --canvas "$canvas" layer flow "$frame" free
+carbon canvas --canvas "$canvas" export-svg "$frame" --out frame.svg
+```
+
+Shape layers stay editable. Use `shape-count` to change a star or polygon, `point` to move an anchor or handle, and `pencil` to fit a freehand path from parent-relative samples. `layer media PAGE PATH` fits project artwork inside its parent or board and centers it. Pass `--x` and `--y` to choose its position.
+
+Carbon measures layout in Chromium on the target machine, including text, percentages, grid tracks and wrapped flex children. Switching to Free keeps the measured child positions. Fixed sizing captures the rendered width or height. `--viewport 1280x800` sets the CSS viewport and `--board-size 900x600` sets the drawing area. The viewport defaults to 1440x900 and the board defaults to the viewport. To reproduce a desktop layout, copy `viewportSize`, `boardSize` and `boardFont` from `view state`. Pass the font with `--board-font "16px/1.5 sans-serif"`. The target machine needs the same fonts installed. On first use, Carbon downloads Chromium before applying the edit.
+
+## Read and write a frame as code
+
+`export-jsx` reads a layer and its children as React JSX with inline styles. `layer html` writes HTML or that same JSX back as editable layers. With `--replace ID`, the markup takes that layer's place: same parent, same position among its siblings.
+
+```bash
+carbon canvas --canvas "$canvas" export-jsx "$frame" | jq -r .data.jsx > Checkout.jsx
+# Edit the text, colors or layout in Checkout.jsx, then:
+carbon canvas --canvas "$canvas" layer html --replace "$frame" --file Checkout.jsx
+```
+
+An element that keeps its exported `id` keeps its layer. This preserves a vector's path and paint, a video's file, and a React layer's code and CSS. Width and height keep their authored values, including percentages, `auto`, and `fit-content`. Effects and gradient stops keep their IDs in order, and disabled effects stay in place. Elements without a known ID become new layers. A root with no `id` reuses the replaced layer's ID, so the selection and later commands can still find it.
+
+React layers export as component wrappers in `data.jsx` with source and CSS in `data.files`, even when you export a single React layer. Use `layer info ID` to read its source and CSS directly. For JSX you write by hand, use one element or a default-exported function that returns one directly. JSX values must be literals. Nothing in the file runs. HTML and JSX each accept up to 5 MB. JSX, `--replace`, and markup over 512 KiB require protocol v31, including in previews.
+
+Styles map onto the canvas: a `background` of colors, gradients or embedded images becomes fills, and `box-shadow`, `filter`, `backdrop-filter`, `border`, `outline` and `-webkit-text-stroke` become effects. Reuse the token variables shown in the export. Tokens with the same name get distinct aliases, and a fill can bind its color and opacity separately. `position: absolute` with `left` and `top` in pixels places a layer in a frame without auto layout. Text takes `<br>` and styled `<span>` runs. Unsupported declarations fail the whole group.
+
+Commands that read or edit the saved document first flush pending editor saves. A save conflict, error, or timeout stops the command. A closed canvas can still be read or edited. `view selection` lists the selection on the editor's active page.
+
+## Add a React component
+
+A React layer runs one TSX module. Its default export is the component.
+
+```bash
+card=$(carbon canvas --canvas "$canvas" layer add React page-1 --name Card | jq -r .data.id)
+carbon canvas --canvas "$canvas" layer code "$card" --file Card.tsx
+carbon canvas --canvas "$canvas" layer css "$card" --file card.css
+carbon canvas --canvas "$canvas" layer sizing "$card" height hug
+```
+
+`layer code` reads the file on the machine running the CLI. Pass `-` to read stdin, or `--code` for a short string. Code and CSS each accept up to 512 KiB of UTF-8. A compile error leaves the previous code in place. The result lists the npm packages the code imports.
+
+Import packages by name, for example `import { motion } from "motion/react"`. They load from esm.sh when the board shows the layer. Pin a version with `name@version`. A layer is one file, so use absolute URLs for external modules or package names for npm. For a dynamic npm import, use a literal such as `import("motion/react")` so Carbon can discover the package. Tailwind classes work without setup. Use a side-effect import such as `import "react-day-picker/style.css"` for a stylesheet. `layer css ID --clear` removes the layer's CSS.
+
+The CLI can't run components. `layer measure`, `layer align`, Fixed sizing, switching a frame to Free, and `export-svg` can refuse geometry that depends on a React layer set to Hug contents. Give that React layer explicit dimensions first, for example `layer resize ID 320px 180px`.
+
+## Preview a frame before saving
+
+Use the same `layer` and `effect` actions under `preview` to build a frame on the open board. Each command updates the preview in memory. The canvas file changes when you run `preview save`. A save counts as one undo step.
+
+```bash
+frame=$(carbon canvas --canvas "$canvas" preview layer add Frame page-1 --name Checkout | jq -r .data.id)
+heading=$(carbon canvas --canvas "$canvas" preview layer add Text page-1 --parent "$frame" | jq -r .data.id)
+carbon canvas --canvas "$canvas" preview layer text "$heading" "Your order"
+carbon canvas --canvas "$canvas" preview save
+```
+
+`preview read` returns the draft. `preview cancel` discards it. Each canvas has one preview owner at a time. Carbon supplies the agent's session ID and clears its pending previews when the turn ends. From a terminal, pass `preview --session ID` on each call and finish with save or cancel. If the saved canvas changes during a preview, cancel and rebuild from the latest version.
+
+## Control the desktop window
+
+Open Carbon on the target machine for view commands, chat, and sending comment snapshots. `view open` selects the canvas in the Design workspace. `view state` reports the active canvas, tabs, panels, page, selected layer, tool and viewport. Pass `--canvas NAME` to editor commands to check that the intended canvas is still active.
+
+```bash
+carbon canvas --canvas "$canvas" view open
+carbon canvas --canvas "$canvas" view select "$frame"
+carbon canvas view fit
+carbon canvas view panel inspector show
+pin=$(carbon canvas --canvas "$canvas" comment add page-1 80 42 "Align these edges" | jq -r .data.id)
+carbon canvas --canvas "$canvas" comment send "$pin"
+```
+
+`comment send` captures the area around a pin on the visible page and sends it to the active canvas conversation. Choose a destination with `chat new`, `chat open SESSION_ID` or `chat select ID`. `chat list`, `send`, `stop` and `close` operate on that canvas's conversation dock.
+
+| View commands | Actions |
+| --- | --- |
+| Navigation | `library`, `all-projects`, `refresh`, `search`, `layout`, `open`, `close`, `back`, `forward` |
+| Editor | `state`, `selection`, `page`, `select`, `tool`, `mode`, `pan`, `zoom`, `fit`, `tree`, `renderer`, `toolbar`, `annotate` |
+| Panels | `panel`, `width`, `token-search`, `token` |
+| Editor history and saves | `undo`, `redo`, `save`, `reload`, `keep-mine` |
+
+`view annotate "Review this"` adds a screenshot to the active conversation draft. Supply a board-relative point with `--x` and `--y` to annotate a layer, or add `--width` and `--height` to mark a region. `view renderer` accepts `Graphics`, `DOM` or `Compare`. `view toolbar X Y` places the toolbar along its track, with each coordinate between 0 and 1.
+
+Tool and mode names match the labels in Carbon, including `Pen` and `Theme`. Panel names are `sidebar`, `inspector`, `pages` and `chat`. Use `show` or `hide`. `view zoom 1` sets 100 percent. `view reload` discards unsaved editor changes. `view keep-mine` attempts to save the editor's copy after a conflict.
+
+Run `carbon canvas COMMAND --help` for arguments and examples of accepted values.

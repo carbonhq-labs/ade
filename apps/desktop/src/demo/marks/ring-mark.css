@@ -1,0 +1,154 @@
+/* RingMark. Everything sits around 0,0 so transforms need no origin
+   arithmetic; CSS px are user units inside the svg. */
+
+.cm {
+  display: inline-block;
+  flex-shrink: 0;
+  overflow: visible;
+  color: currentColor;
+}
+
+.cm-ring {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  opacity: 0.35;
+}
+
+.cm-double {
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  opacity: 0;
+}
+
+.cm-core,
+.cm-lens {
+  opacity: 0;
+}
+
+.cm-core {
+  fill: currentColor;
+}
+
+.cm-lens circle {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+}
+
+.cm-atom {
+  transform: translate(calc(var(--x) * 1px), calc(var(--y) * 1px));
+}
+
+.cm-dot {
+  fill: currentColor;
+  opacity: 0.6;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+/* Working: a charge runs round the ring, each atom lighting as it passes. */
+.cm-working .cm-dot {
+  animation: cm-chase var(--cm-d) linear infinite;
+  animation-delay: calc(var(--cm-d) * var(--k) / 6 - var(--cm-d));
+}
+
+@keyframes cm-chase {
+  0% { opacity: 1; transform: scale(1.2); }
+  60%, 100% { opacity: 0.22; transform: scale(0.85); }
+}
+
+/* Reasoning: the ring's double bonds flip between their two arrangements —
+   benzene's resonance, the one carbon structure that is two answers at once. */
+.cm-reasoning .cm-dot { opacity: 0.85; }
+.cm-reasoning .cm-double-a { animation: cm-resonate var(--cm-d) ease-in-out infinite; }
+.cm-reasoning .cm-double-b {
+  animation: cm-resonate var(--cm-d) ease-in-out infinite;
+  animation-delay: calc(var(--cm-d) / -2);
+}
+
+@keyframes cm-resonate {
+  0%, 35% { opacity: 0.9; }
+  50%, 85% { opacity: 0; }
+  100% { opacity: 0.9; }
+}
+
+/* Compacting: the ring pulls in to one atom and springs back out. */
+.cm-compacting .cm-atom { animation: cm-squeeze var(--cm-d) cubic-bezier(0.65, 0, 0.35, 1) infinite; }
+.cm-compacting .cm-ring { animation: cm-squeeze-ring var(--cm-d) cubic-bezier(0.65, 0, 0.35, 1) infinite; }
+.cm-compacting .cm-core { animation: cm-fuse var(--cm-d) cubic-bezier(0.65, 0, 0.35, 1) infinite; }
+
+@keyframes cm-squeeze {
+  0%, 10%, 100% { transform: translate(calc(var(--x) * 1px), calc(var(--y) * 1px)); }
+  45%, 60% { transform: translate(calc(var(--x) * 0.3px), calc(var(--y) * 0.3px)); }
+}
+
+@keyframes cm-squeeze-ring {
+  0%, 10%, 100% { transform: scale(1); }
+  45%, 60% { transform: scale(0.3); }
+}
+
+@keyframes cm-fuse {
+  0%, 30%, 75%, 100% { opacity: 0; transform: scale(0.5); }
+  50%, 55% { opacity: 1; transform: scale(1.3); }
+}
+
+/* Searching: a lens hops atom to atom, the ring dim beneath it. */
+.cm-searching .cm-dot { opacity: 0.35; }
+.cm-searching .cm-lens {
+  opacity: 0.9;
+  animation: cm-hop var(--cm-d) cubic-bezier(0.5, 0, 0.2, 1) infinite;
+}
+
+@keyframes cm-hop {
+  0%, 10% { transform: rotate(0deg); }
+  16.67%, 26.67% { transform: rotate(60deg); }
+  33.33%, 43.33% { transform: rotate(120deg); }
+  50%, 60% { transform: rotate(180deg); }
+  66.67%, 76.67% { transform: rotate(240deg); }
+  83.33%, 93.33% { transform: rotate(300deg); }
+  100% { transform: rotate(360deg); }
+}
+
+/* Background: the ring turns slowly with one atom lit, quiet enough for a
+   sidebar row that runs for an hour. */
+.cm-background .cm-body { animation: cm-turn var(--cm-d) linear infinite; }
+.cm-background .cm-dot { opacity: 0.35; }
+.cm-background .cm-atom:first-of-type .cm-dot { opacity: 1; }
+
+@keyframes cm-turn {
+  to { transform: rotate(360deg); }
+}
+
+/* Waiting: the whole ring breathes. */
+.cm-waiting .cm-body { animation: cm-breathe var(--cm-d) ease-in-out infinite; }
+
+@keyframes cm-breathe {
+  0%, 100% { opacity: 0.4; transform: scale(0.88); }
+  50% { opacity: 1; transform: scale(1); }
+}
+
+/* Retrying: every atom flashes twice, then rests. */
+.cm-retrying .cm-dot { animation: cm-surge var(--cm-d) ease-out infinite; }
+
+@keyframes cm-surge {
+  0%, 30%, 100% { opacity: 0.3; transform: scale(0.9); }
+  8%, 22% { opacity: 1; transform: scale(1.2); }
+  15% { opacity: 0.45; transform: scale(1); }
+}
+
+.cm-paused,
+.cm-paused * {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cm,
+  .cm * {
+    animation: none !important;
+  }
+
+  .cm-reasoning .cm-double-a { opacity: 0.9; }
+}

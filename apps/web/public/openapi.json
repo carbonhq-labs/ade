@@ -1,0 +1,136 @@
+{
+  "openapi": "3.1.1",
+  "info": {
+    "title": "Carbon public APIs",
+    "version": "1.0.0",
+    "description": "Search the Carbon website and read public documentation."
+  },
+  "servers": [{ "url": "/" }],
+  "externalDocs": { "url": "https://carbonhq.sh/api-reference.html" },
+  "paths": {
+    "/.well-known/search": {
+      "get": {
+        "operationId": "searchSite",
+        "summary": "Search the Carbon website and documentation",
+        "parameters": [{
+          "name": "q",
+          "in": "query",
+          "required": true,
+          "description": "A keyword or question of 1–500 characters after trimming whitespace.",
+          "schema": { "type": "string" },
+          "example": "worktrees"
+        }],
+        "responses": {
+          "200": {
+            "description": "Ranked excerpts and source links, or a message that no results were found.",
+            "content": { "text/markdown": { "schema": { "type": "string" } } }
+          },
+          "400": {
+            "description": "The trimmed query is empty or longer than 500 characters.",
+            "content": { "text/markdown": { "schema": { "type": "string" } } }
+          },
+          "503": {
+            "description": "Search is temporarily unavailable.",
+            "headers": {
+              "Retry-After": { "schema": { "type": "integer" }, "description": "Seconds before retrying." }
+            },
+            "content": { "text/markdown": { "schema": { "type": "string" } } }
+          }
+        }
+      }
+    },
+    "/.well-known/search/status": {
+      "get": {
+        "operationId": "getSearchStatus",
+        "summary": "Check whether the site search can run a query",
+        "responses": {
+          "200": { "$ref": "#/components/responses/Ready" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/mcp": {
+      "post": {
+        "operationId": "sendMcpMessage",
+        "summary": "Send a JSON-RPC message to the Carbon documentation MCP server",
+        "description": "Use an MCP client with Streamable HTTP. Send Accept: application/json, text/event-stream. Call tools/list to discover list_docs and read_doc.",
+        "externalDocs": { "url": "https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#streamable-http" },
+        "parameters": [{
+          "name": "MCP-Protocol-Version",
+          "in": "header",
+          "description": "The negotiated protocol version on requests following initialization.",
+          "schema": { "type": "string" }
+        }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["jsonrpc", "method"],
+                "properties": {
+                  "jsonrpc": { "const": "2.0" },
+                  "id": { "type": ["string", "integer"] },
+                  "method": { "type": "string" },
+                  "params": { "type": "object" }
+                }
+              },
+              "example": {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                  "protocolVersion": "2025-11-25",
+                  "capabilities": {},
+                  "clientInfo": { "name": "example-client", "version": "1.0.0" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-RPC response delivered as server-sent events.",
+            "content": { "text/event-stream": { "schema": { "type": "string" } } }
+          },
+          "202": { "description": "Notification accepted." },
+          "400": { "description": "Invalid MCP message or protocol version." },
+          "403": { "description": "The request origin is forbidden." },
+          "406": { "description": "The Accept header is missing a required media type." },
+          "413": { "description": "The request body exceeds 64 KiB." },
+          "415": { "description": "The request Content-Type must be application/json." }
+        }
+      }
+    },
+    "/mcp/status": {
+      "get": {
+        "operationId": "getDocsMcpStatus",
+        "summary": "Check whether MCP can retrieve the published documentation index",
+        "responses": {
+          "200": { "$ref": "#/components/responses/Ready" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    }
+  },
+  "components": {
+    "responses": {
+      "Ready": {
+        "description": "The service is ready.",
+        "content": {
+          "application/json": {
+            "schema": { "type": "object", "required": ["status"], "properties": { "status": { "const": "ok" } } }
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "The service is temporarily unavailable.",
+        "content": {
+          "application/json": {
+            "schema": { "type": "object", "required": ["status"], "properties": { "status": { "const": "unavailable" } } }
+          }
+        }
+      }
+    }
+  }
+}

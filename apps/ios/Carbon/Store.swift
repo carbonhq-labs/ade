@@ -1,0 +1,614 @@
+import Foundation
+import Network
+import Observation
+import Security
+
+struct Server: Codable, Identifiable, Hashable {
+    let id: UUID
+    var name: String
+    var url: String
+}
+
+/// A session is named by its server and its id; nothing on the wire carries
+/// the server, so the connection a frame arrived on is the answer.
+struct SessionKey: Hashable {
+    let server: UUID
+    let id: String
+}
+
+/// Every server's sessions, merged, and what the phone holds about each.
+@MainActor @Observable
+final class Store {
+    private(set) var servers: [Server] = []
+    private(set) var serverState: [UUID: Connection.State] = [:]
+    private(set) var items: [SessionKey: SessionItem] = [:]
+    private(set) var transcripts: [SessionKey: Transcript] = [:]
+    private(set) var asks: [SessionKey: [AgentEvent]] = [:] { didSet { asksChanged() } }
+    private(set) var secrets: [SessionKey: [SecretHandoff]] = [:] { didSet { asksChanged() } }
+    private(set) var queued: [SessionKey: [Queued]] = [:]
+    private(set) var projects: [UUID: [Project]] = [:]
+    /// Each repo's PR marks by branch, as `pr_marks` last answered.
+    private(set) var marks: [ProjectKey: [String: PrMark]] = [:]
+    var drafts: [SessionKey: String] = [:]
+    /// gh's latest progress line per clone, by server and slug.
+    var cloneProgress: [UUID: [String: String]] = [:]
+    var lastError: String?
+    /// False while the device has no network at all, which every server shares.
+    private(set) var online = true
+    /// A server that connected and then failed to read its sessions, by server.
+    private(set) var loadErrors: [UUID: String] = [:]
+    /// A transcript that could not be read with nothing of it held yet.
+    private(set) var transcriptErrors: [SessionKey: String] = [:]
+    /// An older page that could not be read; the newer turns stay on screen.
+    private(set) var olderErrors: [SessionKey: String] = [:]
+    private(set) var tasks: [SessionKey: Int] = [:]
+    private(set) var agentOptionsRevision: [UUID: Int] = [:]
+    private(set) var recoveryRevision: [SessionKey: Int] = [:]
+
+    /// For a client that reacts beside drawing: the Island opens itself on a card.
+    @ObservationIgnored var asksChanged: () -> Void = {}
+    @ObservationIgnored private let path = NWPathMonitor()
+    @ObservationIgnored private var reading: Set<UUID> = []
+    @ObservationIgnored private var statuses: [SessionKey: StatusEvent] = [:]
+    @ObservationIgnored private var connections: [UUID: Connection] = [:]
+    @ObservationIgnored private var marksAt: [ProjectKey: Date] = [:]
+    @ObservationIgnored private var marking: Set<ProjectKey> = []
+    /// `dropTranscripts` calls so far, and the session the last one kept, so a read out across a drop knows.
+    @ObservationIgnored private var drops = 0
+    @ObservationIgnored private var kept: SessionKey?
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: "servers"),
+           let saved = try? JSONDecoder().decode([Server].self, from: data) {
+            servers = saved
+        }
+        for s in servers { start(s) }
+        watchNetwork()
+    }
+
+    /// One server, read through `read` at every connect rather than the
+    /// Keychain — the Island's This Mac, whose port and token are files.
+    init(local s: Server, read: @escaping () -> (url: String, token: String)?) {
+        servers = [s]
+        start(s, read: read, client: "island")
+        watchNetwork()
+    }
+
+    /// The network coming back retries every server at once, rather than each
+    /// sitting out the rest of its backoff.
+    private func watchNetwork() {
+        #if DEBUG
+        // The UI test's way to draw offline: the simulator only follows the Mac's network.
+        if ProcessInfo.processInfo.arguments.contains("-offline") { return online = false }
+        #endif
+        path.pathUpdateHandler = { [weak self] p in
+            Task { @MainActor in
+                guard let self else { return }
+                let now = p.status == .satisfied
+                if now && !self.online { self.resume(now: true) }
+                self.online = now
+            }
+        }
+        path.start(queue: .main)
+    }
+
+    // MARK: Servers
+
+    func addServer(name: String, url: String, token: String) {
+        let s = Server(id: UUID(), name: name, url: url)
+        Keychain.set(token, for: s.id.uuidString)
+        servers.append(s)
+        save()
+        start(s)
+    }
+
+    func removeServer(_ s: Server) {
+        connections.removeValue(forKey: s.id)?.stop()
+        Keychain.delete(s.id.uuidString)
+        servers.removeAll { $0.id == s.id }
+        serverState[s.id] = nil
+        for key in items.keys where key.server == s.id { items[key] = nil }
+        for key in transcripts.keys where key.server == s.id { transcripts[key] = nil }
+        for key in asks.keys where key.server == s.id { asks[key] = nil }
+        for key in secrets.keys where key.server == s.id { secrets[key] = nil }
+        for key in marks.keys where key.server == s.id { marks[key] = nil }
+        projects[s.id] = nil
+        loadErrors[s.id] = nil
+        agentOptionsRevision[s.id] = nil
+        save()
+    }
+
+    func renameServer(_ id: UUID, to name: String) {
+        guard let i = servers.firstIndex(where: { $0.id == id }) else { return }
+        servers[i].name = name
+        save()
+    }
+
+    /// A new token for a server whose old one was refused, tried at once.
+    func updateToken(_ id: UUID, _ token: String) {
+        Keychain.set(token, for: id.uuidString)
+        connections[id]?.update(token: token)
+    }
+
+    func connection(_ server: UUID) -> Connection? { connections[server] }
+
+    func name(of server: UUID) -> String {
+        servers.first { $0.id == server }?.name ?? "Server"
+    }
+
+    /// iOS drops sockets once the app leaves the screen; coming back reconnects.
+    /// `now` also asks servers that stopped, as a Retry does.
+    func resume(now: Bool = false) {
+        for c in connections.values { now ? c.retryNow() : c.resume() }
+    }
+
+    /// One server's Retry: reconnect where it is down, re-read where it is up.
+    func retry(_ server: UUID) async {
+        if serverState[server] == .connected {
+            await loadIndex(server)
+        } else {
+            connections[server]?.retryNow()
+        }
+    }
+
+    func refresh() async {
+        for s in servers where serverState[s.id] == .connected {
+            await loadIndex(s.id)
+            await loadProjects(s.id)
+            await loadMarks(s.id, force: true)
+        }
+    }
+
+    /// A command on one server, for a screen reading what the store does not hold.
+    func call<T: Decodable>(_ server: UUID, _ cmd: String, _ args: [String: JSON] = [:], as: T.Type = T.self,
+                            timeout: Duration = .seconds(60)) async throws -> T {
+        guard let c = connections[server] else { throw CarbonError("Not connected") }
+        return try await c.call(cmd, args, timeout: timeout)
+    }
+
+    /// A session this phone just created, from the entry `send_msg` answered with.
+    func created(_ server: UUID, _ item: SessionItem) {
+        store(SessionKey(server: server, id: item.sessionId), item)
+        Task { await loadMarks(server, force: false, only: [item.projectPath]) }
+    }
+
+    private func save() {
+        UserDefaults.standard.set(try? JSONEncoder().encode(servers), forKey: "servers")
+    }
+
+    private func start(_ s: Server, read: (() -> (url: String, token: String)?)? = nil, client: String? = nil) {
+        // No token saved connects anyway: the server refuses it, which draws as
+        // a refused token, and that state is where a new one is pasted.
+        let token = read?()?.token ?? Keychain.get(s.id.uuidString) ?? ""
+        let c = Connection(serverId: s.id, url: s.url, token: token)
+        c.refresh = read
+        c.client = client
+        c.onState = { [weak self] state in
+            guard let self else { return }
+            serverState[s.id] = state
+            if state == .connected { Task { await self.connected(s.id) } }
+        }
+        c.onEvent = { [weak self] name, data in self?.handle(s.id, name, data) }
+        connections[s.id] = c
+        c.resume()
+    }
+
+    /// A fresh connection re-reads the index and the tail of every open
+    /// transcript, so nothing that happened while it was down is missed.
+    private func connected(_ server: UUID) async {
+        agentOptionsRevision[server, default: 0] += 1
+        // Heard on the old socket, so older than the read below — and a read
+        // never moves `modified`, so a stale `completed` would win the tie.
+        for key in statuses.keys where key.server == server { statuses[key] = nil }
+        await loadIndex(server)
+        // A failed first read holds no transcript, so its error is what remembers it.
+        for key in Set(transcripts.keys).union(transcriptErrors.keys) where key.server == server { await reload(key) }
+        // After the transcripts: a mark costs a `gh` call per repo, missed messages must not wait on it.
+        await loadProjects(server)
+        await loadMarks(server, force: false)
+    }
+
+    private func loadProjects(_ server: UUID) async {
+        if let list: [Project] = try? await connections[server]?.call("list_projects", [:]) { projects[server] = list }
+    }
+
+    // MARK: PR marks
+
+    /// The repos the list draws sessions from on one server.
+    private func repos(_ server: UUID) -> Set<String> {
+        Set(items.filter { $0.key.server == server && $0.value.hidden != true && $0.value.archived != true }.map(\.value.projectPath))
+    }
+
+    /// One `pr_marks` per repo, the desktop's `usePrMarks`: fresh for two
+    /// minutes unless forced. A failed read changes nothing — no `gh`, no
+    /// GitHub remote, logged out — and the last good marks stay on screen.
+    private func loadMarks(_ server: UUID, force: Bool, only: Set<String>? = nil) async {
+        guard let c = connections[server] else { return }
+        for path in only ?? repos(server) {
+            let key = ProjectKey(server: server, path: path)
+            // ponytail: a forced read landing on one in flight is dropped, not queued
+            // behind it as the desktop does; the next poll or turn end catches up.
+            if marking.contains(key) { continue }
+            if !force, let at = marksAt[key], Date().timeIntervalSince(at) < 120 { continue }
+            marking.insert(key)
+            defer { marking.remove(key) }
+            guard let list: [PrMark] = try? await c.call("pr_marks", ["cwd": .string(path)]) else { continue }
+            marks[key] = Dictionary(grouping: list, by: \.headRefName).compactMapValues(pickMark)
+            marksAt[key] = Date()
+        }
+    }
+
+    /// Re-reads every repo holding an open PR — the only mark that changes on
+    /// its own, as checks report or someone merges. Called every 30s while the
+    /// app is on screen, and once on coming back.
+    func pollMarks() async {
+        for s in servers where serverState[s.id] == .connected {
+            let open = repos(s.id).filter { path in
+                let key = ProjectKey(server: s.id, path: path)
+                return marks[key]?.values.contains { $0.state == "OPEN" } == true
+                    && Date().timeIntervalSince(marksAt[key] ?? .distantPast) >= 30
+            }
+            if !open.isEmpty { await loadMarks(s.id, force: true, only: open) }
+        }
+    }
+
+    func prMark(_ key: SessionKey, _ item: SessionItem) -> PrMark? {
+        // The sidebar's guess: no observed HEAD, which would cost a spawn per row.
+        sessionBranch(branch: item.branch, worktreeName: item.worktreeName, worktreeRemoved: item.worktreeRemoved ?? false, observed: nil)
+            .flatMap { marks[ProjectKey(server: key.server, path: item.projectPath)]?[$0] }
+    }
+
+    private func loadIndex(_ server: UUID) async {
+        guard let c = connections[server] else { return }
+        do {
+            let list: [SessionItem] = try await c.call("list_session_index_items", ["archived": false])
+            for key in items.keys where key.server == server { items[key] = nil }
+            for item in list { store(SessionKey(server: server, id: item.sessionId), item) }
+            loadErrors[server] = nil
+        } catch {
+            // The rows already listed stay; the list says this read failed beside them.
+            loadErrors[server] = error.localizedDescription
+        }
+    }
+
+    /// Writes an entry read off the index. A status event that arrived while
+    /// the read was out is newer than it, so it wins.
+    private func store(_ key: SessionKey, _ read: SessionItem) {
+        var item = read
+        if let s = statuses[key], let m = s.modified, m >= item.modified {
+            item.status = s.status
+            item.modified = m
+        }
+        items[key] = item
+    }
+
+    // MARK: Sessions
+
+    /// What the list draws, in the desktop sidebar's runs, narrowed to one
+    /// project first when a chip is picked.
+    func runs(_ project: ProjectKey?) -> [(stage: Stage, rows: [ListRow])] {
+        let list = items.filter { key, item in
+            item.hidden != true && item.archived != true
+                && (project.map { $0 == ProjectKey(server: key.server, path: item.projectPath) } ?? true)
+        }.map { (key: $0.key, item: $0.value) }
+        return stageRuns(list) { stage($0.key, $0.item) }
+    }
+
+    /// The desktop's `sessionState`: a merged PR holds its session whatever
+    /// the turn says, and running checks outrank the PR being open.
+    private func stage(_ key: SessionKey, _ item: SessionItem) -> Stage {
+        if isAsking(key) { return .asking }
+        let mark = prMark(key, item)
+        let open = mark?.state == "OPEN" ? mark : nil
+        if open == nil && mark?.state == "MERGED" { return .merged }
+        if item.status == "completed" { return open == nil ? .completed : .unreadPr }
+        guard let open else { return .idle }
+        return open.checksState == "RUNNING" ? .checks : .pr
+    }
+
+    func isAsking(_ key: SessionKey) -> Bool {
+        !(asks[key]?.isEmpty ?? true) || (secrets[key]?.contains { $0.state == "pending" } ?? false)
+    }
+
+    func open(_ key: SessionKey) async {
+        await load(key)
+        if items[key]?.status == "completed" {
+            items[key]?.status = "idle"
+            _ = try? await connections[key.server]?.call("mark_session_read", ["sessionId": .string(key.id), "read": true], as: JSON.self)
+        }
+    }
+
+    /// Lets go of every transcript held but `kept`'s. The Island's close: held, each
+    /// grew by every event its session sent, and a day of them stayed in memory.
+    func dropTranscripts(keeping kept: SessionKey?) {
+        transcripts = transcripts.filter { $0.key == kept }
+        transcriptErrors = [:]
+        olderErrors = [:]
+        drops += 1
+        self.kept = kept
+    }
+
+    /// Starts following a transcript without marking the session read.
+    func load(_ key: SessionKey) async {
+        if transcripts[key] == nil { await reload(key) }
+    }
+
+    /// A transcript's Retry. Disconnected, the error stays until the connect
+    /// re-reads it, since a key with nothing held is reloaded through that error.
+    func retryLoad(_ key: SessionKey) async {
+        if serverState[key.server] == .connected { await reload(key) } else { connections[key.server]?.retryNow() }
+    }
+
+    /// Re-reads the newest turns and lays them over what is held: older pages
+    /// the read starts inside are kept, the read's own events follow in log
+    /// order, and anything that arrived live while it was out goes last.
+    /// Matched on id, since a subagent restarts `seq`.
+    private func reload(_ key: SessionKey) async {
+        guard let c = connections[key.server] else { return }
+        let before = transcripts[key]?.ids ?? []
+        let drop = drops
+        do {
+            let recovered: SessionRecovery?
+            do {
+                recovered = try await c.call("get_session_recovery", [
+                    "sessionId": .string(key.id),
+                    "after": .array((transcripts[key]?.events.suffix(64) ?? []).map { .string($0.id) }),
+                ])
+            } catch {
+                guard error.localizedDescription.contains("unknown command get_session_recovery") else { throw error }
+                let snap: Snapshot? = try await c.call("get_session_by_id", ["sessionId": .string(key.id), "turns": 8])
+                recovered = snap.map { SessionRecovery(events: $0.events, olderBefore: $0.olderBefore, reset: true) }
+            }
+            // Dropped while the read was out: writing it back would hold it, growing, until the next drop.
+            guard let recovered, drop == drops || key == kept else { return }
+            transcripts[key] = (transcripts[key] ?? Transcript()).recovering(recovered, held: before)
+            transcriptErrors[key] = nil
+        } catch {
+            transcriptErrors[key] = error.localizedDescription
+        }
+    }
+
+    func loadOlder(_ key: SessionKey) async {
+        guard let c = connections[key.server], let before = transcripts[key]?.olderBefore else { return }
+        olderErrors[key] = nil
+        do {
+            let page: Snapshot = try await c.call("get_session_page", ["sessionId": .string(key.id), "before": JSON(before), "turns": 16])
+            guard let t = transcripts[key], let merged = t.prepending(page, before: before) else { return }
+            transcripts[key] = merged
+        } catch {
+            if transcripts[key]?.olderBefore == before { olderErrors[key] = error.localizedDescription }
+        }
+    }
+
+    /// Sends a prompt carrying the session's own recorded settings back, so
+    /// `send_msg` finds nothing changed and respawns nothing. They are read
+    /// fresh first: another client moving the model broadcasts nothing, and a
+    /// held copy sent back would undo its change.
+    func send(_ key: SessionKey, _ text: String, attachments: [String] = []) async -> Bool {
+        guard let c = connections[key.server] else { return false }
+        do {
+            let fresh: SessionItem? = try await c.call("get_session_by_id", ["sessionId": .string(key.id), "turns": 0])
+            guard let item = fresh else { throw CarbonError("Session not found") }
+            store(key, item)
+            let outcome: SendOutcome = try await c.call("send_msg", [
+                "sessionId": .string(key.id),
+                "prompt": .string(text),
+                "attachmentPaths": .array(attachments.map { .string($0) }),
+                "harness": .string(item.harness),
+                "model": .string(Picks.isAcp(item.harness) ? "" : item.model),
+                "effort": Picks.isAcp(item.harness) ? .null : JSON(item.effort),
+                "permissionMode": .string(item.permissionMode),
+                "fast": .bool(item.fast ?? false),
+                "cwd": .string(item.cwd),
+                "branch": nil,
+                "useWorktree": false,
+                "worktreeName": nil,
+                "baseRef": nil,
+                "isNewSession": false,
+            ])
+            // By id: the server's `queue_changed` usually lands before this reply.
+            if let q = outcome.queued, !(queued[key]?.contains(q) ?? false) { queued[key, default: []].append(q) }
+            return true
+        } catch {
+            lastError = error.localizedDescription
+            return false
+        }
+    }
+
+    func interrupt(_ key: SessionKey) async {
+        do {
+            _ = try await connections[key.server]?.call("interrupt_session", ["sessionId": .string(key.id)], as: JSON.self)
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func respond(_ key: SessionKey, requestId: String, optionId: String) async {
+        do {
+            _ = try await connections[key.server]?.call("respond_permission", [
+                "sessionId": .string(key.id), "requestId": .string(requestId), "optionId": .string(optionId),
+            ], as: JSON.self)
+            retire(key, requestId)
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    /// Answers keyed by each question's own text, which is how the CLI matches them.
+    @discardableResult
+    func answer(_ key: SessionKey, requestId: String, answers: [String: String]) async -> Bool {
+        do {
+            _ = try await call(key.server, "answer_questions", [
+                "sessionId": .string(key.id), "requestId": .string(requestId),
+                "answers": .object(answers.mapValues(JSON.string)),
+            ], as: JSON.self)
+            retire(key, requestId)
+            return true
+        } catch {
+            lastError = error.localizedDescription
+            return false
+        }
+    }
+
+    private func retire(_ key: SessionKey, _ requestId: String) {
+        asks[key]?.removeAll { $0.payload.askId == requestId }
+    }
+
+    /// A lost acknowledgement reads the server without overwriting newer live outcomes.
+    func refreshSecretRequests(_ key: SessionKey) async {
+        let before = secrets[key]?.map { [$0.id, $0.state] }
+        guard let requests: [SecretHandoff] = try? await call(key.server, "list_secret_requests", ["sessionId": .string(key.id)]),
+              secrets[key]?.map({ [$0.id, $0.state] }) == before else { return }
+        secrets[key] = requests
+    }
+
+    // MARK: Events
+
+    private func handle(_ server: UUID, _ name: String, _ data: Data) {
+        let decoder = JSONDecoder()
+        switch name {
+        case "models_changed":
+            agentOptionsRevision[server, default: 0] += 1
+        case "secret_requests_changed":
+            guard let change = try? decoder.decode(EventFrame<SecretRequestsChanged>.self, from: data).payload else { return }
+            secrets[SessionKey(server: server, id: change.sessionId)] = change.requests
+        case "agent_event":
+            guard let e = try? decoder.decode(EventFrame<AgentEvent>.self, from: data).payload else { return }
+            apply(SessionKey(server: server, id: e.sessionId), e)
+        case "live_state":
+            guard let live = try? decoder.decode(EventFrame<LiveState>.self, from: data).payload else { return }
+            // Replaces what is held: a card answered while the socket was down goes.
+            for key in asks.keys where key.server == server { asks[key] = nil }
+            for key in secrets.keys where key.server == server { secrets[key] = nil }
+            for secret in live.secrets ?? [] { secrets[SessionKey(server: server, id: secret.sessionId), default: []].append(secret) }
+            for key in tasks.keys where key.server == server { tasks[key] = nil }
+            for a in live.asks { asks[SessionKey(server: server, id: a.sessionId), default: []].append(a) }
+            for t in live.tasks {
+                if case .backgroundTasks(let n) = t.payload { tasks[SessionKey(server: server, id: t.sessionId)] = n }
+            }
+            if let held = live.queued {
+                for key in queued.keys where key.server == server { queued[key] = nil }
+                for q in held where !q.queued.isEmpty { queued[SessionKey(server: server, id: q.sessionId)] = q.queued }
+            }
+        case "queue_changed":
+            // Every client's sends, the desktop's and the CLI's included; `send_msg` answers only its caller.
+            guard let q = try? decoder.decode(EventFrame<QueueChanged>.self, from: data).payload else { return }
+            queued[SessionKey(server: server, id: q.sessionId)] = q.queued.isEmpty ? nil : q.queued
+        case "session_status":
+            guard let s = try? decoder.decode(EventFrame<StatusEvent>.self, from: data).payload else { return }
+            let key = SessionKey(server: server, id: s.sessionId)
+            statuses[key] = s
+            notice(key)
+            // A turn ending is when a pull request appears.
+            if items[key]?.busy == true, s.status != "in_progress", let path = items[key]?.projectPath {
+                Task { await loadMarks(server, force: true, only: [path]) }
+            }
+            items[key]?.status = s.status
+            if let m = s.modified { items[key]?.modified = m }
+            if s.status != "in_progress" { strand(key) }
+        case "session_title":
+            guard let t = try? decoder.decode(EventFrame<TitleEvent>.self, from: data).payload else { return }
+            items[SessionKey(server: server, id: t.sessionId)]?.title = t.title
+        case "clone_progress":
+            guard let p = try? decoder.decode(EventFrame<CloneProgress>.self, from: data).payload else { return }
+            cloneProgress[server, default: [:]][p.slug] = p.line
+        case "recovery_changed":
+            guard let changed = try? decoder.decode(EventFrame<RecoveryChanged>.self, from: data).payload else { return }
+            recoveryRevision[SessionKey(server: server, id: changed.sessionId), default: 0] += 1
+        case "session_created", "session_changed":
+            guard let item = try? decoder.decode(EventFrame<SessionItem>.self, from: data).payload else { return }
+            items[SessionKey(server: server, id: item.sessionId)] = item
+            Task { await loadMarks(server, force: false, only: [item.projectPath]) }
+        default:
+            break
+        }
+    }
+
+    /// A session another client started reaches this one as events alone —
+    /// `send_msg` hands its entry back to the caller — so an id the index
+    /// does not name re-reads it, once per burst.
+    private func notice(_ key: SessionKey) {
+        guard items[key] == nil, !reading.contains(key.server) else { return }
+        reading.insert(key.server)
+        Task {
+            await loadIndex(key.server)
+            reading.remove(key.server)
+            // A repo joining the list is read once, the desktop's rule; fresh ones are skipped.
+            await loadMarks(key.server, force: false)
+        }
+    }
+
+    private func apply(_ key: SessionKey, _ e: AgentEvent) {
+        notice(key)
+        switch e.payload {
+        case .permissionRequested, .questionsAsked:
+            if !(asks[key]?.contains { $0.payload.askId == e.payload.askId } ?? false) {
+                asks[key, default: []].append(e)
+            }
+        case .permissionDecided(let id):
+            retire(key, id)
+        case .backgroundTasks(let n):
+            tasks[key] = n
+            if n == 0 && items[key]?.busy != true { strand(key) }
+        case .userMessage(let text, _, _, _, _, _):
+            queued[key]?.removeAll { $0.text == text }
+        default:
+            break
+        }
+        if !e.payload.isTransient, transcripts[key] != nil { transcripts[key]?.append(e) }
+    }
+
+    /// An async question can still take a follow-up when the session is idle.
+    private func strand(_ key: SessionKey) {
+        guard items[key]?.busy != true, (tasks[key] ?? 0) == 0 else { return }
+        asks[key]?.removeAll { event in
+            if case .questionsAsked(let request) = event.payload { return request.replyAsMessage != true }
+            return true
+        }
+        if asks[key]?.isEmpty == true { asks[key] = nil }
+    }
+}
+
+/// Tokens live in the Keychain, never in defaults.
+enum Keychain {
+    private static let service = "com.yogesh.carbon.ios.servers"
+
+    private static func query(_ account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service,
+         kSecAttrAccount as String: account]
+    }
+
+    static func set(_ value: String, for account: String) {
+        SecItemDelete(query(account) as CFDictionary)
+        var add = query(account)
+        add[kSecValueData as String] = Data(value.utf8)
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        SecItemAdd(add as CFDictionary, nil)
+    }
+
+    static func get(_ account: String) -> String? {
+        var q = query(account)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func delete(_ account: String) {
+        SecItemDelete(query(account) as CFDictionary)
+    }
+}
+
+#if ISLAND_DEMO
+extension Store {
+    /// The island demo's cases: sessions and the cards they wait on, with no
+    /// server behind them. In this file, since both maps are `private(set)`.
+    func seed(_ server: UUID, items: [SessionItem], asks: [AgentEvent], prs: [String: [String: PrMark]] = [:]) {
+        for item in items { self.items[SessionKey(server: server, id: item.sessionId)] = item }
+        for ask in asks { self.asks[SessionKey(server: server, id: ask.sessionId), default: []].append(ask) }
+        for (path, byBranch) in prs { marks[ProjectKey(server: server, path: path)] = byBranch }
+    }
+}
+#endif

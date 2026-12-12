@@ -1,0 +1,101 @@
+.gm {
+  display: inline-block;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+.gm-cell {
+  transform: translate(calc(var(--x) * 1px), calc(var(--y) * 1px));
+}
+
+.gm-cell circle {
+  fill: currentColor;
+  opacity: 0.55;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+/* Working: a wave rolls corner to corner across the diagonals. */
+.gm-working circle {
+  animation: gm-wave var(--gm-d) ease-in-out infinite;
+  animation-delay: calc(var(--gm-d) * var(--diag) / 8 - var(--gm-d));
+}
+
+@keyframes gm-wave {
+  0%, 60%, 100% { opacity: 0.25; transform: scale(0.75); }
+  25% { opacity: 1; transform: scale(1.1); }
+}
+
+/* Reasoning: the two halves of a checkerboard trade places. */
+.gm-reasoning .gm-even circle,
+.gm-reasoning .gm-odd circle {
+  animation: gm-trade var(--gm-d) ease-in-out infinite;
+}
+.gm-reasoning .gm-odd circle { animation-delay: calc(var(--gm-d) / -2); }
+
+@keyframes gm-trade {
+  0%, 30% { opacity: 1; transform: scale(1); }
+  50%, 80% { opacity: 0.2; transform: scale(0.6); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+/* Compacting: the lattice packs into its centre and unpacks. */
+.gm-compacting .gm-cell { animation: gm-pack var(--gm-d) cubic-bezier(0.65, 0, 0.35, 1) infinite; }
+.gm-compacting .gm-centre circle { animation: gm-glow var(--gm-d) cubic-bezier(0.65, 0, 0.35, 1) infinite; }
+
+@keyframes gm-pack {
+  0%, 10%, 100% { transform: translate(calc(var(--x) * 1px), calc(var(--y) * 1px)); }
+  45%, 60% { transform: translate(calc(var(--x) * 0.35px), calc(var(--y) * 0.35px)); }
+}
+
+@keyframes gm-glow {
+  0%, 25%, 80%, 100% { opacity: 0.55; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.35); }
+}
+
+/* Searching: a column scans left to right. */
+.gm-searching circle {
+  animation: gm-scan var(--gm-d) ease-in-out infinite;
+  animation-delay: calc(var(--gm-d) * var(--col) / 4 - var(--gm-d));
+}
+
+@keyframes gm-scan {
+  0%, 40%, 100% { opacity: 0.22; }
+  15% { opacity: 1; }
+}
+
+/* Background: one lit atom walks the rim; the centre stays quiet. */
+.gm-background circle { opacity: 0.3; }
+.gm-background .gm-cell:not(.gm-centre) circle {
+  animation: gm-walk var(--gm-d) linear infinite;
+  animation-delay: calc(var(--gm-d) * var(--rim) / 8 - var(--gm-d));
+}
+
+@keyframes gm-walk {
+  0% { opacity: 1; }
+  20%, 100% { opacity: 0.3; }
+}
+
+/* Waiting: the lattice breathes. */
+.gm-waiting circle { animation: gm-breathe var(--gm-d) ease-in-out infinite; }
+
+@keyframes gm-breathe {
+  0%, 100% { opacity: 0.3; transform: scale(0.8); }
+  50% { opacity: 0.9; transform: scale(1); }
+}
+
+/* Retrying: everything flashes twice, then rests. */
+.gm-retrying circle { animation: gm-surge var(--gm-d) ease-out infinite; }
+
+@keyframes gm-surge {
+  0%, 30%, 100% { opacity: 0.3; transform: scale(0.85); }
+  8%, 22% { opacity: 1; transform: scale(1.15); }
+  15% { opacity: 0.45; transform: scale(1); }
+}
+
+.gm-paused,
+.gm-paused * { animation-play-state: paused !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .gm, .gm * { animation: none !important; }
+}

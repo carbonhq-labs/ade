@@ -1,0 +1,30 @@
+{
+  "method": "item/tool/requestUserInput",
+  "id": 0,
+  "params": {
+    "threadId": "01a22475-62b8-7ac3-88b6-04c1ab231fc4",
+    "turnId": "01a22475-67cc-7d91-b1e2-a10225852044",
+    "itemId": "call_c9b1b9d1ec964ca0be6c4ed26ddc5a26",
+    "questions": [
+      {
+        "id": "indentation",
+        "header": "Indentation",
+        "question": "Which do you choose, Tabs or Spaces?",
+        "isOther": true,
+        "isSecret": false,
+        "options": [
+          {
+            "label": "Tabs (Recommended)",
+            "description": "Indent with tab characters."
+          },
+          {
+            "label": "Spaces",
+            "description": "Indent with space characters."
+          }
+        ]
+      }
+    ],
+    "isBlocking": false,
+    "autoResolutionMs": null
+  }
+}

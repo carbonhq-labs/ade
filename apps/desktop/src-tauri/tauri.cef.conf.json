@@ -1,0 +1,17 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeBundleCommand": "scripts/cef-helpers.sh src-tauri/target/cef-helpers"
+  },
+  "bundle": {
+    "macOS": {
+      "files": {
+        "Frameworks/Carbon Helper.app": "target/cef-helpers/Carbon Helper.app",
+        "Frameworks/Carbon Helper (GPU).app": "target/cef-helpers/Carbon Helper (GPU).app",
+        "Frameworks/Carbon Helper (Renderer).app": "target/cef-helpers/Carbon Helper (Renderer).app",
+        "Frameworks/Carbon Helper (Plugin).app": "target/cef-helpers/Carbon Helper (Plugin).app",
+        "Frameworks/Carbon Helper (Alerts).app": "target/cef-helpers/Carbon Helper (Alerts).app"
+      }
+    }
+  }
+}

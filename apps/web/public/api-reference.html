@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Carbon API reference</title>
+</head>
+<body>
+  <main>
+    <h1>Carbon API reference</h1>
+    <p><a href="/.well-known/api-catalog">API catalog</a> · <a href="/openapi.json">OpenAPI description</a></p>
+    <section id="search">
+      <h2>Site search</h2>
+      <p>Send <code>GET /.well-known/search</code> with a URL-encoded <code>q</code> parameter. Use a keyword or question of up to 500 characters after trimming whitespace. The response is Markdown with excerpts and links to matching pages.</p>
+      <pre><code>curl 'https://carbonhq.sh/.well-known/search?q=worktrees'</code></pre>
+      <p>Invalid queries return HTTP 400. If the search index is unavailable, the endpoint returns HTTP 503 with a <code>Retry-After</code> header. <a href="/.well-known/search/status">Search status</a> runs a test query.</p>
+    </section>
+    <section id="docs-mcp">
+      <h2>Documentation MCP</h2>
+      <p>Add <code>https://carbonhq.sh/mcp</code> as a Streamable HTTP server in your MCP client. The endpoint accepts JSON-RPC messages over POST. Include <code>application/json</code> and <code>text/event-stream</code> in the <code>Accept</code> header.</p>
+      <dl>
+        <dt><code>list_docs</code></dt>
+        <dd>List the public documentation pages with links and summaries. This tool takes no arguments.</dd>
+        <dt><code>read_doc</code></dt>
+        <dd>Read a public documentation page as Markdown. Pass a <code>path</code> from the index, such as <code>/docs/settings/mcp</code>, or its full <code>https://carbonhq.sh</code> URL.</dd>
+      </dl>
+      <p><a href="/.well-known/mcp/server-card.json">MCP server card</a> · <a href="/mcp/status">MCP status</a> (checks the published documentation index)</p>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,128 @@
+.stage {
+  display: grid;
+  grid-template: minmax(0, 1fr) / auto minmax(240px, 360px);
+  align-items: center;
+  justify-content: center;
+  gap: clamp(18px, 3.4vw, 52px);
+  min-height: 0;
+}
+
+.player {
+  position: relative;
+  height: 100%;
+  max-width: 100%;
+  min-height: 0;
+  aspect-ratio: 4 / 5;
+  justify-self: end;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 18px 65px #0006;
+}
+
+.player[data-shape="story"] { aspect-ratio: 9 / 16; background: #000; }
+
+/* A landscape film is bound by the stage's width as often as its height, so it sizes off the stage itself. */
+.stage[data-shape="wide"] { container-type: size; grid-template-columns: minmax(0, 1fr) minmax(220px, 300px); }
+.player[data-shape="wide"] { width: min(100%, 100cqh * 16 / 9); height: auto; aspect-ratio: 16 / 9; background: #000; }
+.stage[data-shape="wide"] .script button { padding: 6px 12px; }
+.stage[data-solo] { grid-template-columns: minmax(0, 1fr); }
+.stage[data-solo] .player { justify-self: center; }
+.player video { display: block; width: 100%; height: 100%; object-fit: cover; cursor: pointer; }
+
+.controls {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  display: flex;
+  gap: 6px;
+  transition: opacity 160ms ease-out;
+}
+
+/* Out of the way of the slide's own corner while it plays; back on hover, focus or pause. */
+.player[data-playing="true"]:not(:hover, :focus-within) .controls { opacity: 0; }
+
+.controls button {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: 50%;
+  color: white;
+  background: #000000a8;
+  backdrop-filter: blur(10px);
+  cursor: pointer;
+}
+
+.controls button:hover { background: #000000d8; }
+.controls button[aria-pressed="true"] { color: #111; background: white; }
+.controls svg { width: 15px; height: 15px; }
+
+.track, .script {
+  display: grid;
+  max-height: 100%;
+  align-content: safe center;
+  gap: 3px;
+  padding: 3px;
+  margin: 0;
+  overflow-y: auto;
+  list-style: none;
+  scrollbar-width: thin;
+}
+
+.track button, .script button {
+  position: relative;
+  display: grid;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 8px;
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+}
+
+.track button { grid-template-columns: 44px minmax(0, 1fr); align-items: center; gap: 12px; padding: 6px; }
+.track img { display: block; width: 44px; height: 55px; border-radius: 3px; opacity: .7; }
+.track button:hover, .script button:hover { color: var(--ink); background: #ffffff0a; }
+.track button[aria-current="step"], .script button[aria-current="step"] { color: var(--ink); background: #ffffff12; }
+.track button[aria-current="step"] img { opacity: 1; }
+
+/* The lit slide fills as it plays. */
+.track button[aria-current="step"]::after {
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: white;
+  content: "";
+  transform: scaleX(var(--progress, 0));
+  transform-origin: left;
+  transition: transform 260ms linear;
+}
+
+.text { display: grid; gap: 1px; min-width: 0; }
+.text small, .script small { color: #ffffff66; font: 11px/1.4 var(--font-geist-mono), monospace; }
+.text strong, .script strong { font-size: 15px; font-weight: 520; line-height: 1.25; letter-spacing: -0.01em; }
+.text span, .script span { font-size: 12.5px; line-height: 1.4; }
+
+.script button { gap: 2px; padding: 9px 12px; }
+.script button[aria-current="step"] strong { color: white; }
+
+@media (max-width: 899px) {
+  .stage { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); gap: 10px; }
+  .player { justify-self: center; }
+  .stage[data-shape="wide"] { grid-template-columns: minmax(0, 1fr); }
+  .player[data-shape="wide"] { width: min(100%, (100cqh - 64px) * 16 / 9); }
+  .track, .script { display: flex; max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+  .track li, .script li { flex: none; }
+  .track button { display: block; padding: 3px; }
+  .track img { width: 40px; height: 50px; }
+  .text { display: none; }
+  .script button { max-width: 210px; padding: 7px 10px; }
+  .script span { display: none; }
+  .script strong { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .track button[aria-current="step"]::after { transition: none; }
+}

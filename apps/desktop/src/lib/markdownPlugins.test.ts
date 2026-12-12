@@ -1,0 +1,497 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  FILE_LINK_CLASS,
+  FILE_PATH_CLASS,
+  linkBareUrls,
+  linkPages,
+  REHYPE_PLUGINS,
+  TABLE_CELL_CLASS,
+  walk,
+  wrapCells,
+} from "./markdownPlugins";
+import { findBareUrls } from "./highlight";
+import { isRelativePath } from "./filePath";
+
+type Hast = {
+  type: string;
+  tagName?: string;
+  value?: string;
+  properties?: Record<string, unknown>;
+  children?: Hast[];
+};
+
+// The list's last entry is harden, and it is the only one under test — raw and
+// sanitize both want a real unified pipeline around them.
+function runHarden(tree: Hast) {
+  const entry = (REHYPE_PLUGINS as unknown[]).at(-1) as [
+    (options: Record<string, unknown>) => (tree: Hast) => void,
+    Record<string, unknown>,
+  ];
+  const [plugin, options] = entry;
+  plugin(options)(tree);
+  return tree;
+}
+
+function text(tree: Hast): string {
+  if (tree.type === "text") return tree.value ?? "";
+  return (tree.children ?? []).map(text).join("");
+}
+
+function link(href: string, children: Hast[]): Hast {
+  return { type: "root", children: [{ type: "element", tagName: "a", properties: { href }, children }] };
+}
+
+describe("REHYPE_PLUGINS", () => {
+  // Greptile wraps every severity badge in `<a href="#">`, so this shape lands
+  // in the PR panel on more or less every review.
+  it("unwraps a bare fragment link without annotating it", () => {
+    const badge: Hast = {
+      type: "element",
+      tagName: "img",
+      properties: { alt: "P1", src: "https://greptile-static-assets.s3.amazonaws.com/badges/p1.svg" },
+      children: [],
+    };
+    const out = runHarden(link("#", [badge]));
+
+    expect(text(out)).toBe("");
+    expect(out.children?.[0]?.children?.[0]).toMatchObject({ tagName: "img" });
+  });
+
+  it("leaves a relative path as its own text", () => {
+    const out = runHarden(link("src/lib/pr.ts", [{ type: "text", value: "src/lib/pr.ts" }]));
+
+    expect(text(out)).toBe("src/lib/pr.ts");
+    expect(out.children?.[0]?.tagName).toBe("span");
+  });
+
+  it("keeps a real link a link", () => {
+    const out = runHarden(link("https://example.com/x", [{ type: "text", value: "x" }]));
+
+    expect(out.children?.[0]).toMatchObject({
+      tagName: "a",
+      properties: { href: "https://example.com/x", target: "_blank" },
+    });
+  });
+});
+
+describe("rehypeFilePaths", () => {
+  const paragraph = (children: Hast[]): Hast => ({
+    type: "root",
+    children: [{ type: "element", tagName: "p", properties: {}, children }],
+  });
+
+  /// Every element the walk marked, wherever it ended up in the tree.
+  const marked = (node: Hast): Hast[] =>
+    (node.children ?? []).flatMap((child) =>
+      child.properties?.className ? [child] : marked(child),
+    );
+
+  it("splits a path out of a sentence and marks it", () => {
+    const tree = paragraph([{ type: "text", value: "I changed /a/b/Footer.js today" }]);
+    walk(tree);
+
+    const parts = tree.children![0].children!;
+    expect(parts.map((c) => c.value ?? c.children![0].value)).toEqual([
+      "I changed ",
+      "/a/b/Footer.js",
+      " today",
+    ]);
+    expect(marked(tree)[0].properties).toEqual({
+      className: [FILE_PATH_CLASS],
+      title: "/a/b/Footer.js",
+    });
+  });
+
+  /// Punctuation stays outside the run, so the path on `title` is the path and
+  /// nothing else. Opening `/a/b.ts).` would fail in a way nobody could read.
+  it("puts the path and only the path inside the span", () => {
+    const tree = paragraph([{ type: "text", value: "see (/a/b.ts)." }]);
+    walk(tree);
+
+    expect(marked(tree)[0].properties?.title).toBe("/a/b.ts");
+    expect(marked(tree)[0].children).toEqual([{ type: "text", value: "/a/b.ts" }]);
+  });
+
+  /// A locator stays in the label and off the path, and rides `data-line` so
+  /// the click can land on it. Left out of the label it dangled beside the
+  /// link as plain text and read as half-converted; left on the path it named
+  /// a file that does not exist.
+  it("keeps a locator in the label and on data-line, off the path", () => {
+    const tree = paragraph([{ type: "text", value: "see /a/b.ts:12 there" }]);
+    walk(tree);
+
+    const [span] = marked(tree);
+    expect(span.properties).toMatchObject({ title: "/a/b.ts", dataLine: "12" });
+    expect(span.children).toEqual([{ type: "text", value: "/a/b.ts:12" }]);
+    expect(tree.children?.[0].children?.at(-1)).toEqual({ type: "text", value: " there" });
+  });
+
+  /// A relative path is marked as written — the pass has no cwd — and prose
+  /// that only shares its shape is not. The bubble's own rule, so the two
+  /// surfaces link the same words.
+  it("marks a relative path as written and leaves prose alone", () => {
+    const tree = paragraph([{ type: "text", value: "edit src/lib/a.ts:12 and/or 24/7" }]);
+    walk(tree);
+
+    const [span] = marked(tree);
+    expect(marked(tree)).toHaveLength(1);
+    expect(span.properties).toMatchObject({ title: "src/lib/a.ts", dataLine: "12" });
+    expect(span.children).toEqual([{ type: "text", value: "src/lib/a.ts:12" }]);
+  });
+
+  it("converts a markdown link whose href is a relative path", () => {
+    const tree = paragraph([
+      {
+        type: "element",
+        tagName: "a",
+        properties: { href: "src/a.ts" },
+        children: [{ type: "text", value: "a.ts" }],
+      },
+    ]);
+    walk(tree);
+
+    expect(marked(tree)[0].properties?.title).toBe("src/a.ts");
+  });
+
+  /// The shape an agent writes most readily. Left as an anchor it raised the
+  /// external-link confirmation for something that is not a URL, and then had
+  /// nowhere to go.
+  it("converts a markdown link whose href is a path, keeping its label", () => {
+    const tree = paragraph([
+      {
+        type: "element",
+        tagName: "a",
+        properties: { href: "/Users/me/app/Footer.js" },
+        children: [{ type: "text", value: "Footer.js" }],
+      },
+    ]);
+    walk(tree);
+
+    const [span] = marked(tree);
+    expect(span.tagName).toBe("span");
+    expect(span.properties?.title).toBe("/Users/me/app/Footer.js");
+    expect(span.children).toEqual([{ type: "text", value: "Footer.js" }]);
+    // Drawn as the link its author wrote, not as a path found in a sentence.
+    expect(span.properties?.className).toEqual([FILE_PATH_CLASS, FILE_LINK_CLASS]);
+  });
+
+  /// The one way to write a path holding a space as a markdown link, since a
+  /// bare space there ends the href.
+  it("decodes an escaped href before judging it", () => {
+    const tree = paragraph([
+      {
+        type: "element",
+        tagName: "a",
+        properties: { href: "/Users/me/My%20Project/x.ts" },
+        children: [{ type: "text", value: "x.ts" }],
+      },
+    ]);
+    walk(tree);
+
+    expect(marked(tree)[0].properties?.title).toBe("/Users/me/My Project/x.ts");
+  });
+
+  /// A malformed escape throws, and a link nobody can decode is still a link.
+  it("survives an href that will not decode", () => {
+    const tree = paragraph([
+      {
+        type: "element",
+        tagName: "a",
+        properties: { href: "/Users/me/100%/x.ts" },
+        children: [{ type: "text", value: "x.ts" }],
+      },
+    ]);
+    walk(tree);
+
+    expect(marked(tree)[0].properties?.title).toBe("/Users/me/100%/x.ts");
+  });
+
+  it("leaves a markdown link to a real URL as a link", () => {
+    const tree = paragraph([
+      {
+        type: "element",
+        tagName: "a",
+        properties: { href: "https://example.com/a/b" },
+        children: [{ type: "text", value: "the docs" }],
+      },
+    ]);
+    walk(tree);
+
+    expect(marked(tree)).toEqual([]);
+    expect(tree.children![0].children![0].tagName).toBe("a");
+  });
+
+  /// That text already belongs to a link. A second one nested inside it would
+  /// fire both on one click.
+  it("leaves a path alone inside a real link's label", () => {
+    const tree = paragraph([
+      {
+        type: "element",
+        tagName: "a",
+        properties: { href: "https://example.com" },
+        children: [{ type: "text", value: "see /a/b.ts" }],
+      },
+    ]);
+    walk(tree);
+
+    expect(marked(tree)).toEqual([]);
+  });
+
+  /// Splitting a highlighted block's text would break its tokens, and the path
+  /// is already drawn there.
+  it("leaves a fenced block alone", () => {
+    const tree = paragraph([]);
+    tree.children!.push({
+      type: "element",
+      tagName: "pre",
+      properties: {},
+      children: [
+        {
+          type: "element",
+          tagName: "code",
+          properties: {},
+          children: [{ type: "text", value: "open /a/b.ts" }],
+        },
+      ],
+    });
+    walk(tree);
+
+    expect(marked(tree)).toEqual([]);
+  });
+
+  it("leaves an autolinked URL alone", () => {
+    const tree = paragraph([
+      {
+        type: "element",
+        tagName: "a",
+        properties: { href: "https://example.com/a/b" },
+        children: [{ type: "text", value: "https://example.com/a/b" }],
+      },
+    ]);
+    walk(tree);
+
+    expect(marked(tree)).toEqual([]);
+  });
+
+  /// Where an agent puts a path most of the time.
+  it("marks a path inside inline code", () => {
+    const tree = paragraph([
+      {
+        type: "element",
+        tagName: "code",
+        properties: {},
+        children: [{ type: "text", value: "/a/b.ts" }],
+      },
+    ]);
+    walk(tree);
+
+    expect(marked(tree)[0].children).toEqual([{ type: "text", value: "/a/b.ts" }]);
+  });
+
+  it("leaves a tree with no path in it untouched", () => {
+    const tree = paragraph([{ type: "text", value: "nothing here" }]);
+    const before = tree.children![0].children;
+    walk(tree);
+
+    expect(tree.children![0].children).toBe(before);
+  });
+});
+
+describe("rehypeTableCells", () => {
+  function cell(tagName: "th" | "td", value: string): Hast {
+    return { type: "element", tagName, properties: {}, children: [{ type: "text", value }] };
+  }
+
+  it("wraps each cell's content in one block carrying the width hook", () => {
+    const row: Hast = {
+      type: "element",
+      tagName: "tr",
+      properties: {},
+      children: [cell("th", "Theme"), cell("td", "Rosé Pine")],
+    };
+    const tree: Hast = {
+      type: "root",
+      children: [{ type: "element", tagName: "table", properties: {}, children: [row] }],
+    };
+    wrapCells(tree);
+
+    for (const c of row.children!) {
+      expect(c.children).toHaveLength(1);
+      expect(c.children![0]).toMatchObject({
+        tagName: "div",
+        properties: { className: [TABLE_CELL_CLASS] },
+      });
+    }
+    expect(text(row.children![1])).toBe("Rosé Pine");
+  });
+
+  it("touches nothing outside a cell", () => {
+    const prose: Hast = {
+      type: "element",
+      tagName: "p",
+      properties: {},
+      children: [{ type: "text", value: "no table here" }],
+    };
+    const tree: Hast = { type: "root", children: [prose] };
+    wrapCells(tree);
+
+    expect(prose.children).toEqual([{ type: "text", value: "no table here" }]);
+  });
+});
+
+
+describe("anchorToFile locators", () => {
+  const convert = (href: string) => {
+    const tree = {
+      type: "root",
+      children: [
+        {
+          type: "element",
+          tagName: "p",
+          children: [
+            {
+              type: "element",
+              tagName: "a",
+              properties: { href },
+              children: [{ type: "text", value: "x" }],
+            },
+          ],
+        },
+      ],
+    };
+    walk(tree);
+    const span = tree.children[0].children[0];
+    return span.tagName === "span" ? span.properties : null;
+  };
+
+  /// Asking whether the whole href is a path skips the locator split, so this
+  /// linked to a file literally named `b.ts:12`.
+  it("splits a locator off an absolute href", () => {
+    expect(convert("/a/b.ts:12")).toMatchObject({ title: "/a/b.ts", dataLine: "12" });
+  });
+
+  /// The relative rule wants a filename at the end, and `a.ts:12` is not one,
+  /// so this was refused outright rather than converted.
+  it("splits a locator off a relative href", () => {
+    expect(convert("src/a.ts:12")).toMatchObject({ title: "src/a.ts", dataLine: "12" });
+    expect(convert("src/a.ts:L12")).toMatchObject({ title: "src/a.ts", dataLine: "12" });
+  });
+
+  it("still converts an href with no locator", () => {
+    expect(convert("/a/b.ts")).toMatchObject({ title: "/a/b.ts" });
+    expect(convert("src/a.ts")).toMatchObject({ title: "src/a.ts" });
+  });
+
+  /// A partial match would mean the author wrote something merely containing a
+  /// path, and linking the recognised part names a file nobody typed.
+  it("refuses an href the match does not span whole", () => {
+    expect(convert("see src/a.ts here")).toBeNull();
+    expect(convert("https://example.com/a/b")).toBeNull();
+    expect(convert("#anchor")).toBeNull();
+  });
+});
+
+describe("scoped package imports", () => {
+  /// The shape agent prose carries most that this rule would otherwise resolve
+  /// against the reader's own checkout.
+  it("are not checkout paths", () => {
+    expect(isRelativePath("@scope/pkg/index.js")).toBe(false);
+    expect(isRelativePath("@anthropic-ai/sdk/index.js")).toBe(false);
+  });
+
+  it("does not disturb an ordinary relative path", () => {
+    expect(isRelativePath("apps/desktop/src/lib/highlight.ts")).toBe(true);
+    expect(isRelativePath(".github/workflows/ci.yml")).toBe(true);
+  });
+});
+
+describe("findBareUrls", () => {
+  const hrefs = (text: string) => findBareUrls(text).map((u) => u.href);
+
+  it("links a bare host, with its path, minus the sentence's punctuation", () => {
+    expect(hrefs("See carbonhq.com/docs, then docs.github.com.")).toEqual([
+      "https://carbonhq.com/docs",
+      "https://docs.github.com",
+    ]);
+    expect(hrefs("(example.co.uk)")).toEqual(["https://example.co.uk"]);
+    expect(hrefs("example.com?q=1 example.com#top localhost:3000?x=1")).toEqual([
+      "https://example.com?q=1",
+      "https://example.com#top",
+      "http://localhost:3000?x=1",
+    ]);
+  });
+
+  it("links a local address only with a port, over http", () => {
+    expect(hrefs("open localhost:3000/app or 127.0.0.1:8080")).toEqual([
+      "http://localhost:3000/app",
+      "http://127.0.0.1:8080",
+    ]);
+    expect(hrefs("runs on localhost")).toEqual([]);
+  });
+
+  it("leaves file names, paths, emails and versions alone", () => {
+    expect(
+      hrefs(
+        "README.md main.rs app.py Carbon.app libx.so Node.js src/foo.com me@example.com v1.2.3 e.g. example.community config.dev.ts",
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("linkBareUrls", () => {
+  it("wraps prose but not code or an existing link", () => {
+    const tree: Hast = {
+      type: "root",
+      children: [
+        { type: "text", value: "go to carbonhq.com now" },
+        { type: "element", tagName: "code", children: [{ type: "text", value: "carbonhq.com" }] },
+        {
+          type: "element",
+          tagName: "a",
+          properties: { href: "https://x.com" },
+          children: [{ type: "text", value: "x.com" }],
+        },
+      ],
+    };
+    linkBareUrls(tree);
+    expect(tree.children?.map((c) => c.tagName ?? c.value)).toEqual([
+      "go to ",
+      "a",
+      " now",
+      "code",
+      "a",
+    ]);
+    expect(tree.children?.[1].properties?.href).toBe("https://carbonhq.com");
+    expect(tree.children?.[3].children?.[0].value).toBe("carbonhq.com");
+  });
+});
+
+
+describe("Page links", () => {
+  it("passes validated document links through the sanitizer once", () => {
+    const href = "carbon-page://local/019a1234-abcd-7000-8000-123456789abc?revision=2";
+    const node: Hast = { type: "element", tagName: "a", properties: { href }, children: [{ type: "text", value: "Plan" }] };
+    linkPages(node);
+    const marker = node.properties?.href;
+    expect(marker).toBe(`#carbon-page=${encodeURIComponent(href)}`);
+    linkPages(node);
+    expect(node.properties?.href).toBe(marker);
+  });
+  it("passes a Board mention of a Carbon thing through as a fragment, and nothing else of the scheme", () => {
+    const href = "carbon://canvas/%2Fp%2Fcanvases%2FRoad.canvas.json";
+    const node: Hast = { type: "element", tagName: "a", properties: { href } };
+    linkPages(node);
+    expect(node.properties?.href).toBe(`#carbon-ref=${encodeURIComponent(href)}`);
+    const other: Hast = { type: "element", tagName: "a", properties: { href: "carbon://shell/rm" } };
+    linkPages(other);
+    expect(other.properties?.href).toBe("carbon://shell/rm");
+  });
+  it("leaves executable and malformed URLs to the existing sanitizer", () => {
+    for (const href of ["javascript:alert(1)", "carbon-page://local/not-a-page"]) {
+      const node: Hast = { type: "element", tagName: "a", properties: { href } };
+      linkPages(node);
+      expect(node.properties?.href).toBe(href);
+    }
+  });
+});

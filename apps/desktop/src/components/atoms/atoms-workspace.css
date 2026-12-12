@@ -1,0 +1,284 @@
+.atom-favorites {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: 12px;
+}
+
+.atom-tile, .atom-list-row {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  border-radius: 10px;
+  font-size: var(--text-ui);
+  transition: background-color 120ms ease-out;
+  user-select: none;
+}
+
+.atom-tile { flex-direction: column; gap: 3px; padding: 6px 3px; }
+.atom-tile > span:last-child { max-width: 100%; }
+.atom-list-row { gap: 9px; padding: 6px; text-align: start; }
+.atom-tile:hover, .atom-list-row:hover { background: color-mix(in oklab, var(--sidebar-accent) 50%, transparent); }
+.atom-tile[aria-current], .atom-list-row[aria-current] { background: var(--sidebar-accent); color: var(--sidebar-accent-foreground); }
+
+/* Drag and drop (#311). The indicator and ghost are fixed to the viewport,
+   portaled out of the list, whose scroll box would clip them. */
+.atom-list { position: relative; }
+.atom-favorites.atom-zone-empty { display: block; }
+.atom-zone-hint {
+  padding: 14px 8px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  text-align: center;
+  color: var(--muted-foreground);
+  font-size: var(--text-ui);
+}
+[data-atom-zone][data-over] > .atom-zone-hint {
+  border-color: var(--ring);
+  color: var(--foreground);
+  background: color-mix(in oklab, var(--sidebar-accent) 50%, transparent);
+}
+.atom-zone-refusal {
+  position: absolute;
+  inset: -2px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  border-radius: 12px;
+  background: color-mix(in oklab, var(--popover) 88%, transparent);
+  color: var(--destructive);
+  font-size: var(--text-ui);
+  font-weight: 500;
+  pointer-events: none;
+}
+/* Sticky, so a grid taller than the pane still shows why at its visible top. */
+.atom-zone-refusal > span {
+  position: sticky;
+  top: 8px;
+  margin-top: 8px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--popover);
+}
+.atom-dragging > button { opacity: 0.4; }
+.atom-drop-line {
+  position: fixed;
+  z-index: 60;
+  border-radius: 2px;
+  background: var(--ring);
+  pointer-events: none;
+}
+.atom-drag-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 61;
+  display: flex;
+  max-width: 220px;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px 3px 4px;
+  border-radius: 14px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.18), 0 0 0 1px color-mix(in oklab, var(--foreground) 10%, transparent);
+  font-size: var(--text-ui);
+  pointer-events: none;
+}
+.atom-drag-ghost[data-refused] { outline: 1px solid var(--destructive); }
+body.session-drag.atom-drag-refused,
+body.session-drag.atom-drag-refused * { cursor: not-allowed !important; }
+@media (prefers-reduced-motion: no-preference) {
+  .atom-drop-line { transition: left 80ms ease-out, top 80ms ease-out; }
+  .atom-drag-ghost { animation: atom-lift 120ms ease-out; }
+  .atom-landed > button { animation: atom-landed 900ms ease-out; }
+}
+@keyframes atom-lift { from { opacity: 0; scale: 0.96; } }
+@keyframes atom-landed { from { background: color-mix(in oklab, var(--ring) 30%, transparent); } }
+
+
+.atom-conversation {
+  position: relative;
+  container-type: inline-size;
+  --atom-column: 54rem;
+  --atom-identity-height: 34px;
+}
+.atom-conversation > header { position: absolute; inset: 0 0 auto; z-index: 20; pointer-events: none; }
+.atom-conversation .atom-identity {
+  pointer-events: auto;
+  max-width: 80%;
+  gap: 6px;
+  height: var(--atom-identity-height);
+  padding: 3px 12px 3px 6px;
+  border-radius: 18px;
+  background: var(--popover);
+  backdrop-filter: blur(var(--blur-xl));
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+.atom-conversation .chat-messages { max-width: calc(var(--atom-column) + 2rem); padding-inline: 1rem; gap: 12px; }
+.atom-conversation .chat-scroll .chat-messages {
+  padding-top: calc(var(--atom-identity-height) + 2.5rem + var(--snap, 0px));
+}
+.atom-composer form { max-width: var(--atom-column); }
+.atom-conversation .assistant-prose, .atom-conversation .user-bubble {
+  width: fit-content;
+  max-width: 72%;
+  min-width: 0;
+  border-radius: 15px;
+  padding: 9px 13px;
+  overflow-wrap: anywhere;
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+.atom-conversation .assistant-prose { background: var(--card); }
+.atom-conversation .user-bubble { background: color-mix(in oklab, var(--foreground) 12%, var(--card)); }
+.atom-quoted-message {
+  max-width: min(72%, 16rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  padding: 3px 9px;
+  color: var(--muted-foreground);
+  font-size: var(--text-ui);
+}
+.atom-conversation .composer-card { border-radius: 22px; transition: border-color 150ms ease-out; }
+.atom-conversation .composer-input-row { padding: 6px 8px; }
+/* The caret alone said where typing would land, and it blinks out half the time. */
+.atom-composer .composer-card:focus-within { border-color: color-mix(in oklab, var(--ring) 45%, transparent); }
+/* Every control in the row is 28px and sits 8px inside a 22px card, so a circle is the concentric shape. */
+.atom-composer .composer-input-row button {
+  border-radius: 999px;
+  transition-property: color, background-color, border-color, box-shadow, scale;
+  transition-duration: 150ms;
+  transition-timing-function: ease-out;
+}
+.atom-composer .composer-input-row button:active:not(:disabled) { translate: none; scale: 0.96; }
+@media (prefers-reduced-motion: reduce) {
+  .atom-composer .composer-input-row button:active:not(:disabled) { scale: none; }
+}
+/* Below 420px the + and mic/send left the text a strip on every line, so the text
+   takes the full row and the buttons drop under it. Keyed on the card's width,
+   never on what is typed, so typing can't move the buttons. The card, not its
+   wrapper, is the container: its backdrop-filter already makes the stacking
+   context and containing block a container would, so the slash menu beside it
+   keeps painting over the chat. */
+.atom-composer .composer-card { container: atom-composer / inline-size; }
+@container atom-composer (max-width: 420px) {
+  .atom-composer .composer-input-row { flex-wrap: wrap; }
+  .atom-composer .composer-text { order: -1; flex-basis: 100%; }
+}
+
+.atom-conversation :is(.chat-turn, .chat-live-rows) { gap: 4px; }
+.atom-conversation .chat-turn > .user-message:not(:last-child) { margin-bottom: 6px; }
+
+.atom-conversation .assistant-message { flex-direction: row; align-items: center; gap: 4px; }
+.atom-conversation .assistant-message:has(> [data-message-reactions]) { flex-wrap: wrap; }
+
+/* Dense placement puts the trailing actions in the free cell beside the text.
+   The actions track can shrink so a full-row quote cannot size it to untruncated text. */
+.atom-conversation .user-message:has(> .sent-actions) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(72%);
+  grid-auto-flow: row dense;
+  align-items: center;
+  justify-items: end;
+  gap: 4px;
+}
+.atom-conversation .user-message > * { grid-column: 1 / -1; }
+.atom-conversation .user-message > .user-bubble { grid-column: 2; }
+.atom-conversation .user-message:has(> .sent-actions) > .user-bubble { max-width: 100%; }
+.atom-conversation .user-message > .sent-actions { grid-column: 1; }
+
+@container (max-width: 600px) {
+  .atom-conversation .assistant-prose { max-width: calc(100% - 56px); }
+  .atom-conversation .assistant-message:has(.message-reaction-trigger) > .assistant-prose { max-width: calc(100% - 84px); }
+  .atom-conversation .user-message:has(> .sent-actions) {
+    grid-template-columns: minmax(0, 1fr) fit-content(calc(100% - 60px));
+  }
+  .atom-conversation .user-message:has(.message-reaction-trigger) {
+    grid-template-columns: minmax(0, 1fr) fit-content(calc(100% - 84px));
+  }
+  .atom-conversation .sent-actions { flex-wrap: wrap; justify-content: end; max-width: 100%; }
+  .atom-conversation .sent-actions .message-time { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  .atom-conversation .user-bubble { max-width: 94%; }
+}
+
+.atom-link {
+  color: inherit;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+  text-underline-offset: 0.18em;
+}
+.atom-link:hover, .atom-link:focus-visible { text-decoration-color: currentColor; }
+.atom-source-mark {
+  display: inline-block;
+  vertical-align: -0.12em;
+  width: 0.95em;
+  height: 0.95em;
+  margin-inline-end: 0.28em;
+}
+.atom-conversation :is(.assistant-prose [data-streamdown="inline-code"], .user-bubble code) {
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  border-radius: 4px;
+  padding: 0.04em 0.28em;
+  color: var(--muted-foreground);
+  font-size: 0.95em;
+  overflow-wrap: anywhere;
+}
+.atom-conversation .message-sender { justify-self: center; align-self: center; }
+
+/* Live rows each have a measuring wrapper. Settled rows are direct siblings. */
+.atom-conversation .chat-live-window:has(+ .assistant-message) > .chat-live-rows > :last-child > .assistant-message > .assistant-prose,
+.atom-conversation .assistant-message:has(+ .assistant-message) > .assistant-prose,
+.atom-conversation .chat-live-rows > :has(+ div > .assistant-message):not([inert]) > .assistant-message > .assistant-prose {
+  border-bottom-left-radius: 5px;
+}
+.atom-conversation .chat-live-window:has(> .chat-live-rows > :last-child > .assistant-message) + .assistant-message > .assistant-prose,
+.atom-conversation .assistant-message + .assistant-message > .assistant-prose,
+.atom-conversation .chat-live-rows > :not([inert]):has(> .assistant-message) + div > .assistant-message > .assistant-prose {
+  border-top-left-radius: 5px;
+}
+.atom-conversation .own-text-message:has(+ .own-text-message) > .user-bubble,
+.atom-conversation [data-turn]:has(+ [data-turn] > .chat-turn:first-child > .own-text-message:first-child) > .chat-turn > .own-text-message:last-child {
+  --atom-user-bottom: 5px;
+}
+.atom-conversation .own-text-message + .own-text-message,
+.atom-conversation [data-turn]:has(> .chat-turn > .own-text-message:last-child) + [data-turn] > .chat-turn:first-child > .own-text-message:first-child {
+  --atom-user-top: 5px;
+}
+.atom-conversation [data-turn]:has(> .chat-turn > .own-text-message:last-child) + [data-turn]:has(> .chat-turn:first-child > .own-text-message:first-child) {
+  margin-top: -8px;
+}
+.atom-conversation .own-text-message > .user-bubble {
+  border-top-right-radius: var(--atom-user-top, 15px);
+  border-bottom-right-radius: var(--atom-user-bottom, 15px);
+}
+
+.atom-detail-tab { border-radius: 999px; padding: 4px 10px; font-size: var(--text-ui); color: var(--muted-foreground); }
+.atom-detail-tab[data-state="active"] { background: var(--sidebar-accent); color: var(--sidebar-accent-foreground); }
+.atom-section-label, .atom-panel-empty { padding: 4px 6px; font-size: var(--text-ui); color: var(--muted-foreground); }
+/* Only on a window too small for the details panel's minimum: a heading's one
+   word is wider than the panel, and visible overflow widened it. */
+@container (max-width: 6rem) {
+  .atom-section-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+.atom-library-list { overflow: hidden; border: 1px solid var(--hairline); border-radius: 12px; background: var(--card); }
+.atom-library-row { display: flex; width: 100%; align-items: center; gap: 8px; padding: 9px 12px; text-align: start; font-size: var(--text-ui); }
+.atom-library-row:hover, .atom-library-row:focus-visible { background: var(--sidebar-accent); }
+
+.atom-panel-slide {
+  display: grid;
+  flex: none;
+  grid-template-columns: 0fr;
+  transition: grid-template-columns 180ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+.atom-panel-slide[data-open="true"] { grid-template-columns: 1fr; }
+.atom-panel-slide[data-left="true"] > div { justify-content: flex-end; }
+@media (prefers-reduced-motion: reduce) {
+  .atom-panel-slide { transition: none; }
+}

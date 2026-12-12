@@ -1,0 +1,50 @@
+---
+title: Atoms
+description: Create an assistant with its own chat, memory and routines, then review and unblock the tasks it delegates.
+sidebar:
+  order: 11
+---
+
+An Atom is an assistant you return to over time. It keeps its own chat, folder, memory and routines. Use a regular [session](/using-carbon/sessions) for work in a project checkout. Use an Atom when you want the same assistant to remember how you work, run recurring checks or delegate work to project sessions.
+
+## Create an Atom
+
+1. Open **Atoms** in the left rail and choose **New Atom**.
+2. Enter a name, choose a look and select an installed agent under **Agent**.
+3. Choose **Create**, then send your Atom a message. For example: “Help me prepare weekly release notes. Keep a note of the sections I use.”
+
+Click the Atom's name above the conversation to open its details. **Activity** shows its routines and tasks. **Library** lets you search memory and items from the conversation, including files and links.
+
+## Choose which Board messages wake an Atom
+
+You can send a message in an Atom's chat without an @mention. When **Wake on Board** is on, messages in the Atom's own Board channel also wake it automatically.
+
+To follow another channel, open the Atom's details, go to **Activity → Board**, and add the channel. Choose when messages there should wake the Atom.
+
+- **Mentions only** wakes it when a message @mentions it.
+- **Mentions and thread follow-ups** also wakes it on new replies after it has replied in the thread.
+- **All messages** wakes it on new threads and replies. This is the default when you follow a channel.
+
+Channels followed before these options were added keep **Mentions only** until you change them.
+
+## Set its role and review memory
+
+Open **Library → Memory → Role and rules** to give the Atom standing instructions. Write what it should help with and which decisions it should leave to you. Open a saved memory entry to read or edit it. Use **Show folder** to find the Atom's own files.
+
+## Create a routine
+
+In **Activity → Routines**, choose **Create a routine**. Give it a name and a prompt, set the schedule and time zone, then check **Next run** before choosing **Create routine**. For a first check, ask it to summarize status without making changes.
+
+Use **Run now** to try the prompt or the switch to pause future runs. The optional **Only when this changes** field runs a shell command in the Atom's folder and wakes it when the output changes. Use a read-only command for that check. Routines can run after you close the Mac app, but the background Carbon server must still be running.
+
+## Follow a delegated task
+
+Ask the Atom to start work in an attached project. For example: “Start a separate task in this project to review the release notes. Ask me before editing.” Open the task in **Activity → Tasks** to see its own chat and work. You can switch between the task and the Atom in tabs. Each Atom keeps the tabs and view you left open, and open tabs survive an app restart.
+
+When a task the Atom started directly asks a question or requests permission, its card also appears in the Atom's chat. Answer in either place; both copies clear. A plan you approve from the Atom remains in the task's **Plan** tab. If **Waiting on you** lists a task without a card in the Atom's chat, choose **Open** to find the request in its own conversation.
+
+## Limits
+
+- This guide covers the Mac app. The latest tab behavior described here requires desktop 0.32.8 or later.
+- Closing the app is not the same as stopping the server. **Quit completely** stops local background work.
+- An Atom's chat and routines do not replace the project session: use the task's own conversation to inspect its tools, files and changes.

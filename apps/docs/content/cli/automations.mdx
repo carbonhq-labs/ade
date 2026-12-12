@@ -1,0 +1,83 @@
+---
+title: Automations
+description: Schedule a prompt with carbon automation, then list, edit, run, pause or remove it.
+sidebar:
+  order: 4.5
+---
+
+An automation sends the same prompt on a schedule. Each run starts a fresh session in the project's checkout, with no worktree, and shows in the sidebar and on the **Automations** page. These are the same automations the page creates and edits.
+
+## Schedule a prompt
+
+```bash
+carbon automation new "Run the link checker and list broken links" --schedule "daily 09:00"
+```
+
+Prints the automation's id, and its schedule and next run on standard error.
+
+| Flag | What it does |
+|---|---|
+| `--schedule <text>` | When it runs. Required. See [Schedules](#schedules). |
+| `--name <name>` | Its name on the Automations page. Defaults to the prompt's first line. |
+| `--timezone <zone>` | An IANA zone, like `Europe/Paris`. Defaults to the server's own. |
+| `--permission-mode <mode>` | `manual`, `auto`, `plan` or `bypassPermissions`. Defaults to `manual`. Never broader than the calling session's. |
+| `--project <path>` | The repo each run works in. Defaults to the repo you are in, then the calling session's project. |
+| `--harness <name>` | `claude_code`, `codex`, `fx`, `vibe` or `grok`. Defaults to the calling session's. |
+| `--model <alias>` | The model. Defaults to the calling session's. |
+
+The project has to be attached in Carbon, and the agent has to support the permission mode you pick.
+
+### Schedules
+
+`--schedule` takes one string:
+
+| Schedule | Runs |
+|---|---|
+| `every 6h` | Every 6 hours from midnight: 00:00, 06:00, 12:00, 18:00. |
+| `every 30m from 00:10` | Every 30 minutes from 00:10. |
+| `daily 09:00` | Every day at 09:00. |
+| `weekdays 09:00` | Monday to Friday at 09:00. |
+| `weekly mon 09:00` | Every Monday at 09:00. |
+| `once 2026-12-02 09:00` | One time. |
+
+An interval runs from 5 minutes to 12 hours. Its times restart from the `from` time each day, so `every 5h` runs at 00:00, 05:00, 10:00, 15:00 and 20:00, then 00:00 again. A run still going when the next one is due is skipped, not doubled up.
+
+### Permission modes
+
+A `manual` run stops at its first approval card and waits for you. Pick `auto`, `plan` or `bypassPermissions` for a run nobody watches. `bypassPermissions` runs every command and edit without asking, so keep its prompt narrow.
+
+From inside a session, an automation cannot get a broader mode than that session's, on `new` or `edit`, and a broader one cannot be run or resumed. From a `plan` session the default is `plan`. See [Orchestration](/cli/orchestration#permission-modes).
+
+## List automations
+
+```bash
+carbon automation ls
+carbon automation ls --json
+```
+
+One line per automation: id, on or paused, schedule and timezone, agent and model, permission mode, the last run's result, and name. `--json` adds the prompt, project, next run and last run's session.
+
+## Change an automation
+
+```bash
+carbon automation edit "Clear build output" --schedule "every 30m from 00:10"
+```
+
+Takes the same flags as `new`, and changes only the ones given. A new `--harness` with no `--model` takes that agent's default model.
+
+Name an automation by its id, an id prefix or its exact name, in every command here.
+
+## Run, pause, resume, remove
+
+```bash
+carbon automation run "Clear build output"     # a run now; prints its session id
+carbon automation pause "Clear build output"
+carbon automation resume "Clear build output"  # from the next time after now
+carbon automation rm "Clear build output"      # its sessions stay
+```
+
+`run` leaves the schedule alone. `rm` deletes the automation and its run history.
+
+## Automations on another machine
+
+Pass `--machine <name>` to manage that machine's automations. An automation runs on the server that holds it, whether or not the app is open. See [Work on another machine](/cli/servers#work-on-another-machine).

@@ -1,0 +1,28 @@
+packages:
+  - "apps/*"
+
+allowBuilds:
+  # Arrives under posthog-js. Its postinstall only prints a funding notice, so
+  # there is nothing to run and nothing lost by refusing it.
+  core-js: false
+  # Fetches the platform-specific binary vite runs; without it, builds fail on a
+  # clean install.
+  esbuild: true
+  # Next's image optimizer; without it `next build` warns and falls back to a
+  # slower JS decoder.
+  sharp: true
+  # The Workers runtime wrangler runs the Cloudflare preview on; its script
+  # checks the platform-specific binary is in place.
+  workerd: true
+
+minimumReleaseAgeExclude:
+  - '@yogesharc/thinking-orbs@0.1.1'
+  - '@pierre/diffs@1.6.1'
+  - '@pierre/highlights@0.2.0'
+  - '@pierre/theming@1.0.2'
+
+patchedDependencies:
+  # Crew avatars (CBN-370): tall pill eyes in place of round ones. The library
+  # exposes no eye shape, so this edits three constants in its eye stroke.
+  # Re-apply by hand on any bump.
+  bot-avatars@0.2.2: patches/bot-avatars@0.2.2.patch

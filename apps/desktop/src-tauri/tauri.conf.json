@@ -1,0 +1,73 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Carbon",
+  "version": "0.33.7",
+  "identifier": "com.yogesh.carbon",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Carbon",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 720,
+        "minHeight": 480,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 13, "y": 22 },
+        "transparent": true,
+        "windowEffects": {
+          "effects": ["sidebar"],
+          "state": "followsWindowActiveState"
+        }
+      }
+    ],
+    "macOSPrivateApi": true,
+    "security": {
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": [
+          "$HOME/.carbon/attachments/**",
+          "$HOME/.carbon/board/attachments/**",
+          "$HOME/.carbon/browser/recordings/**",
+          "$HOME/.carbon/browser-dev/recordings/**",
+          "$HOME/.carbon-dev/attachments/**",
+          "$HOME/.carbon-dev/board/attachments/**",
+          "$HOME/.carbon-dev/browser/recordings/**",
+          "$HOME/.carbon-worktrees/*/attachments/**",
+          "$HOME/.carbon-worktrees/*/board/attachments/**",
+          "$HOME/.carbon-worktrees/*/browser/recordings/**"
+        ]
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "createUpdaterArtifacts": true,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "macOS": {
+      "signingIdentity": "-",
+      "entitlements": "Entitlements.plist",
+      "minimumSystemVersion": "11.0"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY2MTU4MDg0NzJBOTQyRDMKUldUVFFxbHloSUFWWm5xdFpXZmJmUUIvaWFRTStGMXRSWUxrNFhPZXdZT3djUWhsNTJZbkJPMUwK",
+      "endpoints": ["https://matthieu-pm.github.io/carbonhq/stable.json"]
+    }
+  }
+}

@@ -1,0 +1,52 @@
+---
+title: Design workspace
+description: Create a project canvas, edit layers and reuse styles with theme tokens.
+sidebar:
+  order: 9
+---
+
+Choose **Design** below **Home** in the left rail, then **New canvas**. Pick an attached project. Carbon saves each canvas under that project’s `canvases/` directory as a `.canvas.json` file.
+
+Open a canvas from the library. Use the floating toolbar at the top to add a frame (**F**), rectangle (**R**) or text (**T**). Choose **Select** (**V**), then click a layer on the canvas or in **Layers** to edit it in the inspector. Edits save automatically. Drag the toolbar by its grip to move it. Use the chevrons for navigation, shapes and drawing tools. Each group shows its last-used tool. Click its icon to use that tool again.
+
+Open **Shapes** for Rectangle (**R**), Line (**L**), Arrow (**Shift+L**), Ellipse (**O**), Polygon and Star. Click for a default size or drag to draw. Arrows point toward the end of the drag. Polygon starts with three sides and Star with five points. Change **Sides** or **Points** in the inspector.
+
+Select a frame and choose **Grid** under **Auto layout**. Set the column count, gap and padding. Children fill each row in layer order. Adding a fourth child to a three-column frame starts a second row. Use the alignment pad to position children within their cells.
+
+The composer sits at the lower right. Pick a canvas conversation from its header, or click the header beside the picker to read the transcript. Drag the card’s top or left edge to resize it.
+
+Draw a vector with **Pen** (**P**). Click for a corner or drag for a curve. Hold **Shift** to constrain the angle and **Alt** to move a handle independently. Click the first point to close the shape, or press **Enter** or **Escape** to finish an open path. **Backspace** takes back the last point. **Pencil** (**Shift+P**) fits a curve to a freehand stroke. End near the start to close it.
+
+Double-click a vector or select it and press **Enter** to edit its points. Shift-click points or drag a selection inside the shape. Drag points and handles, or nudge selected points with the arrow keys (**Shift** for 10 px). Click a segment to add a point, double-click a point to switch between smooth and corner, or press **Delete** to remove selected points. Choose **Pen** and click an open endpoint to extend it. Press **Escape** to leave point editing.
+
+Choose **Ask** (**C**) to give feedback. Click a layer, drag over an area, or use **Take a screenshot** for the visible board. Write a note for each selection. **Send** adds the batch to the active conversation’s draft. Review the annotations in the composer and send the message when ready.
+
+Open **Theme** to create reusable tokens or import supported token definitions from a project’s `DESIGN.md`. Apply a token in the inspector to keep linked layers in sync when its value changes.
+
+Return to the library to search by name, filter by project, move canvases into folders, or restore a canvas from **Archive**.
+
+Create a Vector layer from SVG path data with `layer add Vector PAGE --path "M0 0 L80 40"` in the canvas CLI. Select it on the board to edit its fill rule, fill, stroke, and effects. Resizing scales the shape and preserves its stroke width.
+
+## Run React components
+
+A React layer runs a live component on the board. Ask the agent in a canvas conversation to add one. It writes the component through the canvas CLI.
+
+Click a React layer to select, move or resize it like any other layer. To use the component, double-click it or select it and press **Enter**. Press **Escape** or click outside it to go back to editing.
+
+The component can import browser-compatible npm packages by name. Packages load from esm.sh, so they need a network connection. React itself is built in and works offline. Tailwind classes work without setup, and so do CSS imports from npm such as `import "react-day-picker/style.css"`.
+
+Set **W** or **H** to **Hug contents** to size the layer to the component. The **Component** section of the inspector shows whether it is running, its errors and its source.
+
+Each component runs in an isolated frame. It cannot reach Carbon, your files, or other canvases. SVG export keeps a React layer's box and fill, but not the component.
+
+## Edit a canvas beside a conversation
+
+When a conversation uses a canvas, its **Design** button appears beside the other session tools. A canvas the agent creates or opens in a conversation shows there, beside the chat, without leaving the conversation. Click the button to edit the most recently used canvas while you chat. To open another linked canvas, choose its name under **Design canvases** in the pinned summary. Edits save to the same project file you see in the Design workspace.
+
+## Place images, videos and SVGs
+
+Choose **Image/video/SVG…** in Shapes (**⇧⌘K** on Mac), or drop files on the board. Images and video clips are embedded in the canvas. If an import would make the canvas too large to save, Carbon asks you to choose smaller files. A video shows a still preview until you select it and press play. Deselect it to pause.
+
+You can also paste SVG artwork. Each SVG becomes a frame with editable vector layers. Paste into a selected frame to centre the artwork inside it. Carbon reports skipped artwork such as text, images and clipping paths.
+
+Select a layer and choose **Copy as SVG** in the inspector or press **⌘⇧C**. Choose **Export** on a selected layer or frame, then pick **PNG**, **SVG** or **PDF**. A frame export includes its children. PNG and PDF use the Canvas renderer and support React components with bundled dependencies and embedded assets. A PDF gets one page per exported layer, each the layer's size in points. From the CLI, use `carbon canvas import-svg PAGE --file drawing.svg` and `carbon canvas export-svg LAYER --out drawing.svg`.

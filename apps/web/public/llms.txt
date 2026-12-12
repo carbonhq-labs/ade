@@ -1,0 +1,140 @@
+# Carbon
+
+> Carbon is a free, open-source macOS workspace for coding agents. Run Claude Code, Codex, pi, fx, Grok Build, or an Agent Client Protocol agent on your Mac or a connected server. Work in parallel Git worktrees and review code, issues, browser previews, and designs beside the conversation.
+
+### Installation and accounts
+
+- The universal macOS download supports Apple silicon and Intel. Install the app in Applications. The minimum system version is macOS 11.
+- Install and sign in to a supported agent CLI. Each agent uses its own provider account, subscription, or API key. Carbon itself is free under Apache License 2.0. Provider access and billing depend on the agent.
+- Git enables branch and worktree features. You can also attach a folder without Git. Sign in to the GitHub CLI (`gh`) for GitHub repository discovery and pull request features.
+- The five built-in integrations are Anthropic Claude Code, OpenAI Codex, pi, Vercel fx, and xAI Grok Build. Settings → Agents also lets you enable agents from the public Agent Client Protocol (ACP) registry or add a custom ACP executable. Model, effort, fast mode, permissions, and attachment support depend on the agent and model.
+- The Mac app currently updates from beta with no channel switch. Standalone Carbon CLI and server releases have stable and beta channels. Update provider agent CLIs separately.
+
+### Projects, sessions, and review
+
+- Attach a folder or clone a GitHub repository. A project can group several folders and have a preset or uploaded icon. Profiles organize projects and their sessions, and the sidebar groups conversations by project.
+- Start a session in the project checkout or in a separate Git worktree. A worktree gives the session its own branch and files. New worktrees normally start at the remote default branch. The CLI can also base a worktree on another session, branch, tag, or commit.
+- The composer supports model and permission controls, prompt drafts, dictation, slash commands, file mentions with `@`, issue links with `#`, session references with `&`, Page references, and attachments. Messages sent during an active turn can steer it or wait for the next turn, depending on the agent.
+- Follow streamed replies, tool calls, task lists, and context usage in chat. Permission, clarification, and plan approval cards appear when the selected agent supports them. Sessions can be pinned, marked unread, set aside, settled, reopened, renamed, forked where supported, or deleted.
+- Atoms are assistants with their own chat, memory and routines. They can delegate to project sessions, surface requests in the Atom chat, and keep task tabs open.
+- Agents can start peer sessions and send them messages with the `carbon` CLI. The Crew panel shows child sessions, status, and requests that need attention. A review session can work from the source session's committed branch in its own worktree.
+- Session tools include a terminal, per-turn diffs, the working tree, commit history, and a file browser. The GitHub pull request view shows checks, review threads, and merge controls. The Issues workspace can browse, filter, create, and link Linear and GitHub issues. It can start a session from an issue.
+- Automations run saved prompts once or on a schedule. Each run starts a fresh session in the project's checkout, and its result appears in run history. The app and the CLI can manage the same schedules.
+- Settings include provider accounts, MCP servers, skills, keyboard shortcuts, themes, notifications, and custom composer buttons. Carbon Island is a native macOS companion for dictation, screenshots, session replies, and responding to permission and question cards from other apps.
+
+### Browser, Design, and Spaces
+
+- The embedded Chromium browser opens websites and local development servers in session tabs. It keeps shared download history across tabs and saves files to Downloads. Agents can inspect a page, interact with it, capture screenshots, and record video with `carbon browser`. The app downloads Chromium after installation.
+- `carbon share` publishes a running dev server at a public URL. Remote access to the Carbon server itself uses separate pairing and authentication.
+- Design is a project canvas editor. It saves editable `.canvas.json` files in the project's `canvases/` directory. Canvases support pages, frames, groups, layout, editable vectors, rich text, reusable theme tokens, placed media, and live React components.
+- You can open a canvas beside a conversation. Use Ask to attach an annotated layer, region, or viewport capture to a prompt. Agents can inspect and edit canvas layers with `carbon canvas`, including editing a layer or frame as JSX and importing Figma frames as editable layers. The editor supports SVG import and PNG, SVG, and PDF export.
+- Spaces holds server-owned Markdown Pages, slide decks, images, and video projects. Pages support project links, search, attachments, links and backlinks, revision history, and revision-specific references in chat. Linked Linear documents sync in both directions. If both copies change, Carbon keeps both versions for review.
+- Create slides from a blank deck or ask an agent to turn a Page into slides. Edit and present decks in Spaces or export them as PowerPoint files. Save browser recordings to Spaces to trim and edit them in OpenMotion Studio, restore earlier edits, and export an MP4.
+
+### Servers and data
+
+- On the Mac, a background Carbon server owns sessions and agent processes. Closing the window or choosing Quit leaves them running. Quit completely also stops the local server. Servers on other machines continue working.
+- The Mac app can connect to several servers. Linux x86_64 and ARM64 can run headless through `carbon-serve` as a systemd user service. The Mac app can install and connect to a Linux server over SSH. You can also install from a terminal with `curl -fsSL https://carbonhq.sh/install.sh | sh`.
+- Connect to another Mac or standalone server by address and token. Remote access can use OpenTunnel. The SwiftUI client for iPhone and iPad pairs with a Carbon server and runs sessions on that server. Pair via QR code or enter the address and token.
+- The `carbon` command talks to the owning server over a local Unix socket. A release app installs it at `~/.local/bin/carbon` and installs its agent skill. Command groups cover sessions, drafts, automations, issues, Pages, canvas, browser, sharing, secrets, servers, connected machines, agent capabilities, and models. Start with `carbon --help` or `carbon <group> --help`.
+- The owning server stores its transcripts, attachments, project metadata, Pages, and settings under `~/.carbon` by default. `CARBON_HOME` selects a different home. Agent CLIs also keep their own data. Back up Carbon and the agent's own history to preserve both.
+- Dictation in the Mac app and Carbon Island runs on the Mac. The iPhone client sends recordings to the connected Mac for transcription. Model providers receive prompts and context through their agent CLIs. GitHub, Linear, remote access, public sharing, and other integrations make network requests for the actions you use.
+- The Mac app sends basic usage and error telemetry. Analytics excludes prompt content, transcripts, source code, file paths, and error messages. Set `CARBON_NO_ANALYTICS` when launching Carbon to disable it. The standalone Linux server sends no analytics.
+- One-use secret hand-offs pass a value to an approved command, file, or browser form through a private request card. Carbon keeps the value out of saved transcripts and logs.
+
+### Source and architecture
+
+- `apps/desktop` is the Tauri 2 desktop app. The frontend is React and TypeScript with Vite. Its Rust core launches and resumes agent processes, normalizes their events, stores transcripts as JSON Lines, and streams updates to clients. The desktop embeds Chromium through the Chromium Embedded Framework (CEF).
+- `apps/cli` builds the Rust `carbon` CLI. `crates/carbon-proto` defines the orchestration types shared by the CLI and the server. Remote clients use an authenticated WebSocket protocol. Reconnect restores persisted events and current server state, including pending requests.
+- `apps/ios` is the SwiftUI client built with XcodeGen. `apps/island` is the native macOS companion. `apps/web` is the Next.js website, and `apps/docs` is the Blume documentation site mounted at `/docs`.
+- For development, install workspace dependencies with `pnpm install --frozen-lockfile`. From the repository root, `pnpm app` starts the desktop app, `pnpm web` starts the website, and `pnpm docs` starts the docs. See the engineering guides below for native setup and subsystem checks.
+
+## Project and downloads
+
+- [Carbon website](https://carbonhq.sh/): Product overview and download.
+- [Download for macOS](https://carbonhq.sh/download): Universal installer and release channels.
+- [Server and CLI installer](https://carbonhq.sh/install.sh): Shell installer for the standalone CLI and Linux server.
+- [Changelog](https://carbonhq.sh/changelog): Published changes by release.
+- [Roadmap](https://carbonhq.sh/roadmap): Shipped and planned work by area.
+- [Source repository](https://github.com/carbonhq-labs/ade): Project source, build instructions, and contribution history.
+- [GitHub releases](https://github.com/matthieu-pm/carbonhq/releases): App and CLI releases and artifacts.
+- [GitHub issues](https://github.com/carbonhq-labs/ade/issues): Project bug reports and feature requests.
+- [Apache License 2.0](https://github.com/carbonhq-labs/ade/blob/main/LICENSE): Carbon's software license.
+
+## Documentation exports
+
+- [Full Markdown documentation](https://carbonhq.sh/docs/llms-full.txt): All public guides in one text file.
+- [Documentation index](https://carbonhq.sh/docs/llms.txt): One entry per public guide.
+- [Documentation JSON index](https://carbonhq.sh/docs/api/docs/pages.json): Page metadata and links to JSON and Markdown representations.
+- [Agent resources manifest](https://carbonhq.sh/docs/agent-readability.json): Machine-readable exports and resources published by the docs site.
+
+## Getting started and using Carbon
+
+- [Introduction](https://carbonhq.sh/docs/index.md): Product overview and links to the main guides.
+- [Install Carbon](https://carbonhq.sh/docs/get-started/install.md): System requirements, installation, agent setup, and first launch.
+- [First session](https://carbonhq.sh/docs/get-started/first-session.md): Attach a project, choose an agent and checkout, and send a prompt.
+- [Updates and channels](https://carbonhq.sh/docs/get-started/updates.md): Mac app updates and standalone CLI and server channels.
+- [Connect a server](https://carbonhq.sh/docs/server.md): Linux requirements, SSH setup, agent accounts, and pairing.
+- [Supported agents](https://carbonhq.sh/docs/using-carbon/agents.md): Per-agent capability matrix, provider sign-in, model controls, and limitations.
+- [Atoms](https://carbonhq.sh/docs/using-carbon/atoms.md): Create an assistant, set up memory and routines, and review delegated tasks.
+- [Composer](https://carbonhq.sh/docs/using-carbon/composer.md): Model, effort, fast mode, context, and turn controls.
+- [Prompts and attachments](https://carbonhq.sh/docs/using-carbon/prompts.md): Mentions, slash commands, references, attachments, and drafts.
+- [Permissions and questions](https://carbonhq.sh/docs/using-carbon/permissions.md): Tool approvals, clarifications, and plans.
+- [Sessions and the sidebar](https://carbonhq.sh/docs/using-carbon/sessions.md): Projects, Crew, session controls, drafts, and navigation.
+- [Worktrees](https://carbonhq.sh/docs/using-carbon/worktrees.md): Branch selection, isolation, and cleanup.
+- [Profiles](https://carbonhq.sh/docs/using-carbon/profiles.md): Organize projects and control which group appears in the workspace.
+- [Reviewing work](https://carbonhq.sh/docs/using-carbon/reviewing-work.md): Changes, commits, files, and GitHub pull requests.
+- [Design workspace](https://carbonhq.sh/docs/using-carbon/canvases.md): Canvas tools, layer editing, theme tokens, agent feedback, React, and export.
+- [Spaces and Pages](https://carbonhq.sh/docs/using-carbon/spaces.md): Documents, slides, recordings, attachments, revisions, and Linear sync.
+
+## CLI reference
+
+- [The carbon command](https://carbonhq.sh/docs/cli.md): Installation, shell completion, command groups, output, and troubleshooting.
+- [Sessions](https://carbonhq.sh/docs/cli/sessions.md): Start, list, message, rename, stop, and settle sessions.
+- [Orchestration](https://carbonhq.sh/docs/cli/orchestration.md): Delegate work, review from another session, message peers, and retry requests.
+- [Recovery](https://carbonhq.sh/docs/cli/recovery.md): Inspect interrupted work, resume, or retry a confirmed failure.
+- [Drafts](https://carbonhq.sh/docs/cli/drafts.md): Save, list, start, and remove tasks awaiting a first run.
+- [Automations](https://carbonhq.sh/docs/cli/automations.md): Schedule, edit, run, pause, and remove recurring prompts.
+- [Issues](https://carbonhq.sh/docs/cli/issues.md): Link GitHub or Linear issues and update Linear issues.
+- [Agent capabilities and models](https://carbonhq.sh/docs/cli/capabilities.md): Discover available agents, models, and live controls.
+- [Pages](https://carbonhq.sh/docs/cli/pages.md): Search and edit Pages, create slides, manage attachments and revisions, and sync Linear documents.
+- [Canvas](https://carbonhq.sh/docs/cli/canvas.md): Inspect and edit canvas documents and control the desktop editor.
+- [Browser](https://carbonhq.sh/docs/cli/browser.md): Navigate pages, read content, interact with controls, and capture screenshots or videos.
+- [Share](https://carbonhq.sh/docs/cli/share.md): Start, inspect, and stop public links to development servers.
+- [Servers and machines](https://carbonhq.sh/docs/cli/servers.md): Install and manage servers, pair clients, and address a connected machine.
+- [Secret hand-offs](https://carbonhq.sh/docs/cli/secrets.md): Request and use a secret for an approved action.
+
+## Settings and reference
+
+- [Settings index](https://carbonhq.sh/docs/settings.md): Find the relevant settings panel.
+- [Accounts](https://carbonhq.sh/docs/settings/accounts.md): Sign in, switch providers, and manage agent visibility.
+- [Additional agents](https://carbonhq.sh/docs/settings/agents.md): ACP registry agents, custom commands, and agent-defined controls.
+- [MCP servers](https://carbonhq.sh/docs/settings/mcp.md): Configure and authenticate Model Context Protocol integrations.
+- [Skills](https://carbonhq.sh/docs/settings/skills.md): Create, import, edit, and share agent skills.
+- [Issue settings](https://carbonhq.sh/docs/settings/issues.md): Connect GitHub or Linear, browse issues, and create saved views.
+- [Composer buttons](https://carbonhq.sh/docs/settings/composer.md): Reorder built-in actions and add custom prompts.
+- [Dictation](https://carbonhq.sh/docs/settings/dictation.md): Download a speech model, choose a microphone, and dictate.
+- [Carbon Island](https://carbonhq.sh/docs/settings/island.md): Use session controls and answer requests over other Mac apps.
+- [Notifications](https://carbonhq.sh/docs/settings/notifications.md): Configure macOS banners, in-app cards, and status indicators.
+- [Personalization](https://carbonhq.sh/docs/settings/personalization.md): Themes, color mode, zoom, side panel placement, and sounds.
+- [Keyboard shortcuts](https://carbonhq.sh/docs/settings/shortcuts.md): Default shortcuts and how to change them.
+- [Remote access and sharing](https://carbonhq.sh/docs/reference/remote-access.md): Server lifecycle, connection methods, iPhone pairing, and updates.
+- [Data on disk](https://carbonhq.sh/docs/reference/data.md): Storage paths, deletion behavior, environment variables, and agent data.
+- [Back up and restore](https://carbonhq.sh/docs/reference/backups.md): Preserve and restore Carbon state and agent history.
+- [Privacy](https://carbonhq.sh/docs/reference/privacy.md): Analytics, opt-out, provider traffic, dictation, and data shared with integrations.
+- [Troubleshooting](https://carbonhq.sh/docs/reference/troubleshooting.md): Missing agents, login failures, browser and dictation problems, and logs.
+
+## Engineering
+
+- [Subsystem guide](https://github.com/carbonhq-labs/ade/tree/main/apps/desktop/docs): Source map and verification instructions for the desktop, server, and CLI.
+- [Server and transport internals](https://github.com/carbonhq-labs/ade/blob/main/apps/desktop/docs/server-and-transport.md): Process ownership, request routing, and reconnect behavior.
+- [CLI agent skill](https://github.com/carbonhq-labs/ade/blob/main/apps/cli/skill/SKILL.md): How agents use Carbon to coordinate sessions and work with project tools.
+- [iOS development](https://github.com/carbonhq-labs/ade/blob/main/apps/ios/README.md): Native build, wire compatibility, and live test setup.
+- [Documentation development](https://github.com/carbonhq-labs/ade/blob/main/apps/docs/README.md): Docs build, hosting, and website rewrite.
+
+## Optional
+
+- [Carbon Sans](https://carbonhq.sh/font): Variable typeface with weights 100–900, downloads, and a glyph playground. Licensed under the SIL Open Font License 1.1.
+- [Product presentation](https://carbonhq.sh/presentation): Interactive walkthrough of agents, the coding workspace, and Design.
+- [Carbon evolution](https://carbonhq.sh/evolution): A visual history of the app, website, newsletter, and launch films.
+- [Tower Shift](https://carbonhq.sh/game): Carbon Arcade's browser game.

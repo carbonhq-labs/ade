@@ -1,0 +1,6 @@
+# Read by ripgrep and the search tools built on it, never by git.
+# apps/desktop/src-tauri/src/canvas_agent.generated.js bundles sources searched
+# elsewhere: 31k lines that outrank the real hit. `pnpm test` checks it is
+# current, so edit the sources and rebuild instead. Unanchored on purpose: a
+# path pattern here misses when a search starts in a subdirectory.
+canvas_agent.generated.js

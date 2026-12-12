@@ -1,0 +1,91 @@
+---
+title: Personalization
+description: Pick a theme and light, dark or system mode, cycle them with ⌘⌥T and ⌘⌥L, zoom the whole app with ⌘= ⌘- ⌘0, choose where the side panel opens, and turn sounds on or off.
+sidebar:
+  order: 6
+---
+
+Personalization sets how Carbon looks and sounds: its colours, light or dark, the main font, how large everything is drawn, where the side panel sits, and whether it plays sounds.
+
+## Where it is
+
+Settings → Personalization. Open Settings with the gear in the sidebar or `⌘,`.
+
+{/* screenshot: the Personalization tab with the theme swatches and the Mode control */}
+
+## Theme
+
+Pick a palette from the swatches under **Theme**:
+
+| Theme | Light and dark |
+|---|---|
+| Carbon | Both. The default. |
+| Catppuccin | Both |
+| Cobalt2 | Dark only |
+| One Dark Pro | Dark only |
+| Gruvbox | Both |
+
+Press `⌘⌥T` from anywhere to cycle to the next theme. The swatches also take the arrow keys.
+
+## Light, dark or system
+
+**Mode** has three choices:
+
+- **System** follows macOS, and keeps following it when macOS switches.
+- **Light** and **Dark** stay put.
+
+Press `⌘⌥L` from anywhere to flip between light and dark.
+
+On a dark-only theme the Mode control is replaced by "This theme is dark only." Your choice is kept, and comes back when you switch to a theme that has a light palette.
+
+Carbon's mode also sets the window chrome around it — the traffic lights, menus and system dialogs follow it.
+
+## Code colours
+
+Code in the chat, diffs and the Files view follows the app theme. There is no separate code theme to pick.
+
+## Main font
+
+On macOS, **Main font** lists the font families installed on the Mac running the desktop app. Search by name and pick a font to change interface and chat text. Each name previews its font. Code blocks, diffs and terminal text keep Geist Mono.
+
+Carbon remembers the choice between launches. Choose **Carbon default (Carbon Sans)** to reset it. If the font is removed, Carbon uses Carbon Sans and shows an explanation in Settings. The saved choice returns if the font is installed again.
+
+Carbon Sans covers Japanese and Chinese too. The same character is drawn differently in each, so Carbon follows your Mac's language: Japanese shapes for Japanese, Traditional Chinese shapes for Traditional Chinese, and Simplified Chinese shapes otherwise. A font you choose comes first, with Carbon Sans behind it for any character it lacks.
+
+## Text size
+
+**UI font size** changes chat, composer, sidebar and panel text. **Code font size** changes code blocks, tool output, diffs and the Files view.
+
+Enter a size from 10 to 24 px, or use `↑` and `↓` in the field. Defaults are 13 px for UI and 14 px for code. The reset arrow beside a changed value restores that default. These choices are kept between launches.
+
+## Zoom
+
+Zoom makes text and everything else larger or smaller, across the whole app.
+
+| Shortcut | Does |
+|---|---|
+| `⌘=` | Zoom in |
+| `⌘-` | Zoom out |
+| `⌘0` | Back to actual size |
+
+Zoom steps run from 50% to 300%. Carbon remembers the level between launches.
+
+## Side panel
+
+- **Auto-hide side panel outside Chat** hides the right panel while you are on another view, such as Browser or Files, and brings it back when you return to Chat.
+- **Panel side** opens the Changes and PR panel on the **Left** or the **Right** of the chat. `⌘⌥E` switches sides.
+
+## Sounds
+
+**Sounds** turns off every sound Carbon plays in its window: notification cards, the settle celebration, the dictation start and stop tones. It is on by default.
+
+The same switch controls Carbon Island’s notification chime for questions, permission requests and finished sessions. Banner sounds are set in macOS, under System Settings → Notifications → Carbon.
+
+## Window transparency
+
+In a window, the desktop shows faintly through on every theme except Carbon in dark mode. In fullscreen the window is solid. This follows the theme and has no switch.
+
+## Limits
+
+- Themes and code colours cannot be customised beyond the five palettes.
+- Every shortcut on this page can be changed in Settings → Shortcuts.

@@ -1,0 +1,1358 @@
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { Popover } from "radix-ui";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { ArrowUp, ChevronDown, CornerDownLeft, Plus, Paperclip, Square, X } from "lucide-react";
+
+import DraftAnnotationPill from "@/components/composer/DraftAnnotationPill";
+import AttachmentTray from "@/components/composer/AttachmentTray";
+import FileMentionMenu from "@/components/composer/FileMentionMenu";
+import IssueMentionMenu from "@/components/composer/IssueMentionMenu";
+import RichInput from "@/components/composer/RichInput";
+import McpMentionMenu from "@/components/composer/McpMentionMenu";
+import SessionMentionMenu from "@/components/composer/SessionMentionMenu";
+import SlashCommandMenu from "@/components/composer/SlashCommandMenu";
+import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  addAttachmentPaths,
+  droppedAttachmentPaths,
+  attachmentKey,
+  clearAttachments,
+  pasteAttachments,
+  pickAttachments,
+  removeAttachment,
+  useAttachments,
+} from "@/hooks/useAttachments";
+import { useEagerUploads } from "@/hooks/useEagerUploads";
+import {
+  clearAnnotations,
+  useAnnotations,
+  type PendingAnnotation,
+} from "@/hooks/useAnnotations";
+import { AtomConversation } from "@/components/atoms/AtomConversation";
+import { parseAtomReply } from "@/lib/atomReply";
+import { isAtomSession } from "@/components/atoms/types";
+import { setAtomReply, useAtomReply } from "@/hooks/useAtomReply";
+import { useDraft } from "@/hooks/useDraft";
+import { useFileSearch } from "@/hooks/useFileSearch";
+import { useHotkey } from "@/hooks/useHotkey";
+import { useChord } from "@/hooks/useShortcuts";
+import { chordFromKey, formatChord, sameChord } from "@/lib/shortcuts";
+import type { PromptDelivery } from "@/types/events";
+import { useIssueSearch } from "@/hooks/useIssueSearch";
+import { useRecentCommands } from "@/hooks/useRecentCommands";
+import { highlightSegments } from "@/lib/highlight";
+import { applyIssue, cutRange, insertIssue, issueSpan, rememberIssueTitle } from "@/lib/issue";
+import { placeSegments } from "@/lib/richText";
+import { LOCAL, serverOfPath } from "@/lib/transport";
+import { forget, MAX_UPLOAD_BYTES } from "@/lib/uploads";
+import {
+  canSwitchTracker,
+  effectiveTracker,
+  readIssueTracker,
+  subscribeIssueTracker,
+  type Connected,
+} from "@/lib/issueTracker";
+import { registerComposer, typeIntoComposer } from "@/lib/composerFocus";
+import { continueList } from "@/lib/list";
+import { selectionRange } from "@/lib/richDom";
+import { applyMcp, filterMcp, mcpSpan } from "@/lib/mcpMention";
+import { applyMention, mentionSpan } from "@/lib/mention";
+import { applySession, filterSessions, sessionSpan } from "@/lib/sessionTag";
+import {
+  applyCommand,
+  filterCommands,
+  groupCommands,
+  slashSpan,
+  usedCommands,
+} from "@/lib/slash";
+import { cn } from "@/lib/utils";
+import type {
+  Attachment,
+  FileMatch,
+  Issue,
+  McpMention,
+  QueuedMessage,
+  SessionIndexItem,
+  SlashCommand,
+} from "@/types/events";
+
+type ChatInputProps = {
+  /// `attachments` is what the tray held. Only paths cross the bridge — the
+  /// backend re-reads each one, so a pinned screenshot is never uploaded twice —
+  /// but a prompt that ends up *queued* is drawn from these, rather than having
+  /// its paths described a second time.
+  /// `delivery` says how a prompt sent mid-turn lands: Enter steers it into
+  /// the turn, the `queue.send` chord holds it for after (#402).
+  onSend: (message: string, attachments: Attachment[], annotations: PendingAnnotation[], delivery: PromptDelivery) => void;
+  /// What the `/` picker offers. Empty until the backend's probe lands, and
+  /// empty forever where the harness publishes none — fx, and Codex with no
+  /// skills installed. A command typed by hand still works either way, since
+  /// the CLI parses the text rather than the picker.
+  commands?: SlashCommand[];
+  /// Whether that probe is still out. The picker draws "this agent publishes no
+  /// slash commands" on an empty list, which is only true once it has answered.
+  commandsLoading?: boolean;
+  /// What the `$` picker offers: the MCP servers the session's agent loads in
+  /// `cwd`. A `$word` naming none of them stays prose, so `$HOME` is safe.
+  mcpServers?: McpMention[];
+  /// Where the `@` picker searches for files. The session's own directory, so a
+  /// worktree session mentions paths inside its tree — the CLI resolves `@path`
+  /// against the directory it was spawned in, and those are the same one.
+  cwd?: string | null;
+  /// An issue tracker is connected, so `#` opens a picker. Drawn in the
+  /// placeholder and nowhere else — the picker itself simply finds nothing
+  /// without one.
+  issuesConnected?: boolean;
+  /// *Which* trackers are connected, which is a different question: it decides
+  /// whether the picker's header offers a switch, and which tracker the pick
+  /// resolves to where the stored one has nothing behind it. Only `App`'s own
+  /// read can answer it.
+  issueTrackers?: Connected;
+  /// What the `&` picker offers: the sessions the sidebar is currently drawing,
+  /// already narrowed by space and project filter there so that one array
+  /// answers for the list, the chords and this.
+  sessions?: SessionIndexItem[];
+  /// Interrupts the running turn. Reachable while `busy` and the box is empty —
+  /// with something typed the same button sends, since a prompt written during a
+  /// turn is queued onto it rather than refused.
+  onStop?: () => void;
+  /// Takes back the newest prompt still waiting on the CLI, resolving to it so
+  /// its text can go back in the box. `null` when the flush got there first.
+  onCancelQueued?: () => Promise<QueuedMessage | null>;
+  /// Throws away a recording in flight, answering whether there was one.
+  ///
+  /// A prop rather than a hook here because the recorder lives in `App`, beside
+  /// the settings page a first press has to open. Escape is bound in this
+  /// component because that is where the one document-level handler lives.
+  onCancelRecording?: () => boolean;
+  /// How many prompts are waiting. Only decides whether Esc is bound — the rows
+  /// themselves are drawn by the transcript, above this component.
+  queuedCount?: number;
+  /// Rendered below the card in a session, and inside it as the bottom row on
+  /// a new task. A node rather than the controls' own props, so this component
+  /// keeps owning layout and measurement and nothing else.
+  toolbar?: ReactNode;
+  compactToolbar?: boolean;
+  /// The dictate button and, while recording, the level and its two buttons.
+  ///
+  /// A node like `toolbar`, and for the same reason: the recorder lives in
+  /// `App`, beside the settings page a first press has to open. It sits
+  /// immediately left of Send, since both act on the message being written.
+  dictation?: ReactNode;
+  /// A recording or a transcription is under way, which **hides Send**.
+  ///
+  /// Dictation takes the row over while it runs: recording already offers a
+  /// stop and a discard, and a third button that sends whatever is in the box
+  /// is one the reader has to think about. Sent as a flag rather than read off
+  /// `dictation`, which is an opaque node this component cannot inspect.
+  dictating?: boolean;
+  /// Drawn above the toolbar, and blocks sending while present.
+  ///
+  /// Separate from `error`: that reports something that was attempted and
+  /// failed, this reports that nothing can be attempted yet. Only the second
+  /// kind has a cure to offer, which is why it is a node and not a string.
+  notice?: ReactNode;
+  /// Drawn where `notice` is, but never blocks sending: something already
+  /// arranged that a send would cancel, like an auto-continue.
+  pending?: ReactNode;
+  /// Drawn under the new-task composer, below the send hint. Informational
+  /// only, unlike `notice`: it never blocks sending.
+  agentUpdate?: ReactNode;
+  activity?: { open: boolean; toggle: () => void };
+  /// Beside the new-task composer's send hint: how to save the text as a
+  /// draft, or that the draft on screen saves itself.
+  draftHint?: ReactNode;
+  /// Why sending is held, or `null`. Blocks like `notice` but is no failure:
+  /// the agent's CLI is updating, and a session should start on the new one.
+  held?: string | null;
+  /// Whether the picked model can be handed an image at all.
+  ///
+  /// `true` where nothing says otherwise, which covers the model list not
+  /// having landed and pi picking a model for itself — Carbon has no answer in
+  /// either case, and a warning drawn on a guess is worse than none.
+  modelTakesImages?: boolean;
+  /// The "hand it back" actions, clipped to a sliver above the card and opening
+  /// on hover. A node for the toolbar's reason, and placed here rather than by
+  /// the shell so it sits inside the same `max-w-3xl` column and against the
+  /// card's own top edge — it clips itself to that edge, so nothing can come
+  /// between them. Absent on a new task: there is no session to send into.
+  handoff?: ReactNode;
+  busy?: boolean;
+  /// Which session's draft is in the box, and what the composer refocuses on
+  /// when the user switches. `null` is the new task's own draft, not the
+  /// absence of one.
+  sessionId?: string | null;
+  /** A canvas draft stays with its file when its primary conversation is replaced. */
+  draftKey?: string | null;
+  /// No session yet, so the composer leads the new-task home. The card grows a
+  /// control row of its own: the text sits on top with room for a few lines,
+  /// and the toolbar, dictation and Send share the row under it — in a session
+  /// the toolbar sits below the card and Send rides the text's line.
+  isNewTask?: boolean;
+  /// Drawn above the card on a new task: the home's headline.
+  heading?: ReactNode;
+  /// The title of the session this box sends into, named in the placeholder.
+  /// Only while a split view is up: one composer under several transcripts is
+  /// one box that can send into the wrong session, so the box says where
+  /// before anything is typed — and in the placeholder rather than a row of
+  /// its own, which grew the card. Single view leaves it unset; the header
+  /// above already names the session.
+  target?: string | null;
+  placeholder?: string;
+  /// A backend failure, shown above the composer. Lives here rather than in the
+  /// shell so it inherits the form's `max-w-3xl` column and lines up with the
+  /// input; the transcript is the wrong home for it, since most of these fail
+  /// before any session exists to have a transcript.
+  error?: string | null;
+  onDismissError?: () => void;
+  /// A settled session takes no new turns, so the composer is replaced by the one
+  /// control that can change that. Handled here rather than in the shell so the
+  /// bar inherits the form's column and sits exactly where the card would.
+  archived?: boolean;
+  onUnarchive?: () => void;
+  /// Only set while the session still has a worktree on disk, which is what
+  /// retires the button: the removal clears `worktreeName`, so the control
+  /// goes away because the thing it acted on did.
+  onRemoveWorktree?: () => void;
+  /// Hidden while another composer has the screen — the canvas's, today. A
+  /// window-wide drop and ⌘-attach then belong to that one, not to this tray.
+  away?: boolean;
+  /** Canvas owns file drops and keyboard shortcuts, including while the card is minimised. */
+  canvasInputRef?: (el: HTMLElement | null) => void;
+  /// Drawn inside the floating card on a tab that is not Chat: the card is the
+  /// surface, so this drops its own frame, margins and the handoff row.
+  floating?: boolean;
+};
+
+const MAX_ROWS = 10;
+// The new task has no transcript above it to crowd, so the box can take more of
+// the window before it starts scrolling.
+const NEW_TASK_MAX_ROWS = 20;
+
+const SWAP_ICON =
+  "col-start-1 row-start-1 transition-[opacity,filter,scale] duration-300 ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:scale-100 motion-reduce:blur-[0px] motion-reduce:transition-opacity";
+const SWAP_IN = "scale-100 opacity-100 blur-[0px]";
+const SWAP_OUT = "scale-[0.25] opacity-0 blur-[4px]";
+
+/// What the `/` picker says instead of nothing. Names no agent: it is drawn for
+/// fx, which publishes none at all, and for a Codex session with no skills
+/// installed, and the reader's question — is this list empty or is the app
+/// broken — has the same answer both times.
+const NO_COMMANDS_NOTE = "This agent publishes no slash commands";
+
+/// What the `&` picker says instead of nothing. Says *other* out loud, since
+/// the reader is sitting in one: "no tasks" would read as the sidebar being
+/// empty, which it plainly is not.
+const NO_SESSIONS_NOTE = "No other tasks in this project";
+
+const NO_MCP: McpMention[] = [];
+
+export default function ChatInput({
+  onSend,
+  commands = [],
+  commandsLoading = false,
+  mcpServers = NO_MCP,
+  cwd = null,
+  issuesConnected = false,
+  issueTrackers = { linear: false, github: false },
+  sessions = [],
+  onStop,
+  onCancelQueued,
+  onCancelRecording,
+  queuedCount = 0,
+  toolbar,
+  compactToolbar = false,
+  dictation,
+  dictating = false,
+  away = false,
+  canvasInputRef,
+  notice,
+  pending,
+  agentUpdate,
+  activity,
+  draftHint,
+  held = null,
+  modelTakesImages = true,
+  handoff,
+  busy = false,
+  sessionId = null,
+  draftKey = sessionId,
+  isNewTask = false,
+  heading,
+  target = null,
+  placeholder,
+  error = null,
+  onDismissError,
+  archived = false,
+  onUnarchive,
+  onRemoveWorktree,
+  floating = false,
+}: ChatInputProps) {
+  const atom = useContext(AtomConversation);
+  const quote = useAtomReply(draftKey);
+  const [message, setMessage] = useDraft(draftKey);
+  const editorRef = useRef<HTMLDivElement | null>(null);
+  const controlsRef = useRef<HTMLDivElement | null>(null);
+  // Past one line the text takes the card's whole width and the controls drop
+  // under it; one line keeps them beside it, so the resting height is unchanged.
+  const [stacked, setStacked] = useState(false);
+  const stackedRef = useRef(stacked);
+  stackedRef.current = stacked;
+  // The draft the last swap was made for. A swap reflows the very text it
+  // measured, so in WebKit the same text can measure the other way once moved;
+  // swapping back for it traded the two layouts every commit until React gave
+  // up (#185) and unmounted the whole app, leaving the glass window empty.
+  const swappedFor = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const box = editorRef.current;
+    const controlsBox = controlsRef.current;
+    // A new task's controls sit in the card's own bottom row, never beside the text.
+    if (isNewTask || compactToolbar || !box || !controlsBox) return;
+    const check = () => {
+      if (!message) {
+        swappedFor.current = null;
+        return setStacked(false);
+      }
+      const range = document.createRange();
+      range.selectNodeContents(box);
+      const rect = range.getBoundingClientRect();
+      const line = range.getClientRects()[0]?.height ?? rect.height;
+      const oneLine = !message.includes("\n") && rect.height < line * 1.5;
+      // Two thresholds, or the swap oscillates: text that wraps beside the
+      // controls fits on one line without them. Back only once it would fit
+      // beside them again — their width, the gap and the box's own padding.
+      const room = box.clientWidth - controlsBox.offsetWidth - 16;
+      const was = stackedRef.current;
+      const next = was ? !(oneLine && rect.width <= room) : !oneLine;
+      if (next === was || swappedFor.current === message) return;
+      swappedFor.current = message;
+      stackedRef.current = next;
+      setStacked(next);
+    };
+    // Layout, not an ordinary effect: measured before paint, so a keystroke
+    // crossing the line boundary moves the controls in the same frame. The
+    // first try measured a frame late and every wrap flickered.
+    check();
+    const observer = new ResizeObserver(check);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [message, sessionId, isNewTask, compactToolbar]);
+  // Read by the session-switch effect below, which must stay keyed on the
+  // session alone: the draft it wants is the one that arrived *with* that
+  // switch, and depending on `message` would rerun it on every keystroke and
+  // drag the caret back to the end mid-sentence.
+  const messageRef = useRef(message);
+  messageRef.current = message;
+
+  // Where the caret is, tracked so the picker can tell a command being typed
+  // from a slash that has already been left behind.
+  const [caret, setCaret] = useState(0);
+  // Escape shuts the picker without clearing what was typed. Cleared again as
+  // soon as the caret leaves the command, so the next `/` reopens it.
+  const [dismissed, setDismissed] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  const [recent, recordCommand] = useRecentCommands();
+
+  const attachKey = attachmentKey(draftKey, cwd);
+  const attachments = useAttachments(attachKey);
+  const annotations = useAnnotations(attachKey);
+  const server = serverOfPath(cwd ?? "");
+  useEagerUploads(server, attachKey, attachments);
+  // Set while the OS is dragging files over the window. Tauri intercepts the
+  // native drop before the webview sees it, so there are no HTML drag events to
+  // read here — `onDragDropEvent` is the only source, and it reports paths
+  // rather than `File` handles, which is exactly what the backend wants anyway.
+  const [dragging, setDragging] = useState(false);
+
+  // Two modes, and the difference is deliberate. With nothing typed this is
+  // browsing, so the list is grouped — what you just used, then what shipped
+  // with the harness, then what was installed. Once there is a query it is
+  // searching, and headers would hide matches behind section chrome, so the
+  // ranked list is drawn flat.
+  const slash = slashSpan(message, caret);
+  const query = slash?.query ?? null;
+  const slashStart = slash?.start ?? null;
+  const groups = useMemo(() => {
+    if (query === null) return [];
+    if (query === "") return groupCommands(commands, recent);
+
+    const matches = filterCommands(commands, query, { byDescription: slashStart === 0 });
+    return matches.length ? [{ label: null, items: matches }] : [];
+  }, [commands, query, slashStart, recent]);
+
+  // The two pickers are mutually exclusive without needing to be arbitrated:
+  // the caret sits in exactly one token, and a token opening with `/` is not
+  // one opening with `@`. Kept as two independent reads so
+  // neither has to know the other exists.
+  const mention = mentionSpan(message, caret);
+  const files = useFileSearch(cwd, mention?.query ?? null);
+
+  // The third of the same shape, and mutually exclusive with the other two for
+  // the same reason: the caret sits in exactly one token, and a token opening
+  // with `#` is neither one opening with `@` nor one opening with `/`.
+  const issue = issueSpan(message, caret);
+  // The pick is read here rather than passed down: it is a module store every
+  // issue surface subscribes to, so the chips in this menu's own header move
+  // the page's too without a prop between them. What *is* passed down is which
+  // trackers are connected, which only `App`'s own read can answer.
+  const trackerPick = useSyncExternalStore(subscribeIssueTracker, readIssueTracker);
+  const tracker = effectiveTracker(trackerPick, issueTrackers);
+  const {
+    issues,
+    loading: issuesLoading,
+    emptyNote: issuesNote,
+  } = useIssueSearch(issue?.query ?? null, tracker, cwd);
+  // The issue tags already in the prompt, so the list can mark them and a pick
+  // can take one back out. Read through the chip pass, which is what knows where
+  // a remembered title ends. The token being typed is skipped: `#DRA-53` typed in
+  // full is already a tag to the parser, and it is the query, not a pick.
+  // Lowercased, since a hand-typed `#dra-53` names the same issue as the row.
+  const taggedIssues = useMemo(() => {
+    if (!issue) return [];
+    return placeSegments(highlightSegments(message), null).flatMap(({ segment, start }) =>
+      segment.kind === "issue" && start !== issue.start
+        ? [
+            {
+              identifier: (segment.inner ?? segment.text).slice(1).toLowerCase(),
+              start,
+              end: start + segment.text.length,
+            },
+          ]
+        : [],
+    );
+  }, [message, issue?.start]);
+
+  // The fourth, and exclusive with the other three for the same reason again:
+  // the caret sits in one token, and a token opening with `&` is none of them.
+  // Reads memory the app already holds, so unlike the `#` picker there is no
+  // waiting state to draw.
+  // Not memoized, unlike the command list beside it: this is one pass over the
+  // sidebar's own array, where that one groups and ranks.
+  const session = sessionSpan(message, caret);
+  const sessionMatches = session ? filterSessions(sessions, sessionId, session.query) : [];
+  // Whether `&` is worth naming in the placeholder. The same question the
+  // picker answers, asked of the unfiltered list — one session in a project is
+  // every project's first state, and a tag pointing at nothing but itself is a
+  // feature the reader would go looking for and not find.
+  const canMentionSession = filterSessions(sessions, sessionId, "").length > 0;
+  // A project with nothing else in it, as against a query matching none of what
+  // is there. The `/` picker's distinction exactly: a query that finds nothing
+  // closes quietly, because the reader can see the list it failed against,
+  // where a list that is empty *for good* has to say so or the key reads as
+  // Carbon being broken. The placeholder already withholds `&` here, so this is
+  // for somebody who reached for it anyway.
+  const noSessions = session !== null && !canMentionSession;
+
+  // The fifth, exclusive with the rest for the same reason: a token opening
+  // with `$` is none of theirs. Drawn only with rows — an agent with no
+  // servers leaves `$` as prose, since `$HOME` is an ordinary thing to type.
+  const mcp = mcpSpan(message, caret);
+  const mcpMatches = mcp ? filterMcp(mcpServers, mcp.query) : NO_MCP;
+  const mcpNames = useMemo(() => mcpServers.map((server) => server.name), [mcpServers]);
+
+  // Flattened in render order, so arrowing through the list and drawing it
+  // can't disagree about which row an index names.
+  const commandMatches = useMemo(() => groups.flatMap((group) => group.items), [groups]);
+
+  // Only the count is shared between the two pickers — the lists themselves stay
+  // separate all the way to the pick, so nothing has to be narrowed back out of
+  // a union that `mention` already decided.
+  const rowCount = mention
+    ? files.length
+    : mcp
+      ? mcpMatches.length
+    : issue
+      ? issues.length
+      : session
+        ? sessionMatches.length
+        : commandMatches.length;
+  // A harness that publishes none at all, as against a query matching none of
+  // the ones it does — `/xyzzy` in a Claude session still shuts the picker
+  // quietly, since there the reader can see what the list holds. Silence is
+  // only wrong where the list is empty for good: three of the four harnesses
+  // fill it, so a `/` that does nothing reads as Carbon being broken rather than
+  // as fx having no commands. Waits on the probe, and on there being a
+  // directory to probe in — with no project attached the honest answer is
+  // "nobody has been asked" rather than "there are none".
+  const noCommands = query !== null && cwd !== null && !commandsLoading && commands.length === 0;
+  // The `#` picker's own version of that, and it has to be counted here for the
+  // same reason: a tracker with nothing to list answers no rows, no loading and
+  // a sentence — so a menu opened on rows alone never opened at all, taking its
+  // tracker-switch header with it. Which is the one control that gets the
+  // reader to the tracker that *does* have issues.
+  const noIssues = issue !== null && issuesNote !== undefined;
+  // Rows, or one of the two cases a picker is worth drawing empty: the `#`
+  // picker waiting on Linear, where placeholder rows say the list is coming
+  // rather than absent, and the `/` picker on a harness with none, where one
+  // sentence says the list is never coming. The `@` picker reads an index and
+  // has neither state.
+  const menuOpen =
+    !dismissed &&
+    (rowCount > 0 || issuesLoading || noCommands || noSessions || noIssues) &&
+    (query !== null || mention !== null || issue !== null || session !== null || mcp !== null);
+  // Clamped rather than trusted: both lists arrive asynchronously, so a list
+  // that shrinks under an already-moved selection would otherwise index past
+  // its end — and an undefined row only shows up as a crash on the keystroke
+  // that picks it.
+  const active = Math.min(activeIndex, Math.max(rowCount - 1, 0));
+
+  // Keyed on the query text rather than on the span, which is a fresh object
+  // every keystroke and would reset the selection on a bare cursor move.
+  const mentionQuery = mention?.query ?? null;
+  const issueQuery = issue?.query ?? null;
+  const sessionQuery = session?.query ?? null;
+  const mcpQuery = mcp?.query ?? null;
+  useEffect(() => {
+    setActiveIndex(0);
+    if (
+      query === null &&
+      mentionQuery === null &&
+      issueQuery === null &&
+      sessionQuery === null &&
+      mcpQuery === null
+    ) {
+      setDismissed(false);
+    }
+  }, [query, mentionQuery, issueQuery, sessionQuery, mcpQuery]);
+
+  const pickCommand = (command: SlashCommand) => {
+    if (!slash) return;
+
+    const next = applyCommand(message, slash, command.name);
+    setMessage(next.text);
+    setCaret(next.caret);
+    editorRef.current?.focus();
+  };
+
+  const pickFile = (file: FileMatch) => {
+    if (!mention) return;
+
+    const next = applyMention(message, mention, file.path);
+    setMessage(next.text);
+    setCaret(next.caret);
+    editorRef.current?.focus();
+  };
+
+  /// Picks a row, or takes its tag back out where the prompt already has one.
+  /// `keepOpen` is ⌘-click or ⌘⏎: the tag goes in and the `#query` token stays,
+  /// so the list stays up for the next pick. A plain pick consumes the token
+  /// either way, the way it always has.
+  const pickIssue = (picked: Issue, keepOpen = false) => {
+    if (!issue) return;
+
+    const placed = taggedIssues.filter((tag) => tag.identifier === picked.identifier.toLowerCase());
+    let next = { text: message, caret };
+
+    if (placed.length > 0) {
+      // Back to front, so each cut leaves the earlier offsets where they were.
+      for (const tag of placed.reverse()) next = cutRange(next.text, next.caret, tag.start, tag.end);
+      const token = keepOpen ? null : issueSpan(next.text, next.caret);
+      if (token) next = cutRange(next.text, next.caret, token.start, token.end);
+    } else {
+      // Nothing closes a title in the text, so the chip cannot find its end on
+      // its own — this is the one place that knows where the title stops,
+      // because it is the place that wrote it.
+      rememberIssueTitle(picked.identifier, picked.title);
+      next = keepOpen
+        ? insertIssue(message, issue, caret, picked.identifier, picked.title)
+        : applyIssue(message, issue, picked.identifier, picked.title);
+    }
+
+    setMessage(next.text);
+    setCaret(next.caret);
+    editorRef.current?.focus();
+  };
+
+  const pickSession = (picked: SessionIndexItem) => {
+    if (!session) return;
+
+    const next = applySession(message, session, picked.title, picked.sessionId);
+    setMessage(next.text);
+    setCaret(next.caret);
+    editorRef.current?.focus();
+  };
+
+  const pickMcp = (picked: McpMention) => {
+    if (!mcp) return;
+
+    const next = applyMcp(message, mcp, picked.name);
+    setMessage(next.text);
+    setCaret(next.caret);
+    editorRef.current?.focus();
+  };
+
+  /// The keyboard's way into whichever list is drawn. A click calls the same
+  /// functions directly, so the two routes cannot diverge.
+  const pickRow = (index: number, keepOpen = false) => {
+    if (mention) {
+      const file = files[index];
+      if (file) pickFile(file);
+      return;
+    }
+
+    if (issue) {
+      const picked = issues[index];
+      if (picked) pickIssue(picked, keepOpen);
+      return;
+    }
+
+    if (session) {
+      const picked = sessionMatches[index];
+      if (picked) pickSession(picked);
+      return;
+    }
+
+    if (mcp) {
+      const picked = mcpMatches[index];
+      if (picked) pickMcp(picked);
+      return;
+    }
+
+    const command = commandMatches[index];
+    if (command) pickCommand(command);
+  };
+
+  useEffect(() => {
+    if (!canvasInputRef) editorRef.current?.focus();
+    // The draft that just came back is text this composer has never had a caret
+    // in, so the picker state left over from the session being switched away
+    // from describes nothing here. Landing at the end is also where typing
+    // resumes: a draft is an unfinished sentence.
+    setCaret(messageRef.current.length);
+    setDismissed(false);
+  }, [sessionId, canvasInputRef]);
+
+  // ⌥ as well as ⌘, so the chord can't collide with the webview's own ⌘O.
+  useHotkey("attach", () => void pickAttachments(attachKey), { enabled: !away && !canvasInputRef });
+
+  // What Esc does, wherever focus is. Held in a ref so the listener below can
+  // register once and still read current state. Returns whether it consumed the
+  // key, which is what decides if the webview ever sees it.
+  //
+  // Appended rather than assigned: whatever is half-typed here is the user's
+  // too, and replacing it would trade one loss for another. Focus follows the
+  // text back, since taking a prompt back is the start of editing it.
+  const escapeRef = useRef<() => boolean>(() => false);
+  escapeRef.current = () => {
+    // First, because it is the only state here holding a device open. Losing
+    // the words is the point — a recording escaped is one the reader has
+    // decided against.
+    if (onCancelRecording?.()) return true;
+
+    // Shuts the picker without clearing what was typed.
+    if (menuOpen) {
+      setDismissed(true);
+      return true;
+    }
+
+    // Takes back the newest prompt still waiting on the CLI.
+    if (onCancelQueued && queuedCount > 0) {
+      const before = message;
+      // The attachments come back with it, pinned by `onCancelQueued` itself —
+      // synchronously, so an Enter straight after this cannot send the sentence
+      // without them.
+      void onCancelQueued().then((cancelled) => {
+        if (!cancelled) return;
+        const inAtom = !!atom || isAtomSession({ projectPath: cwd ?? "" }, null);
+        const reply = inAtom && !cancelled.from ? parseAtomReply(cancelled.text) : null;
+        const body = reply?.message ?? cancelled.text;
+        if (draftKey && reply?.quote) setAtomReply(draftKey, reply.quote);
+        const restored = before ? `${before}\n${body}` : body;
+        setMessage(restored);
+        // Taking a prompt back is the start of editing it, so the caret lands
+        // where the writing resumes rather than where it sat before the send.
+        setCaret(restored.length);
+        editorRef.current?.focus();
+      });
+      return true;
+    }
+
+    return false;
+  };
+
+  // Bound on the document, not on the textarea: on the textarea it only fired
+  // while the box held focus, and every other press fell through unanswered.
+  // Swallowed only when it did something; `main.tsx` swallows the rest so
+  // Escape never leaves fullscreen.
+  //
+  // Bubble phase and skipped once handled, because Radix's layers listen in
+  // capture and preventDefault when they dismiss — so an open dialog, menu or
+  // lightbox spends the key before this sees it.
+  useEffect(() => {
+    if (away) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (escapeRef.current()) e.preventDefault();
+    };
+
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [away]);
+
+  useEffect(() => {
+    if (away || canvasInputRef) return;
+    document.addEventListener("keydown", typeIntoComposer);
+    return () => document.removeEventListener("keydown", typeIntoComposer);
+  }, [away, canvasInputRef]);
+
+  // The drop target is the whole window, not the card: a file aimed at the
+  // composer while the transcript fills the screen would otherwise have to be
+  // dropped on a 60px strip. The card is where the affordance is drawn, because
+  // that is where the file is about to land.
+  useEffect(() => {
+    if (archived || away || canvasInputRef) return;
+
+    let unlisten: (() => void) | null = null;
+    let live = true;
+
+    // `getCurrentWebview()` **throws** outside Tauri rather than rejecting, and
+    // synchronously — so in a plain browser this took the whole effect down and
+    // React unmounted the tree, leaving a blank page. Same trap `focus.ts`
+    // already carries a `try` for. Costs the drop target under `pnpm dev` and
+    // on the demo page, which is the one thing a browser could never do anyway.
+    let webview;
+    try {
+      webview = getCurrentWebview();
+    } catch {
+      return;
+    }
+
+    void webview
+      .onDragDropEvent((event) => {
+        // `enter` and `over` are one state here — the drag is over the window
+        // and hasn't been dropped. Treating `enter` as anything else flashes
+        // the overlay off for the frame between it and the first `over`.
+        if (event.payload.type === "enter" || event.payload.type === "over") {
+          setDragging(true);
+        } else if (event.payload.type === "drop") {
+          setDragging(false);
+          void addAttachmentPaths(attachKey, droppedAttachmentPaths(event.payload));
+        } else {
+          setDragging(false);
+        }
+      })
+      .then((off) => {
+        // The listener is registered asynchronously, so an unmount can land
+        // first — drop it straight away rather than leaking a handler that
+        // writes into a session this composer has already left.
+        if (live) unlisten = off;
+        else off();
+      });
+
+    return () => {
+      live = false;
+      unlisten?.();
+    };
+  }, [attachKey, archived, away, canvasInputRef]);
+
+  // `busy` no longer gates this: a prompt typed into a running turn steers it,
+  // or waits for its end on the queue chord.
+  //
+  // A notice does gate it. Backend refuses the same send anyway, so this is not
+  // the guard — it is what stops the reader finding that out by writing a
+  // prompt and pressing a button that was never going to work.
+  const preparingAnnotations = annotations.some(a => a.preparing);
+  const queueChord = useChord("queue.send");
+  const canSend =
+    !preparingAnnotations && !notice && !held && (message.trim().length > 0 || attachments.length > 0 || annotations.length > 0);
+
+  /// Dictation and Send, drawn in exactly one of two places.
+  ///
+  /// Built once and placed by `singleLine` rather than written out twice: two
+  /// copies of a submit button is two things to keep in step, and the one that
+  /// is wrong is the one nobody is looking at.
+  const controls = (
+    <div ref={controlsRef} className="ml-auto flex shrink-0 items-center gap-1">
+      {dictation}
+
+      {/* One button, two jobs, and what is typed decides which. Stopping is what
+          an empty composer during a turn is for; with text in it the prompt
+          steers the running turn instead, so Send has to stay reachable —
+          refusing it is the behaviour this replaced. `type="button"` on Stop so
+          pressing it can't also submit.
+
+          Enter-to-send lives in `onKeyDown`, not in this button being the form's
+          submitter. On a new task it only ever sends: neither `busy` nor a
+          queue is reachable before a session exists. */}
+      {!dictating &&
+        (() => {
+          const stopping = busy && !canSend && !preparingAnnotations;
+
+          return (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type={stopping ? "button" : "submit"}
+                  size="icon-sm"
+                  disabled={stopping ? !onStop : !canSend}
+                  onClick={stopping ? onStop : undefined}
+                  aria-label={stopping ? "Stop" : "Send"}
+                  // The one filled button that keeps `--primary`. Everywhere but
+                  // Default light the two tokens are the same value, so this says
+                  // nothing there; on that palette it is what makes Send the
+                  // branded control and leaves every other filled button dark.
+                  className="rounded-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground disabled:shadow-none disabled:opacity-100"
+                >
+                  {/* Both icons are mounted and stacked in one grid cell, so the
+                      swap is a transition rather than a remount — React would
+                      otherwise tear one out and put the other in with nothing to
+                      animate between them.
+
+                      Both directions run the same length. Shortening the return to
+                      Send was tried and read as a flinch — the two icons are one
+                      control changing its mind, and a swap that goes out slower
+                      than it comes back stops looking like one movement. */}
+                  {/* great-ui's contextual icon swap, exactly: 0.25 → 1 with a 4px
+                      blur. Reduced motion keeps the fade, which still says the
+                      button changed jobs. */}
+                  <span className="grid size-4 place-items-center">
+                    <ArrowUp
+                      strokeWidth={2}
+                      className={cn(
+                        SWAP_ICON,
+                        stopping ? SWAP_OUT : SWAP_IN,
+                      )}
+                    />
+                    <Square
+                      className={cn(
+                        SWAP_ICON,
+                        "fill-current",
+                        stopping ? SWAP_IN : SWAP_OUT,
+                      )}
+                    />
+                  </span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                {stopping
+                  ? "Stop"
+                  : held
+                    ? held
+                    : busy
+                      ? `Steer this turn${queueChord ? ` · ${formatChord(queueChord).join("")} queues it for after` : ""}`
+                      : "Send"}
+              </TooltipContent>
+            </Tooltip>
+          );
+        })()}
+    </div>
+  );
+
+  const submit = (delivery: PromptDelivery = "steer") => {
+    // Enter has its own path into here, so the disabled button is not the
+    // guard — without this, the one route that never touches the button still
+    // sends.
+    if (notice || held || preparingAnnotations) return;
+
+    const trimmed = message.trim();
+    // An attachment on its own is a real prompt — dropping a screenshot and
+    // pressing Enter is asking about the screenshot.
+    if (!trimmed && !attachments.length && !annotations.length) return;
+    // A file the server would refuse can only fail the send; its tile says so.
+    if (server !== LOCAL && attachments.some((a) => a.size > MAX_UPLOAD_BYTES)) return;
+
+    // Recorded on send rather than on pick: choosing a command from the list
+    // and then deleting it is not using it. Taken from the text, so a command
+    // typed by hand counts the same as one picked.
+    for (const name of usedCommands(trimmed, commands)) recordCommand(name);
+
+    onSend(trimmed, attachments, annotations, delivery);
+    if (draftKey && quote) setAtomReply(draftKey, null);
+    setMessage("");
+    // The box is empty, so the caret has nowhere else to be — and left where it
+    // was it would name a position past the end of whatever is typed next.
+    setCaret(0);
+    clearAttachments(attachKey);
+    clearAnnotations(attachKey);
+  };
+
+  // Returns before the form, so there is no disabled textarea to focus and no
+  // submit path to reach at all — a disabled input still reads as "type here,
+  // but not now", and this session isn't waiting on anything.
+  //
+  // After the hooks above, which must stay unconditional: settling the open
+  // session swaps this in under a mounted composer.
+  //
+  // The live composer is a card plus a 34px toolbar row beneath it. Only the card
+  // has a settled counterpart, so that row's height is held below as empty space:
+  // `pb-4` + 34px. Without it the bar sits 34px lower than every other session's
+  // composer and the transcript shifts down with it.
+  if (archived) {
+    return (
+      <div className={floating ? "p-2" : "px-4 pb-[3.125rem]"}>
+        {/* `px-3 py-3` is the live card's own padding, so the button's right edge
+            lands where the submit button's does. The label carries the textarea's
+            extra `px-1` itself — inside the card those two sit on different
+            edges, and matching only one of them is what reads as a shift. */}
+        <div className={cn("mx-auto flex max-w-3xl items-center justify-between gap-3 px-3 py-3", !floating && "rounded-2xl border border-hairline bg-card")}>
+          <span className="px-1 text-prompt text-muted-foreground">
+            Unsettle this task to send a follow-up.
+          </span>
+
+          {/* Unsettle keeps the right edge it has always had. Cleanup is the
+              rarer of the two and reads as an aside to it, so it takes the
+              ghost variant and sits inboard — the same "chrome doesn't lift"
+              rule the toolbar's buttons follow. */}
+          <span className="flex shrink-0 items-center gap-1">
+            {onRemoveWorktree && (
+              <Button variant="ghost" size="sm" onClick={onRemoveWorktree}>
+                Delete worktree
+              </Button>
+            )}
+
+            <Button variant="secondary" size="sm" onClick={onUnarchive}>
+              Unsettle
+            </Button>
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={cn(!floating && "px-4 pb-4", isNewTask && activity && "pb-0")}>
+      <form
+        className={floating ? undefined : "mx-auto max-w-3xl"}
+        onSubmit={(e) => {
+          e.preventDefault();
+          submit();
+        }}
+      >
+        {/* Inside the form so it shares the composer's column and centre. */}
+        {isNewTask && !floating && heading}
+
+        {floating ? (notice ?? pending) && <div className="px-2 pt-2">{notice ?? pending}</div> : (notice ?? pending)}
+
+        {/* Above the toolbar in both states, so the failure reads before the
+            controls rather than after them. `whitespace-pre-wrap` because these
+            are raw messages from git and the CLI, which carry their own line
+            breaks — flattening them runs the offending filenames together.
+
+            Dismiss sits at the right, out of the text's way entirely. It was on
+            the left, which put it between the reader and the first word of
+            every message and needed a `text-indent` on the first line to make
+            room. A flex row with the button after the text costs neither. */}
+        {error && (
+          <div className={cn("mb-2 flex items-start gap-2 px-1 text-ui text-destructive", floating && "mx-2 mt-2")}>
+            <span className="min-w-0 flex-1 break-words whitespace-pre-wrap">{error}</span>
+            {onDismissError && (
+              <button
+                type="button"
+                onClick={onDismissError}
+                aria-label="Dismiss error"
+                className="mt-px shrink-0 rounded p-0.5 opacity-70 transition-opacity hover:opacity-100"
+              >
+                <X className="size-3.5" strokeWidth={2} />
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Directly above the card and with no gap: the row runs on past its own
+            reserve and behind the card, which is the opaque thing that hides it.
+            Anything between the two would show the buttons through the gap and
+            leave them floating rather than tucked. */}
+        {!isNewTask && !floating && handoff}
+
+        {/* The picker anchors to this wrapper rather than to the card, and it has
+            to: an element carrying `backdrop-filter` is a backdrop root for
+            everything inside it, so the list's own blur — nested in the card —
+            sampled the card's empty interior instead of the transcript behind
+            it, and did nothing at all. That is the same trap one layer out from
+            the one that sends every menu through a portal. The wrapper's box is
+            the card's, so `top-full`/`bottom-full` land where they always did.
+
+            The ring lives on the card so the whole composer reads as one control.
+            --input bakes in its own alpha, which makes Tailwind's /40-style opacity
+            modifiers silently no-op, so both states set an explicit color.
+
+            `bg-composer`, not `bg-card`, and that is a vibrancy fix rather than
+            a colour change: the two tokens carry the same value, and they part
+            on glass. `--card` becomes a 5.5% white veil, right for a surface
+            sitting *in* the page; this one floats at the window's edge over a
+            transcript that scrolls under it, so it takes `--veil-float` and the
+            blur that makes it readable — the same pair every menu and dialog
+            takes. It was the one raised surface that could never be glass, back
+            when it hid the handoff row by being opaque; [HandoffRow] clips
+            itself now, which is what freed it. */}
+        <div className="relative">
+          {/* On a new task the list opens downward: the composer sits near the
+              top of its column with the logo just above, so upward it would run
+              off the scroller's top edge. It covers the home cards instead,
+              which is why it keeps its frame there. */}
+          {menuOpen &&
+            (mention ? (
+              <FileMentionMenu
+                files={files}
+                activeIndex={active}
+                onPick={pickFile}
+                onHover={setActiveIndex}
+                below={isNewTask && !floating}
+              />
+            ) : issue ? (
+              <IssueMentionMenu
+                issues={issues}
+                activeIndex={active}
+                onPick={pickIssue}
+                tagged={new Set(taggedIssues.map((tag) => tag.identifier))}
+                onHover={setActiveIndex}
+                below={isNewTask && !floating}
+                loading={issuesLoading}
+                emptyNote={issuesNote}
+                tracker={tracker}
+                canSwitch={canSwitchTracker(issueTrackers)}
+              />
+            ) : session ? (
+              <SessionMentionMenu
+                sessions={sessionMatches}
+                emptyNote={noSessions ? NO_SESSIONS_NOTE : undefined}
+                activeIndex={active}
+                onPick={pickSession}
+                onHover={setActiveIndex}
+                below={isNewTask && !floating}
+              />
+            ) : mcp ? (
+              <McpMentionMenu
+                servers={mcpMatches}
+                activeIndex={active}
+                onPick={pickMcp}
+                onHover={setActiveIndex}
+                below={isNewTask && !floating}
+              />
+            ) : (
+              <SlashCommandMenu
+                groups={groups}
+                activeIndex={active}
+                onPick={pickCommand}
+                onHover={setActiveIndex}
+                below={isNewTask && !floating}
+                emptyNote={noCommands ? NO_COMMANDS_NOTE : undefined}
+              />
+            ))}
+
+          <div
+            className={cn(
+              "composer-card relative rounded-2xl transition-colors",
+              // `--edge-surface` and `--shadow-surface` are one pair, and exactly
+              // one of them is drawn per mode. Light gets the shadow and a
+              // transparent edge — under a shadow tuned this crisp, a border is a
+              // second line saying the same thing. Dark gets the edge and no
+              // shadow: a shadow under a dark card falls on something already
+              // darker than itself, and the card is glass there, so being lighter
+              // than the page does not draw the box on its own.
+              //
+              // A new task's card takes the home cards' surface whole instead —
+              // fill, edge and shadow. Nothing scrolls under it there, so it sits
+              // in the page as they do, and a float veil beside five card veils
+              // read as a sixth card in the wrong colour.
+              floating
+                ? undefined
+                : isNewTask
+                  ? "border border-hairline bg-card shadow-(--shadow-card)"
+                  : "border border-edge-surface bg-composer shadow-(--shadow-surface) backdrop-blur-xl",
+            )}
+          >
+            {/* Covers the card rather than replacing anything, so the text and
+                the tray stay legible underneath and the box doesn't resize the
+                moment a file crosses the window. Inert to pointer events — the
+                drop is the OS's, and Tauri delivers it whatever is on top. */}
+            {dragging && (
+              <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-2 rounded-2xl border-2 border-muted-foreground/25 bg-background/70 text-ui text-muted-foreground">
+                <Paperclip className="size-3.5" strokeWidth={2} />
+                Drop to attach
+              </div>
+            )}
+
+            {/* Inside the card and above the text, so an attachment reads as part
+                of the message being composed rather than as a separate control.
+                Padded on the same edges as the textarea below it. */}
+            {draftKey && quote && (
+              <div className="mx-2 mt-2 flex min-w-0 items-center gap-2 rounded-lg border border-hairline py-px pl-2.5 text-ui text-muted-foreground">
+                <span aria-label="Replying to" className="min-w-0 flex-1 truncate">{quote}</span>
+                <Button type="button" variant="ghost" size="icon-xs" aria-label="Remove quote"
+                  onClick={() => { setAtomReply(draftKey, null); editorRef.current?.focus(); }}><X /></Button>
+              </div>
+            )}
+            {annotations.length > 0 && (
+              <div className="px-3 pt-3">
+                <DraftAnnotationPill items={annotations} draftKey={attachKey} />
+              </div>
+            )}
+
+            {attachments.length > 0 && (
+              <div className="px-3 pt-3">
+                <AttachmentTray
+                  attachments={attachments}
+                  server={server}
+                  onRemove={(path) => {
+                    removeAttachment(attachKey, path);
+                    forget(server, [path]);
+                  }}
+                  modelTakesImages={modelTakesImages}
+                />
+              </div>
+            )}
+
+            {/* In a session the controls ride the text's row at one line and
+                wrap under it past that — see `stacked`. A new task's sit in the
+                card's bottom row instead, so the text always has the full width. */}
+            <div
+              className={cn(
+                "composer-input-row flex items-end gap-1 px-3",
+                isNewTask ? "pt-3" : "py-3",
+                (stacked || quote) && !isNewTask && "flex-wrap",
+              )}
+            >
+              {compactToolbar && (
+                <Popover.Root>
+                  <Popover.Trigger asChild>
+                    {/* Ghost's hover thins the fill toward the page, which on a filled tile reads as
+                        the button backing away, so hover and open step the fill toward the text instead. */}
+                    <Button type="button" variant="ghost" size="icon-sm" aria-label="Conversation tools"
+                      className="shrink-0 bg-muted text-muted-foreground hover:bg-[color-mix(in_oklch,var(--muted),var(--foreground)_8%)] dark:hover:bg-[color-mix(in_oklch,var(--muted),var(--foreground)_8%)] aria-expanded:bg-[color-mix(in_oklch,var(--muted),var(--foreground)_8%)]"><Plus /></Button>
+                  </Popover.Trigger>
+                  <Popover.Portal>
+                    <Popover.Content side="top" align="start" sideOffset={10} collisionPadding={12} aria-label="Conversation tools"
+                      className="z-50 max-w-[calc(100vw-24px)] rounded-xl border border-edge-surface bg-popover backdrop-blur-xl p-1.5 text-popover-foreground shadow-(--shadow-surface)">
+                      {toolbar}
+                    </Popover.Content>
+                  </Popover.Portal>
+                </Popover.Root>
+              )}
+              <div className={cn("composer-text relative min-w-0 flex-1", quote ?"order-first basis-full" : stacked && !isNewTask && "basis-full")}>
+                <RichInput
+                  // **One editor per session, because the undo stack lives in
+                  // the editor.** Kept across a session switch, ⌘Z in the
+                  // session moved to would restore the text of the one left, and
+                  // the input event would write it into *this* session's draft.
+                  // A remount is what ends a stack; the cost is focus, which a
+                  // switch was not keeping anyway.
+                  key={sessionId ?? "new"}
+                  // Registered as well as held, so dictation can hand focus
+                  // back from `App`, which has no route to this element.
+                  innerRef={(el) => {
+                    editorRef.current = el;
+                    if (atom) atom.editor.current = el;
+                    (canvasInputRef ?? registerComposer)(el);
+                  }}
+                  value={message}
+                  caret={caret}
+                  onChange={(next, at) => {
+                    setMessage(next);
+                    setCaret(at);
+                  }}
+                  onCaretChange={setCaret}
+                  onPasteFiles={() => pasteAttachments(attachKey)}
+                  mcpServers={mcpNames}
+                  maxRows={isNewTask ? NEW_TASK_MAX_ROWS : MAX_ROWS}
+                  // The two that are always there lead, and the two that come
+                  // and go trail — so the line grows and shrinks at its end
+                  // rather than reshuffling. `&` and `#` are named only where
+                  // they would do something: a reader offered a tag they cannot
+                  // use learns the app is missing a feature rather than that
+                  // they haven't set one up.
+                  //
+                  // `&tasks`, not `&sessions`. Task is the word this app says
+                  // out loud — the sidebar's own button is New task — where
+                  // session is what the index, the CLI and this file call the
+                  // same thing.
+                  placeholder={placeholder ?? (
+                    !isNewTask && target
+                      ? target
+                      : [
+                          isNewTask ? "Describe a task." : "Follow-up.",
+                          "@files.",
+                          "/skills.",
+                          canMentionSession && "&tasks.",
+                          mcpServers.length > 0 && "$mcp.",
+                          issuesConnected && "#issues.",
+                        ]
+                          .filter(Boolean)
+                          .join(" ")
+                  )}
+                  onKeyDown={(e) => {
+                    // Enter is the composer's on its own and with Shift. A modified
+                    // one is the queue chord's, read below, or belongs to whatever
+                    // document binding claims it. Those listeners run *after* this
+                    // one, so anything done here happens as well as the chord.
+                    const plainEnter = !e.metaKey && !e.ctrlKey && !e.altKey;
+
+                    // Whichever picker is open owns these keys, and only while it
+                    // is — Enter completes the highlighted row instead of sending,
+                    // which is the one place the composer's usual rule gives way.
+                    //
+                    // Gated on there being *rows*, not on the menu being drawn:
+                    // a picker showing placeholders has nothing to highlight, so
+                    // `% rowCount` is a division by zero and Enter would be
+                    // swallowed by a pick that can only land on nothing.
+                    if (menuOpen && rowCount > 0 && !e.nativeEvent.isComposing) {
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        setActiveIndex((active + 1) % rowCount);
+                        return;
+                      }
+                      if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setActiveIndex((active - 1 + rowCount) % rowCount);
+                        return;
+                      }
+                      if ((e.key === "Enter" && plainEnter) || e.key === "Tab") {
+                        e.preventDefault();
+                        pickRow(active);
+                        return;
+                      }
+                      // ⌘⏎ picks and keeps the `#` list open, ahead of the
+                      // queue chord below that shares it by default.
+                      if (issue && e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.altKey) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        pickRow(active, true);
+                        return;
+                      }
+                    }
+
+                    // Esc is not read here — it is the document listener's, so it
+                    // works with the composer unfocused too.
+
+                    // The queue chord holds the prompt for after the turn. Read
+                    // here rather than bound on the document, since every mounted
+                    // composer would answer one there. Idle, it simply sends.
+                    // Not while a picker is open: half a `/` or `@` is no prompt.
+                    const pressed = !e.nativeEvent.isComposing && !(menuOpen && rowCount > 0) && chordFromKey(e);
+                    if (pressed && queueChord && sameChord(pressed, queueChord)) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      submit("queue");
+                      return;
+                    }
+
+                    // Shift+Enter is the only way to get a newline; plain Enter sends.
+                    if (e.key === "Enter" && plainEnter && !e.nativeEvent.isComposing) {
+                      if (!e.shiftKey) {
+                        e.preventDefault();
+                        submit();
+                        return;
+                      }
+
+                      // Always handled, never left to the browser, and put in
+                      // as a *string* rather than as an edit. A contenteditable's
+                      // own Enter inserts a block or a break of its choosing, and
+                      // `execCommand` is no better: `insertLineBreak` under
+                      // `pre-wrap` adds a second newline so the opened line has
+                      // something to draw, which is a character nobody typed and
+                      // leaves the caret a line above the text. One character, at
+                      // one index, and `RichInput` draws what that says.
+                      e.preventDefault();
+
+                      // A newline inside a list carries the marker with it. Only
+                      // with the selection collapsed: over a range the newline
+                      // replaces the selection, which this cannot.
+                      const next = window.getSelection()?.isCollapsed
+                        ? continueList(message, caret)
+                        : null;
+
+                      if (next) {
+                        setMessage(next.text);
+                        setCaret(next.caret);
+                        return;
+                      }
+
+                      // **Both ends, since a newline typed over a selection
+                      // replaces it.** `caret` is the selection's start alone, so
+                      // slicing on it would leave the selected text sitting after
+                      // the break the reader meant to put in its place — and
+                      // send it. The editor is the only thing that can answer
+                      // where the selection ends.
+                      const box = editorRef.current;
+                      const at = (box && selectionRange(box)) ?? { start: caret, end: caret };
+
+                      setMessage(`${message.slice(0, at.start)}\n${message.slice(at.end)}`);
+                      setCaret(at.start + 1);
+                    }
+                  }}
+                  // Room for three lines on a new task, and the height is the
+                  // editor's own so a click anywhere in that space lands in it.
+                  className={cn("px-1 py-1 text-prompt", isNewTask && !floating && "min-h-[3.5lh]")}
+                />
+              </div>
+
+              {!isNewTask && controls}
+            </div>
+
+            {/* The toolbar's own `px-1` plus this row's 6px puts its buttons
+                10px inside the card: their 8px corner plus that is the card's
+                18px, so the two curves are concentric. */}
+            {isNewTask && (
+              <div className="flex items-center gap-1 pt-1 pr-2.5 pb-2.5 pl-1.5">
+                <div className="min-w-0 flex-1">{toolbar}</div>
+                {controls}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {floating && isNewTask ? null : isNewTask ? (
+          // Hidden while a picker is open, and the list sitting over this row is
+          // the smaller half of why: Enter completes the highlighted row there
+          // rather than sending, and the picker draws its own ↵ hint saying so.
+          // Two Enter legends at once, one of them untrue.
+          //
+          // The menu, not its rows — including while it is still placeholders.
+          // Enter does send there, so the legend would be *true*; it is hidden
+          // anyway, because a send hint under an open picker reads as belonging
+          // to the list and there is nothing in the list to send.
+          //
+          // `invisible`, not unmounted: the home is centred as one block, so a
+          // row that came and went moved the composer and every card under it
+          // on each `/`.
+          <div
+            className={cn(
+              "flex min-h-8 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 pt-2",
+              menuOpen && "invisible",
+            )}
+          >
+            <div className="flex min-w-0 flex-wrap items-center gap-1 text-ui text-muted-foreground/60">
+              {held ?? (
+                <>
+                  <CornerDownLeft className="size-3" strokeWidth={2} /> to send
+                  {draftHint && <span className="flex items-center gap-1">· {draftHint}</span>}
+                </>
+              )}
+            </div>
+            <div className="ml-auto flex min-w-0 items-center gap-2">
+              {agentUpdate}
+              {activity && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="text-ui font-normal text-muted-foreground"
+                  aria-controls="new-task-activity"
+                  aria-expanded={activity.open}
+                  onClick={activity.toggle}
+                >
+                  Activity
+                  <ChevronDown aria-hidden className={cn("activity-chevron size-3", activity.open && "rotate-180")} />
+                </Button>
+              )}
+            </div>
+          </div>
+        ) : compactToolbar ? null : (
+          <div className={floating ? "px-1.5 pb-1.5" : "pt-1.5"}>{toolbar}</div>
+        )}
+      </form>
+    </div>
+  );
+}

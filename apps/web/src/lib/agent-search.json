@@ -1,0 +1,6 @@
+{
+  "instructions": "Search Carbon’s website and documentation with keywords or a question. Results include excerpts and source links in Markdown.",
+  "endpoint": "https://carbonhq.sh/.well-known/search?q={query}",
+  "method": "GET",
+  "documentation": "https://developers.cloudflare.com/ai-search/how-to/search-for-agents/"
+}

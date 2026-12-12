@@ -1,0 +1,59 @@
+import type { Commit } from "@/types/events";
+
+/// Git's empty tree, which every repository has whether anything was ever
+/// written into it or not. Stands in as the base for a root commit, so the
+/// first commit in a history opens like any other instead of being the one row
+/// that cannot be read.
+export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// What a commit's own diff is taken against.
+export function commitBase(commit: Commit): string {
+  return commit.parent ?? EMPTY_TREE;
+}
+
+/// Folds a freshly read first page into the list already on screen.
+///
+/// The tip is the whole test. While a turn runs this refetches on every event,
+/// and replacing the array each time would throw away however far the reader
+/// had paged — so an unchanged tip keeps what is there, and a moved one starts
+/// again, because everything below it may have moved with a rebase or an amend.
+export function reconcileLog(
+  prev: readonly Commit[],
+  firstPage: readonly Commit[],
+): readonly Commit[] {
+  if (prev.length === 0) return firstPage;
+  if (firstPage.length > 0 && firstPage[0].sha === prev[0].sha) return prev;
+  return firstPage;
+}
+
+/// Which list the repo view's sub-tab row is showing.
+///
+/// Named here rather than beside the row it labels, so the rule below can
+/// answer in it without this file reaching up into a component.
+export type SubTab = "uncommitted" | "branch" | "history" | "latest" | "earlier";
+
+/// Where that row lands before the reader has picked a tab.
+///
+/// Uncommitted leads, because it is the one list still being written and every
+/// other tab is a record. A clean tree makes it the emptiest thing on screen
+/// though, so with nothing to commit the branch's own commits are what the
+/// session has to show for itself and the view opens on those instead.
+///
+/// `settled` is what stops that from flipping under the reader. The view
+/// paints before the first read lands, and until it does an empty list says
+/// "not asked yet" rather than "nothing changed" — the same two meanings
+/// `useHeadTree` carries its own `settled` to tell apart. Read as clean, an
+/// unanswered read opens the branch tab for a frame and steps off it the moment
+/// the working tree replies.
+export function defaultSubTab({
+  hasUncommitted,
+  settled,
+  hasBranchCommits,
+}: {
+  hasUncommitted: boolean;
+  /// Whether the working-tree read has ever come back for this directory.
+  settled: boolean;
+  hasBranchCommits: boolean;
+}): SubTab {
+  return !hasUncommitted && settled && hasBranchCommits ? "branch" : "uncommitted";
+}

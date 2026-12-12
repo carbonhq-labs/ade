@@ -1,0 +1,416 @@
+name: Release
+
+# A prerelease suffix or an explicit beta marker in the changelog selects beta.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  # Part of the cache key's environment, so it has to match warm-cache.yml.
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  # Apple stops notarizing whenever it updates the developer agreement until
+  # the Account Holder accepts it, and the build only finds out ~30 minutes in.
+  # Any notarytool call answers the same 403, so ask before building.
+  notary-check:
+    runs-on: macos-latest
+    steps:
+      - run: xcrun notarytool history --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" >/dev/null
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+  build:
+    needs: notary-check
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    outputs:
+      channel: ${{ steps.channel.outputs.channel }}
+      dmg: ${{ steps.mirror.outputs.dmg }}
+      release_id: ${{ steps.bundle.outputs.releaseId }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # The manifest's version is the app's, not the tag's — a tag that names a
+      # version the conf doesn't carry publishes a manifest no client considers
+      # newer, and the release silently reaches nobody. Fail loudly instead.
+      - run: |
+          V="$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)"
+          if [ "v$V" != "${GITHUB_REF_NAME}" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match tauri.conf.json version v$V" >&2
+            exit 1
+          fi
+
+      - id: channel
+        run: |
+          heading=$(awk -F ' · ' -v version="## ${GITHUB_REF_NAME#v}" '$1 == version {print; exit}' apps/desktop/CHANGELOG.md)
+          if [[ "${GITHUB_REF_NAME}" == *-* || "$heading · " == *" · beta · "* ]]; then
+            echo "channel=beta" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "channel=stable" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The release notes are read from CHANGELOG.md rather than written a
+      # second time here. GitHub appends its generated commit list underneath,
+      # so the hand-written part stays a summary and the file stays the source.
+      #
+      # A heading carries a date and a notify mark after the version, and
+      # media paths are relative to the file, so both are rewritten for GitHub.
+      - id: notes
+        run: |
+          V="$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)"
+          BODY="$(awk -v want="## $V" '
+            $0 == want || index($0, want " ·") == 1 { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' apps/desktop/CHANGELOG.md)"
+          BODY="$(printf '%s\n' "$BODY" | sed 's#](changelog/#](https://carbonhq.sh/changelog/#g')"
+
+          # A stable release with no section would publish notes saying nothing,
+          # which is worth stopping for — same reason the version guard above
+          # is fatal. A prerelease is allowed to ship without one.
+          if [ -z "$(printf '%s' "$BODY" | tr -d '[:space:]')" ]; then
+            if [ "${{ steps.channel.outputs.channel }}" = "stable" ]; then
+              echo "apps/desktop/CHANGELOG.md has no '## $V' section" >&2
+              exit 1
+            fi
+            BODY=""
+          fi
+
+          {
+            echo "body<<CHANGELOG_EOF"
+            printf '%s\n' "$BODY"
+            echo "CHANGELOG_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      # Restores the cache warm-cache.yml wrote on `main`; see the action for
+      # why the two share it.
+      - uses: ./.github/actions/desktop-setup
+
+      # The helper apps are signed by cef-helpers.sh, which the cef overlay
+      # runs as `beforeBundleCommand` — after the CLI's own cargo build, before
+      # its bundler — with the same identity the bundler puts on the app around
+      # them. `bundle.macOS.files` copies and signs nothing, and codesign
+      # refuses an app whose nested bundles carry no signature. Their
+      # entitlements differ from the app's too — V8 in the renderer wants JIT —
+      # so a `--deep` sign would be the wrong shape even if the bundler offered
+      # one. The bundler imports the certificate only once it starts signing,
+      # which is after the hook, so it is imported here first.
+      #
+      # It used to run as its own step ahead of the action, with a cargo build
+      # of its own. See the script for why that compiled the tree twice.
+      - uses: apple-actions/import-codesign-certs@v3
+        with:
+          p12-file-base64: ${{ secrets.APPLE_CERTIFICATE }}
+          p12-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+
+      # Carbon Island, the Swift panel shipped inside the bundle. Built and signed
+      # ahead of the bundler for the helpers' reason above.
+      - name: Build Carbon Island
+        env:
+          SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          brew install xcodegen
+          apps/island/build.sh apps/desktop/src-tauri/target/island
+
+      # The `carbon` CLI, shipped inside the app so every Mac with Carbon has one
+      # matching it (cli.rs copies it out on launch). Built here and not as
+      # `beforeBundleCommand`: tauri-build copies the per-arch sidecar while
+      # compiling the app, before that hook runs.
+      - name: Build the carbon CLI
+        run: apps/desktop/scripts/cli-sidecar.sh apps/desktop/src-tauri/target/cli
+
+      - id: bundle
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Signs the updater bundle. Separate from Apple's signature and not
+          # optional: without it the client refuses the download.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Apple's, which is what stops macOS blocking the download outright.
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # PostHog's write-only project key, read by `option_env!` at compile
+          # time. Unset is not fatal — the build ships with analytics inert,
+          # which is also what a local build does. `POSTHOG_HOST` is only needed
+          # if the project moves off US cloud; unset takes the default.
+          POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}
+          POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
+        with:
+          # The Tauri project no longer sits at the repo root.
+          projectPath: apps/desktop
+          tagName: ${{ github.ref_name }}
+          releaseName: ${{ github.ref_name }}
+          releaseDraft: true
+          prerelease: ${{ steps.channel.outputs.prerelease }}
+          releaseBody: ${{ steps.notes.outputs.body }}
+          generateReleaseNotes: true
+          # One bundle for both architectures. The action expands the universal
+          # entry into per-arch keys in `latest.json`, so a client asking for
+          # `darwin-aarch64` finds it. `cef` turns the browser on, and the
+          # overlay config puts the helper apps in Contents/Frameworks; the
+          # island one puts Carbon Island in Contents/Helpers, the cli one the
+          # CLI in Contents/MacOS.
+          args: --target universal-apple-darwin --features cef --config src-tauri/tauri.cef.conf.json --config src-tauri/tauri.island.conf.json --config src-tauri/tauri.cli.conf.json
+
+      # The bundler *warns* and carries on when notarization credentials are
+      # missing or rejected — only an absent team id is fatal. So a release
+      # that quietly shipped unnotarized looks exactly like one that worked,
+      # until a user's Mac refuses to open it. `stapler validate` is what tells
+      # the two apart: it fails unless a ticket is actually attached.
+      - name: Verify the bundle is notarized
+        run: |
+          APP="apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/$(jq -r .productName apps/desktop/src-tauri/tauri.conf.json).app"
+          xcrun stapler validate "$APP"
+          spctl --assess --verbose=2 --type exec "$APP"
+
+      # The bundler notarizes the app but only signs the DMG around it, and
+      # Gatekeeper judges a downloaded disk image on its own ticket. So the
+      # DMG goes to Apple separately and replaces the asset already uploaded.
+      - name: Notarize the DMG
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          DMG="$(ls apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg)"
+          xcrun notarytool submit "$DMG" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --timeout 2h
+          xcrun stapler staple "$DMG"
+          spctl --assess --verbose=2 --type open --context context:primary-signature "$DMG"
+          gh release upload "${GITHUB_REF_NAME}" "$DMG" --clobber
+
+      # The browser's half of the same question. The helpers have to be
+      # there and signed with library validation off, or the downloaded
+      # framework is refused at load; and the framework itself must *not*
+      # be there, or the bundle just grew by 300MB and every update with it.
+      - name: Verify the browser helpers
+        run: |
+          APP="apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/$(jq -r .productName apps/desktop/src-tauri/tauri.conf.json).app"
+          test ! -e "$APP/Contents/Frameworks/Chromium Embedded Framework.framework"
+          for h in "" " (GPU)" " (Renderer)" " (Plugin)" " (Alerts)"; do
+            HELPER="$APP/Contents/Frameworks/Carbon Helper$h.app"
+            codesign --verify --strict "$HELPER"
+            codesign -d --entitlements - "$HELPER" 2>&1 | grep -q disable-library-validation
+          done
+          codesign -d --entitlements - "$APP" 2>&1 | grep -q disable-library-validation
+          codesign --verify --strict "$APP/Contents/Helpers/Carbon Island.app"
+
+      # Copied out of the bundle to ~/.local/bin, where it runs on its own
+      # signature. Both arches, or an Intel Mac gets a CLI it cannot run.
+      - name: Verify the bundled CLI
+        run: |
+          APP="apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/$(jq -r .productName apps/desktop/src-tauri/tauri.conf.json).app"
+          CLI="$APP/Contents/MacOS/carbon-cli"
+          codesign --verify --strict "$CLI"
+          codesign -d --verbose=2 "$CLI" 2>&1 | grep -q 'flags=.*runtime'
+          lipo "$CLI" -verify_arch arm64 x86_64
+          "$CLI" --version
+
+      # If configured, R2 takes the download traffic off GitHub's asset CDN.
+      # A partially configured mirror fails before any release is published.
+      - name: Mirror to R2
+        id: mirror
+        if: vars.R2_BUCKET != '' || vars.DOWNLOADS_URL != ''
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          # R2 refuses the checksum headers newer CLIs send by default.
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          DOWNLOADS_URL: ${{ vars.DOWNLOADS_URL }}
+        run: |
+          set -euo pipefail
+          : "${AWS_ACCESS_KEY_ID:?}" "${AWS_SECRET_ACCESS_KEY:?}" "${R2_ACCOUNT_ID:?}" "${R2_BUCKET:?}" "${DOWNLOADS_URL:?}"
+          BUNDLE=apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle
+          put() {
+            aws s3 cp "$1" "s3://${R2_BUCKET}/$2" \
+              --endpoint-url "https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com" \
+              --cache-control "public, max-age=31536000, immutable"
+          }
+          DMG="$(ls "$BUNDLE"/dmg/*.dmg)"
+          put "$DMG" "${GITHUB_REF_NAME}/$(basename "$DMG")"
+          # The bundler writes `Carbon.app.tar.gz`; tauri-action renames it on
+          # upload, and the manifest names the renamed one.
+          put "$(ls "$BUNDLE"/macos/*.app.tar.gz)" "${GITHUB_REF_NAME}/Carbon_universal.app.tar.gz"
+          echo "dmg=$(basename "$DMG")" >> "$GITHUB_OUTPUT"
+
+  # Enable only after installed-package and updater validation on both arches.
+  linux:
+    if: vars.LINUX_DESKTOP_RELEASE_ENABLED == 'true'
+    uses: ./.github/workflows/linux-desktop.yml
+    with:
+      release: true
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+  # Keep both channels on the updates branch. Pages deploys their artifact
+  # explicitly because pushes made with GITHUB_TOKEN don't trigger Pages.
+  manifest:
+    needs: [build, linux]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.linux.result == 'success' || needs.linux.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Save manifest merge tool
+        run: cp .github/scripts/merge-linux-manifest.py "$RUNNER_TEMP/merge-linux-manifest.py"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.linux.result == 'success'
+        with:
+          pattern: linux-desktop-*
+          path: ${{ runner.temp }}/linux-desktop
+      - uses: actions/checkout@v4
+        with:
+          ref: updates
+          fetch-depth: 1
+
+      - env:
+          LINUX_READY: ${{ needs.linux.result == 'success' }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.build.outputs.release_id }}
+          DOWNLOADS_URL: ${{ vars.DOWNLOADS_URL }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          DMG: ${{ needs.build.outputs.dmg }}
+        run: |
+          set -euo pipefail
+          : "${RELEASE_ID:?}"
+          RELEASE_API="repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}"
+          MANIFEST_ID="$(gh api "$RELEASE_API" --jq '.assets[] | select(.name == "latest.json") | .id')"
+          : "${MANIFEST_ID:?}"
+          gh api -H "Accept: application/octet-stream" \
+            "repos/${GITHUB_REPOSITORY}/releases/assets/${MANIFEST_ID}" > manifest.json
+          jq -e --arg version "${GITHUB_REF_NAME#v}" '
+            .version == $version and
+            (.platforms | [.["darwin-aarch64"], .["darwin-x86_64"]]
+              | all((.url | startswith("https://")) and (.signature | length > 0)))
+          ' manifest.json >/dev/null
+
+          if [ -n "$DOWNLOADS_URL" ]; then
+            jq --arg from "https://github.com/${GITHUB_REPOSITORY}/releases/download/" \
+               --arg to "${DOWNLOADS_URL%/}/" \
+               '.platforms |= with_entries(if (.key | startswith("darwin-")) then .value.url |= sub($from; $to) else . end)' \
+               manifest.json > mirrored.json
+            mv mirrored.json manifest.json
+            jq -e --arg base "${DOWNLOADS_URL%/}/" \
+              '[.platforms | to_entries[] | select(.key | startswith("darwin-")) | .value.url] | length > 0 and all(startswith($base))' manifest.json >/dev/null
+          fi
+
+          if [ "$LINUX_READY" = true ]; then
+            python3 "$RUNNER_TEMP/merge-linux-manifest.py" manifest.json "$RUNNER_TEMP/linux-desktop" "$GITHUB_REPOSITORY"
+            for arch in x86_64 aarch64; do
+              dir="$RUNNER_TEMP/linux-desktop/linux-desktop-$arch"
+              (cd "$dir" && sha256sum -c SHA256SUMS)
+              gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
+                "$dir"/*.AppImage "$dir"/*.sig "$dir"/*.deb "$dir"/*.rpm
+            done
+          fi
+
+          # Writes the release over a channel manifest unless that would move
+          # the channel *backwards*. A stable release still serves both
+          # channels — someone on beta should be offered the newer stable — but
+          # a beta line runs ahead of stable for its whole life, so a stable
+          # hotfix shipped while one is open must not clobber it: existing beta
+          # users would see nothing (the client never downgrades), and a fresh
+          # beta opt-in could never reach the beta at all. An equal version
+          # rewrites, so re-running a release republishes its own manifest; a
+          # missing or unreadable manifest is written, never an error.
+          #
+          # node-semver's own comparison, prerelease rules included — the one
+          # the updater plugin makes. Not `sort -V`, which puts 0.9.4-beta.2
+          # *above* 0.9.4. `-p` lets a prerelease satisfy the range. Installed
+          # up front so a registry failure fails the job rather than reading
+          # as "not newer" and overwriting.
+          npm install --global semver
+          NEW="$(jq -r .version manifest.json)"
+          promote() {
+            cur="$(jq -r '.version // empty' "$1" 2>/dev/null || true)"
+            if [ -n "$cur" ] && semver -p -r ">$NEW" "$cur" >/dev/null; then
+              echo "keeping $1 at $cur — $NEW is older"
+            else
+              cp manifest.json "$1"
+            fi
+          }
+
+          promote beta.json
+          if [ "${{ needs.build.outputs.channel }}" = "stable" ]; then
+            promote stable.json
+          fi
+          rm manifest.json
+
+          gh api --method PATCH "$RELEASE_API" -F draft=false --silent
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          # A release that moved no manifest — a re-tag older than every
+          # channel — leaves nothing staged, and an empty commit would fail
+          # the job over a push that had nothing to say.
+          git diff --cached --quiet || {
+            git commit -m "release ${GITHUB_REF_NAME}"
+            git push
+          }
+
+          # The site's download button follows stable.json, so the same guard
+          # that keeps the manifest from moving backwards keeps it too — and
+          # only after the push landed, since a push lost to a concurrent
+          # release means this one did not win. A server-side copy of the key
+          # the build job uploaded; nothing is re-sent.
+          if [ -n "$DMG" ] && [ "$(jq -r '.version // empty' stable.json 2>/dev/null)" = "$NEW" ]; then
+            aws s3 cp "s3://${R2_BUCKET}/${GITHUB_REF_NAME}/${DMG}" "s3://${R2_BUCKET}/Carbon_universal.dmg" \
+              --endpoint-url "https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com" \
+              --metadata-directive REPLACE \
+              --content-type application/x-apple-diskimage \
+              --cache-control "public, max-age=300"
+          fi
+
+      - name: Stage updater manifests
+        run: |
+          mkdir pages
+          cp ./*.json pages/
+
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        with:
+          path: pages
+
+  # The implicit success() reads the whole needs chain, so a skipped linux
+  # skipped this too even though manifest ran.
+  publish-updates:
+    needs: manifest
+    if: ${{ !cancelled() && needs.manifest.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

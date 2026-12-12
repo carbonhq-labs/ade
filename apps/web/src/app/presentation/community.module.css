@@ -1,0 +1,129 @@
+.community {
+  display: grid;
+  grid-template-columns: minmax(0, 520px) minmax(0, 480px);
+  align-content: safe center;
+  justify-content: center;
+  gap: clamp(14px, 2.4vw, 32px);
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.discord {
+  display: grid;
+  align-content: center;
+  gap: 14px;
+  padding: clamp(24px, 4vw, 48px);
+  border-radius: 14px;
+  color: white;
+  background: radial-gradient(circle at 85% 10%, #8b95ff, transparent 55%), #5865f2;
+  box-shadow: 0 18px 65px #0006;
+}
+
+.discord:hover { filter: brightness(1.06); }
+.discordMark { width: 52px; height: 52px; }
+.discord strong { font: 540 clamp(30px, 3.4vw, 50px)/1.02 var(--font-sans); letter-spacing: -0.05em; text-wrap: balance; }
+.discord > span { max-width: 36ch; color: #ffffffd9; font-size: 15px; line-height: 1.45; }
+.invite { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; font: 500 14px var(--font-geist-mono), monospace; }
+.invite svg { width: 15px; height: 15px; }
+
+.ways { display: grid; align-content: center; gap: 8px; padding: 0; margin: 0; list-style: none; }
+.ways button, .ways a {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #141414;
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ways button:hover, .ways a:hover { border-color: #ffffff70; color: var(--ink); }
+.ways span { display: grid; gap: 3px; }
+.ways strong { color: var(--ink); font-size: 17px; font-weight: 520; letter-spacing: -0.01em; }
+.ways svg { flex: none; width: 17px; height: 17px; color: var(--ink); }
+
+.coming {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 560px));
+  align-content: safe center;
+  justify-content: center;
+  gap: clamp(14px, 2.4vw, 28px);
+  padding: 0;
+  margin: 0;
+  min-height: 0;
+  overflow-y: auto;
+  list-style: none;
+  scrollbar-width: thin;
+}
+
+.card { overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: #141414; }
+
+.art { position: relative; aspect-ratio: 16 / 10; overflow: hidden; background: #fff; }
+.art img { object-fit: cover; }
+.art[data-art="mods"] { display: grid; place-content: center; gap: 16px; background: radial-gradient(circle, #0000001a 0.8px, transparent 1px) center / 14px 14px, #fafafa; }
+
+.window {
+  position: relative;
+  display: grid;
+  grid-template: 18px 1fr / 52px 1fr 96px;
+  width: min(340px, 62vw);
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border: 1px solid #0002;
+  border-radius: 9px;
+  background: white;
+  box-shadow: 0 14px 40px #0002;
+}
+
+.lights { display: flex; grid-column: 1 / -1; align-items: center; gap: 4px; padding-left: 7px; border-bottom: 1px solid #0000000f; }
+.lights i { width: 6px; height: 6px; border-radius: 50%; background: #0002; }
+.sidebar { border-right: 1px solid #0000000f; background: #f4f4f4; }
+.main { margin: 10px; border-radius: 5px; background: repeating-linear-gradient(#0000000d 0 6px, transparent 6px 14px); }
+
+.slot {
+  display: grid;
+  grid-auto-flow: column;
+  place-content: center;
+  gap: 4px;
+  margin: 6px 6px 6px 0;
+  border: 1.5px dashed #db2777;
+  border-radius: 6px;
+  background: #db27771a;
+  color: #db2777;
+  font-size: 12px;
+  font-weight: 600;
+  animation: plug 2.6s cubic-bezier(.24,.65,.2,1) infinite alternate;
+}
+
+.slot svg { width: 13px; height: 13px; }
+
+@keyframes plug {
+  from { opacity: .35; transform: translateX(14px); }
+  60%, to { opacity: 1; transform: none; }
+}
+
+.kinds { display: flex; justify-content: center; gap: 6px; }
+.kinds span { display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px; border: 1px solid #0000001a; border-radius: 99px; background: white; color: #333; font-size: 12px; }
+.kinds svg { width: 13px; height: 13px; }
+
+.copy { display: grid; justify-items: start; gap: 8px; padding: 20px 22px 24px; }
+.badge { padding: 3px 9px; border: 1px solid #db277766; border-radius: 99px; color: #f472b6; font-size: 11.5px; font-weight: 550; letter-spacing: .02em; }
+.copy h2 { margin: 0; font: 540 clamp(24px, 2.3vw, 34px)/1.05 var(--font-sans); letter-spacing: -0.045em; }
+.copy p { max-width: 46ch; margin: 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
+
+@media (max-width: 899px) {
+  /* max-content rows, or the cards' overflow clip lets the rows shrink to the pane and cut their text. */
+  .community, .coming { grid-template-columns: minmax(0, 560px); grid-auto-rows: max-content; align-content: start; padding-bottom: 12px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slot { animation: none; }
+}

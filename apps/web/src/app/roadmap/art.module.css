@@ -1,0 +1,98 @@
+/* The roadmap's card art runs on the homepage clock (`--home-clock`, from
+   `home/motion.module.css`). These are the few moves that clock does not
+   already spell. Every loop rests at 0.9 under reduced motion, so each scene
+   is laid out to be finished there. */
+
+.stage {
+  position: relative;
+  isolation: isolate;
+  border-bottom: 1px solid var(--color-hairline);
+  background: radial-gradient(ellipse at 50% 70%, var(--stage-glow), transparent 78%), var(--stage-ground);
+  --stage-ground: #121316;
+  --stage-glow: #282b32;
+}
+
+.stage::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(var(--color-muted-foreground) 0.65px, transparent 0.85px);
+  background-size: 9px 9px;
+  opacity: 0.2;
+  mask-image: radial-gradient(ellipse at center, #000 25%, transparent 85%);
+}
+
+:global(:root[data-scheme="light"]) .stage {
+  --stage-ground: #f0f1f3;
+  --stage-glow: #fafafb;
+}
+
+/* Grows from nothing to full width from --s over --l. */
+.grow {
+  width: calc(clamp(0, (var(--home-clock) - var(--s)) / var(--l), 1) * var(--w, 100%));
+}
+
+/* Rises 6px into place while fading in at --s. */
+.rise {
+  opacity: clamp(0, (var(--home-clock) - var(--s)) * 16, 1);
+  transform: translateY(calc((1 - clamp(0, (var(--home-clock) - var(--s)) * 16, 1)) * 6px));
+}
+
+/* Pops from 94% to full size at --s, anchored bottom left. */
+.pop {
+  transform-origin: 0 100%;
+  opacity: clamp(0, (var(--home-clock) - var(--s)) * 20, 1);
+  transform: scale(calc(0.94 + 0.06 * clamp(0, (var(--home-clock) - var(--s)) * 20, 1)));
+}
+
+.level {
+  height: calc(var(--w) * 100%);
+  transform-origin: center;
+  animation: wave 680ms ease-in-out infinite alternate paused;
+  animation-delay: calc(var(--w) * -1s);
+}
+
+@keyframes wave {
+  from { transform: scaleY(0.22); }
+  to { transform: scaleY(1); }
+}
+
+.blink {
+  animation: blink 1s steps(1) infinite;
+  animation-play-state: paused;
+}
+
+@keyframes blink {
+  50% { opacity: 0; }
+}
+
+.spin {
+  animation: spin 1.4s linear infinite;
+  animation-play-state: paused;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+[data-play] .level,
+[data-play] .blink,
+[data-play] .spin {
+  animation-play-state: running;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .level,
+  .blink,
+  .spin {
+    animation: none;
+  }
+}
+
+li:nth-child(3n + 2) > .stage {
+  --phase: -0.47;
+}
+
+li:nth-child(3n) > .stage {
+  --phase: -0.64;
+}

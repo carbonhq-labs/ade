@@ -1,0 +1,92 @@
+{
+  "data": {
+    "viewer": {
+      "login": "matthieu-pm"
+    },
+    "repository": {
+      "pullRequest": {
+        "number": 453,
+        "url": "https://github.com/matthieu-pm/carbonhq/pull/453",
+        "state": "MERGED",
+        "baseRefName": "main",
+        "headRefOid": "7ce17537f3e920901e84e83d2f6d4c4a73847c94",
+        "mergeable": "UNKNOWN",
+        "updatedAt": "2026-12-12T00:16:47Z",
+        "comments": {
+          "nodes": [
+            {
+              "id": "IC_kwDOVh7Ccc8AAAABx12Seg",
+              "author": {
+                "login": "vercel"
+              },
+              "body": "Deployment failed for project [carbonhq-web](https://vercel.com/matthieu-pm/carbonhq-web) with the following error:\n~~~\nResource is limited - try again in 24 hours (more than 100, code: \"api-deployments-free-per-day\").\n~~~\nLearn More: https://vercel.com/matthieu-pm?upgradeToPro=build-rate-limit",
+              "publishedAt": "2026-12-12T00:15:57Z",
+              "url": "https://github.com/matthieu-pm/carbonhq/pull/453#issuecomment-7639765626"
+            },
+            {
+              "id": "IC_kwDOVh7Ccc8AAAABx12USw",
+              "author": {
+                "login": "vercel"
+              },
+              "body": "Deployment failed for project [carbon-web](https://vercel.com/matthieu-pm/carbon-web) with the following error:\n~~~\nResource is limited - try again in 24 hours (more than 100, code: \"api-deployments-free-per-day\").\n~~~\nLearn More: https://vercel.com/matthieu-pm?upgradeToPro=build-rate-limit",
+              "publishedAt": "2026-12-12T00:15:58Z",
+              "url": "https://github.com/matthieu-pm/carbonhq/pull/453#issuecomment-7639766091"
+            },
+            {
+              "id": "IC_kwDOVh7Ccc8AAAABx12VqQ",
+              "author": {
+                "login": "vercel"
+              },
+              "body": "Deployment failed for project [carbon-docs](https://vercel.com/matthieu-pm/carbon-docs) with the following error:\n~~~\nResource is limited - try again in 24 hours (more than 100, code: \"api-deployments-free-per-day\").\n~~~\nLearn More: https://vercel.com/matthieu-pm?upgradeToPro=build-rate-limit",
+              "publishedAt": "2026-12-12T00:15:59Z",
+              "url": "https://github.com/matthieu-pm/carbonhq/pull/453#issuecomment-7639766441"
+            }
+          ]
+        },
+        "reviews": {
+          "nodes": []
+        },
+        "reviewThreads": {
+          "nodes": []
+        },
+        "commits": {
+          "nodes": [
+            {
+              "commit": {
+                "oid": "7ce17537f3e920901e84e83d2f6d4c4a73847c94",
+                "statusCheckRollup": {
+                  "state": "FAILURE",
+                  "contexts": {
+                    "nodes": [
+                      {
+                        "__typename": "StatusContext",
+                        "context": "Vercel – carbon-docs",
+                        "state": "FAILURE",
+                        "targetUrl": "https://vercel.com/matthieu-pm?upgradeToPro=build-rate-limit",
+                        "isRequired": false
+                      },
+                      {
+                        "__typename": "StatusContext",
+                        "context": "Vercel – carbon-web",
+                        "state": "FAILURE",
+                        "targetUrl": "https://vercel.com/matthieu-pm?upgradeToPro=build-rate-limit",
+                        "isRequired": false
+                      },
+                      {
+                        "__typename": "StatusContext",
+                        "context": "Vercel – carbonhq-web",
+                        "state": "FAILURE",
+                        "targetUrl": "https://vercel.com/matthieu-pm?upgradeToPro=build-rate-limit",
+                        "isRequired": false
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,43 @@
+import { ChatActivityMark } from "@/components/chat/WorkingIndicator";
+import SubagentAvatar from "@/components/SubagentAvatar";
+
+/// Standing notice that async subagents are still working — driven by the
+/// latest `background_tasks_changed` set, so it outlives the turn that spawned
+/// the tasks and leaves when the set drains.
+///
+/// A button, because this is the one row on screen that says work is happening
+/// somewhere the transcript does not show it — the panel is where that work
+/// lives, and asking the reader to find the tab themselves is asking them to
+/// know the panel has one. Opens the subagents tab rather than toggling: a
+/// notice that closed the thing it points at would be a lie the second time it
+/// is pressed.
+///
+/// No chevron and no hover chrome. `SubagentRow` earns one by sitting in a
+/// column of rows that mostly do not open anything; this sits alone below the
+/// transcript, where the affordance is the row itself.
+export default function BackgroundTasksIndicator({
+  count,
+  agentIds = [],
+  onOpen,
+}: {
+  count: number;
+  agentIds?: string[];
+  onOpen: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      aria-label={`Show ${count} background task${count === 1 ? "" : "s"} in the subagent panel`}
+      className="flex cursor-pointer items-center gap-2 text-left"
+    >
+      {agentIds.length ? <span className="flex shrink-0 gap-0.5">
+        {agentIds.slice(0, 3).map((id) => <SubagentAvatar key={id} seed={id} state="working" />)}
+      </span> : <ChatActivityMark state="background" variant="spiral" />}
+
+      <span className="shimmer-text text-chat">
+        {count} Background Task{count === 1 ? "" : "s"}
+      </span>
+    </button>
+  );
+}

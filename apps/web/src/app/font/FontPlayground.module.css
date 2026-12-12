@@ -1,0 +1,248 @@
+.section {
+  --line: color-mix(in srgb, var(--specimen-paper) 14%, transparent);
+  --quiet: color-mix(in srgb, var(--specimen-paper) 66%, transparent);
+  --track: color-mix(in srgb, var(--specimen-paper) 21%, var(--specimen-ink));
+  padding-bottom: clamp(56px, 9vh, 124px);
+}
+
+.toolbar {
+  display: flex;
+  width: min(900px, calc(100% - 2 * var(--gutter)));
+  align-items: center;
+  gap: clamp(14px, 1.4vw, 22px);
+  margin-inline: auto;
+  font-size: 13px;
+}
+
+.options {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.toolbar svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.preset {
+  position: relative;
+}
+
+.preset select,
+.action,
+.alignment {
+  min-height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--specimen-paper) 5%, var(--specimen-ink));
+}
+
+.preset select {
+  width: 126px;
+  padding-inline: 10px 28px;
+  appearance: none;
+  cursor: pointer;
+}
+
+.preset svg {
+  position: absolute;
+  top: 50%;
+  inset-inline-end: 9px;
+  color: var(--quiet);
+  pointer-events: none;
+  translate: 0 -50%;
+}
+
+.alignment {
+  display: flex;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.alignOption,
+.action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--quiet);
+  cursor: pointer;
+}
+
+.alignOption {
+  position: relative;
+  width: 35px;
+  min-height: 34px;
+}
+.alignOption + .alignOption { border-inline-start: 1px solid var(--line); }
+.alignOption:first-of-type { border-radius: 5px 0 0 5px; }
+.alignOption:last-of-type { border-radius: 0 5px 5px 0; }
+.action { gap: 6px; padding-inline: 10px; white-space: nowrap; }
+
+.action[aria-pressed="true"],
+.alignOption:has(:checked) {
+  background: color-mix(in srgb, var(--specimen-paper) 14%, transparent);
+  color: var(--specimen-paper);
+}
+
+.action:focus-visible,
+.preset select:focus-visible,
+.alignOption:has(:focus-visible),
+.range input:focus-visible {
+  outline: 2px solid var(--specimen-paper);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .action:hover, .alignOption:hover { color: var(--specimen-paper); }
+}
+
+.editor {
+  --line-step: 1.08em;
+  --padding-y: clamp(58px, 8.2vw, 128px);
+  --inset: max(var(--gutter), calc((100% - 1350px) / 2));
+  position: relative;
+  display: grid;
+  isolation: isolate;
+  font-size: var(--sample-size, clamp(34px, 11vw, 160px));
+  line-height: 1.08;
+}
+
+.editor[data-slanted="true"] { font-style: oblique; font-synthesis: style; }
+
+.guides {
+  position: absolute;
+  inset: calc(var(--padding-y) + 0.895em) 0 var(--padding-y);
+  background: var(--dotted-guide-fill);
+  mask-image: repeating-linear-gradient(#000 0 1px, transparent 1px var(--line-step)),
+    var(--dotted-guide-dots);
+  mask-size: auto, var(--dotted-guide-period) 100%;
+  mask-composite: intersect;
+  pointer-events: none;
+}
+
+.mirror,
+.input {
+  width: 100%;
+  min-width: 0;
+  grid-area: 1 / 1;
+  padding: var(--padding-y) var(--inset);
+  border: 0;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.mirror {
+  min-height: calc(2 * (var(--line-step) + var(--padding-y)));
+  visibility: hidden;
+}
+
+.input {
+  z-index: 1;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  resize: none;
+  background: transparent;
+  color: var(--specimen-paper);
+  caret-color: var(--specimen-paper);
+}
+.input::placeholder {
+  color: var(--quiet);
+  opacity: 1;
+}
+.input:focus { outline: none; }
+.input:focus-visible { box-shadow: inset 0 1px var(--line), inset 0 -1px var(--line); }
+
+.ranges {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(10px, 1.5vw, 22px);
+}
+
+.range {
+  display: grid;
+  gap: 1px;
+}
+
+.rangeLabel {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  color: var(--quiet);
+  font-size: 12px;
+}
+.rangeLabel span {
+  color: var(--specimen-paper);
+  font-variant-numeric: tabular-nums;
+}
+
+.range input {
+  width: 100%;
+  height: 20px;
+  min-width: 0;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.range input::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--track);
+}
+.range input::-moz-range-track {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--track);
+}
+.range input::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
+  margin-top: -5.5px;
+  appearance: none;
+  border: 0;
+  border-radius: 50%;
+  background: var(--specimen-paper);
+}
+.range input::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--specimen-paper);
+}
+
+@media (max-width: 759px) {
+  .toolbar {
+    max-width: 440px;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 12px;
+  }
+  .ranges { flex: 1 1 100%; }
+}
+
+@media (max-width: 409px) {
+  .options {
+    max-width: 100%;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 5px;
+  }
+  .preset select { width: 100px; padding-inline: 8px 20px; }
+  .preset svg { width: 13px; inset-inline-end: 6px; }
+  .alignOption { width: 28px; }
+  .action { padding-inline: 7px; }
+}
+
+@media (forced-colors: active) {
+  .range input { appearance: auto; }
+}

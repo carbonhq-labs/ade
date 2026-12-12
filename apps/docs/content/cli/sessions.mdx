@@ -1,0 +1,199 @@
+---
+title: Sessions
+description: Start, list, read and message Carbon sessions from the command line, with every flag for model, effort, agent, base branch, issues and fast mode.
+sidebar:
+  order: 2
+---
+
+`carbon session` starts and manages the same sessions you see in the sidebar. A session made here is an ordinary session: you can open it, read it, stop it or delete it like any other.
+
+Run from inside a Carbon session, every command knows which session is calling. A new session is nested under the caller and inherits its settings. Run from your own terminal, there is no caller, so the app's defaults apply.
+
+## Start a session
+
+```bash
+carbon session new "Fix the login redirect loop. Steps to reproduce: …"
+```
+
+Prints the new session's id, then a line like `Started "Fix login redirect loop" in worktree calm-owl`. It returns at once: the session starts working on its own and nothing waits for it.
+
+Write the prompt for someone who has not read your conversation. The new session starts with no context.
+
+| Flag | What it does | Default |
+|---|---|---|
+| `--project <path>` | The repo to run in. | The git repo you are in, then the calling session's project. |
+| `--model <alias>` | A model the agent knows, like `opus`, `sonnet`, `fable` or `haiku` on Claude Code, or a `provider/model` id on pi. | The calling session's model, if the agent is the same. Otherwise the agent's own default. |
+| `--effort <level>` | `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. | The calling session's effort, if the agent is the same. Otherwise the model's default. |
+| `--harness <name>` | Which agent runs it: `claude_code`, `codex`, `pi`, `fx`, `vibe` or `grok`. | The calling session's agent, else Claude Code. |
+| `--base <session\|ref>` | Start the worktree from existing work: a session id, a branch, a tag or a commit. Committed work only. | `origin/<default branch>` |
+| `--title <title>` | The session's title. | One generated from the prompt. |
+| `--issue <ID>` | An issue this work is against, like `DRA-53` or `owner/repo#12`. Repeat for several. | None. |
+| `--fast` | Run at the agent's faster tier, which uses more of your plan. | The calling session's setting, if the agent is the same. |
+| `--task` | Track this delegation and deliver its result to the calling session. | Off. |
+| `--await` | Also make the calling task wait for the child result and its next turn. Requires `--task` and an active calling task on the same server. | Off. |
+| `--request-id <id>` | Reuse the same arguments and ID after a lost reply instead of starting another session. | Omitted; tracked tasks generate one. |
+| `--json` | Print a creation receipt as JSON. With `--task`, the receipt includes the task ID. | Off. |
+| `--hidden` | Keep the session out of the sidebar. It shows only in the calling session's crew. Needs a calling session. | Off. |
+| `--permission-mode <mode>` | `plan`, `manual`, `dontAsk`, `auto` or `bypassPermissions`. Never broader than the calling session's. | The calling session's, else the app's default. |
+
+`--from` is an older name for `--base` and still works.
+
+```bash
+carbon session new --harness codex --effort high "Port the retry logic to the Go client"
+carbon session new --model opus --fast "Rename the config keys listed below …"
+carbon session new --issue DRA-53 --title "Add the issue panel" "Build the issue panel described in DRA-53"
+```
+
+### Always a worktree
+
+Every session made here gets its own git worktree on its own branch, `worktree-<name>`. There is no flag to turn that off and no flag to pick the name. Sessions started this way run at the same time, and two agents in one checkout overwrite each other.
+
+The worktree starts at `origin/<default branch>`, not at the branch you are on. So a plain new session cannot see unpushed work. Pass `--base` to start it from a session's branch or any ref; see [Orchestration](/cli/orchestration#review-with-a-second-model).
+
+### What a new session inherits
+
+From the calling session it takes the agent, the model, the effort, fast mode and the permission mode. Each can be overridden with a flag, and the permission mode only toward a narrower one.
+
+The model, effort and fast mode only carry over when the new session uses the same agent. A Codex session started from a Claude Code one takes Codex's own defaults, since the two have different models and their effort levels do not match.
+
+A new session runs under the caller's permission mode, or the app's default with no caller. See [Orchestration](/cli/orchestration#permission-modes).
+
+The new session inherits no conversation. Put everything it needs in the prompt.
+
+### How deep it can go
+
+A session you start from the composer may create sessions. Those may create sessions too. Their sessions may not. Past that, `carbon session new` and `carbon draft start` are refused with a message saying so. Start the next batch from a top-level session.
+
+## List sessions
+
+```bash
+carbon session ls
+carbon session ls --machine vps
+carbon session ls --machine all --all --json
+```
+
+One line per session: id, status, title, branch. A session created by another one also says `spawned by <id>`, and a hidden one says `hidden`.
+
+| Flag | What it does |
+|---|---|
+| `--all` | Every project, not just this one. |
+| `--project <path>` | List this repo instead of the one you are in. |
+| `--json` | One JSON array, for scripts. Each entry carries `sessionId`, `title`, `cwd`, `projectPath`, `branch`, `worktreeName`, `status`, `modified`, `parentSessionId` and `hidden`. |
+| `--machine <name\|all>` | One connected machine, or this one and every connected machine. `--all` separately includes every project. Remote rows also carry `machine`. |
+
+Status is `idle`, `in_progress` or `completed`. `completed` means the turn finished and nobody has opened the session since. Settled sessions are not listed.
+
+Ordinary sessions do not report back automatically. [Wait for one](#read-a-session-and-wait-for-it), read what it did, or ask it to [message you](#send-a-message). [Tracked tasks](/cli/orchestration#track-a-delegated-task) deliver their results to the calling session.
+
+## Read a session and wait for it
+
+```bash
+carbon session read <id>
+carbon session read <id> --activity --after 42
+carbon session wait <id> --timeout 120
+```
+
+`read` prints one page of the session's transcript as JSON, oldest first. By default a page holds the user's and the agent's messages. `--activity` adds tool calls, tool results, errors and the end of each turn. Subagents' own work is left out.
+
+| Flag | What it does | Default |
+|---|---|---|
+| `--activity` | Include tool calls, tool results, errors and turn ends. | Messages only. |
+| `--after <position>` | Only items after this position. | The start of the transcript. |
+| `--limit <n>` | Items per page, 1 to 100. | 20 |
+| `--max-chars <n>` | Characters kept per item, 1 to 50000. A longer item is cut and says `"truncated": true`. | 4000 |
+
+Each item carries a `position`, its `kind` (`user`, `assistant`, `tool_call`, `tool_result`, `turn_end` or `error`), `ts` and `text`. A relayed message names the session that sent it in `from`. A tool result shares its call's `callId`. The page also carries the session's `title` and `status`, `hasMore`, and `nextPosition`. Pass `nextPosition` as `--after` to read the next page, or later to read only what is new.
+
+`wait` blocks until the session's current turn ends, then prints JSON: `status`, `lastTurn` (`success`, `error` or `interrupted`), `timedOut`, `questions` and `position`. A session with no turn running answers at once. A message you just sent counts as work to come, so `send` followed by `wait` waits for the turn the message starts. A question or permission card returns the wait early, with the cards in `questions`; answer them in the session. `--timeout` is in seconds, 0 to 600, default 60. Timing out does not stop the turn. Through another machine a wait answers after 100 seconds at most, so call it again.
+
+A message to a settled session waits until the session is brought back, so it does not hold a wait open. A message whose delivery failed starts no turn; check it with `carbon session delivery`.
+
+A message the user edited and ran again leaves both versions in what `read` returns, the old one first.
+
+A turn ending does not mean every background task has. A task the agent started in the background can open a new turn after the wait returns.
+
+## Send a message
+
+```bash
+carbon session send 0198f0a2-1c5e-7000-8000-000000000000 "The API moved to /v2. Update the client to match."
+```
+
+The CLI prints a message ID to stdout after saving the prompt. Save that ID to check delivery. An idle session starts a turn; a busy one picks up the prompt after its current turn. A settled session waits until you bring it back. The saved queue survives a server restart. This is separate from the prompt queue in the composer.
+
+```bash
+carbon session delivery <session-id> <message-id>
+carbon session cancel-delivery <session-id> <message-id>
+```
+
+Delivery prints JSON. **Accepted** means saved, not submitted. **Submitting** is not a final outcome. **Submitted** means handed to the agent, not that it finished. **Uncertain** means Carbon cannot confirm submission and will not resend automatically. Inspect the receiving session before sending again. `cancel-delivery` only retracts messages that have not entered submission. For a known pre-submission failure, see [Recovery](/cli/recovery).
+
+These receipts require the [current CLI and server](/cli#commands). Older builds may show only `Queued` or `Delivered`. Use `--task` on a send to track its result as a [delegated task](/cli/orchestration#track-a-delegated-task).
+
+Sent from inside a session, the receiving agent is told which session sent it, with its id, so it can reply with `carbon session send`. A message never changes the receiving session's model, effort or permission mode.
+
+A session cannot message one running in a broader permission mode than its own, except its own parent. See [Orchestration](/cli/orchestration#permission-modes).
+
+## Answer a session's questions
+
+```bash
+carbon session questions <session-id>
+carbon session answer <session-id> <request-id> --answer 1="Tabs" --answer 2="lint, test"
+```
+
+`questions` prints a session's open question cards as JSON. Permission cards are not listed. `answer` takes `N=VALUE` once per question, counting from 1; a question left out is skipped, and `--skip` skips the card. From inside a session, only the session that started the asking one or delegated it a task may answer. See [Questions from a child](/cli/orchestration#questions-from-a-child).
+
+## Rename, stop, settle
+
+```bash
+carbon session rename <id> "Add retry to the upload client"
+carbon session stop <id>
+carbon session settle <id>
+carbon session settle <id> --delete-worktree
+carbon session unsettle <id>
+carbon session set-aside <id>
+carbon session unset-aside <id>
+```
+
+| Command | What it does |
+|---|---|
+| `rename <id> <title>` | Renames the session. Your title stays: no generated one replaces it. |
+| `stop <id>` | Stops the running turn, like the Stop button. |
+| `settle <id>` | Stops the session and moves it out of the active list. Its worktree stays. Refused while a turn is running. |
+| `settle <id> --delete-worktree` | Also deletes the worktree and its branch, whatever they hold, uncommitted and unpushed work included. Nothing asks first. |
+| `unsettle <id>` | Brings a settled session back to the active list. |
+| `set-aside <id>` | Sinks the session to the bottom of the sidebar: started, not wanted now. |
+| `unset-aside <id>` | Takes it out of set-aside. |
+
+These are the same as the sidebar's buttons. Settling a session also settles the hidden sessions it started.
+
+## Worktree setup
+
+```bash
+carbon session setup
+carbon session setup --wait
+carbon session setup --rerun <id>
+```
+
+When the repository has a `carbon.json` with a worktree setup (see [Worktrees](/using-carbon/worktrees#set-up-every-new-worktree)), these read and drive it. The session defaults to the one running the command.
+
+| Command | What it does |
+|---|---|
+| `setup [<id>]` | Prints `none`, `running`, `done` or `failed`. A failed setup also prints the end of its log. |
+| `setup --wait` | Waits while setup runs, up to `--timeout` seconds (110 by default, at most 600), then prints the state. Still `running` means run it again. |
+| `setup --rerun [<id>]` | Copies the files and runs setup again in the session's worktree. |
+
+`--json` prints the state, the log's path and its last lines as one object. These need a Carbon server from this release or later.
+
+## Sessions on another machine
+
+Pass `--machine <name>` to start a session on another connected machine. Commands naming an existing session id find its machine automatically. New sessions use the other machine's checkout; see [Work on another machine](/cli/servers#work-on-another-machine).
+
+## Limits
+
+- No flag sets the worktree name or turns the worktree off.
+- `--permission-mode` can narrow the caller's mode, never widen it.
+- `--fast` can only turn fast mode on. Leaving it off inherits the caller's setting.
+- `--base` sees committed work only. Changes not yet committed are not in the new worktree.
+- A model that has no faster tier runs at its normal speed with `--fast`, and nothing says so.
+- `read` shows the main conversation only, not subagents' own work.
+- `wait` cannot answer a question or permission card. Answer it in the session.

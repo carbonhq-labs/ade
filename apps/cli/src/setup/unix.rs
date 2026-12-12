@@ -1,0 +1,991 @@
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use super::{Install, ServiceCommand, OnOff, Run, Tunnel};
+
+/// The phone's pairing QR, for a server with no app to draw it. Light
+/// modules are the blocks, since a terminal is usually light text on dark.
+pub(super) fn pair() -> Result<(), String> {
+    use qrcode::render::unicode::Dense1x2;
+    let url = tunnel_address()?.ok_or("the server has no public address yet. Turn it on: carbon server tunnel on")?;
+    let link = carbon_proto::pair_link(&url, &serve_token()?, &carbon_proto::machine_name());
+    let code = qrcode::QrCode::new(link).map_err(|e| e.to_string())?;
+    let art = code.render::<Dense1x2>().dark_color(Dense1x2::Light).light_color(Dense1x2::Dark).build();
+    println!(
+        "{art}\n\nPoint the iPhone's Camera at this, or scan it from Carbon's Add server.\n\n\
+         {DIM}Anyone holding it can use this server.{RESET}"
+    );
+    Ok(())
+}
+
+const LINUX: bool = cfg!(target_os = "linux");
+const MAC: bool = cfg!(target_os = "macos");
+
+/// Whether this machine may run a server of its own: Linux always, a Mac only
+/// where no Carbon app runs one on the same home. A `CARBON_HOME` of its own is
+/// the way round that `serve.lock`'s refusal already names.
+fn may_serve() -> Result<(), String> {
+    if app_runs_this_home() {
+        return Err("the Carbon app runs this Mac's server".into());
+    }
+    Ok(())
+}
+
+/// Whether the Carbon app owns this Mac's server and CLI for the home this runs
+/// on. A server on a `CARBON_HOME` of its own is set up and updated apart from it.
+pub(crate) fn app_runs_this_home() -> bool {
+    let own_home = std::env::var_os("CARBON_HOME").is_some_and(|v| !v.is_empty());
+    !own_home && app_on_this_mac()
+}
+
+/// The app's login agent, which every launch installs, or its bundle, for one
+/// installed and never opened. install.sh asks the same three paths.
+pub(crate) fn app_on_this_mac() -> bool {
+    if !MAC {
+        return false;
+    }
+    let home = std::env::home_dir().unwrap_or_default();
+    [
+        home.join("Library/LaunchAgents/com.yogesh.carbon.server.plist"),
+        PathBuf::from("/Applications/Carbon.app"),
+        home.join("Applications/Carbon.app"),
+    ]
+    .iter()
+    .any(|p| p.exists())
+}
+
+const BAR: &str = "\x1b[90m│\x1b[0m";
+const DIM: &str = "\x1b[2m";
+const RESET: &str = "\x1b[0m";
+
+struct Tool {
+    id: &'static str,
+    name: &'static str,
+    bin: &'static str,
+}
+
+fn tools() -> Vec<Tool> {
+    let mut tools = vec![
+        Tool { id: "git", name: "git", bin: "git" },
+        Tool { id: "gh", name: "GitHub CLI", bin: "gh" },
+    ];
+    tools.extend(carbon_proto::AGENTS.iter().map(|a| Tool { id: a.id, name: a.name, bin: a.bin }));
+    // A server's `carbon browser` downloads its own Chromium; what it cannot
+    // fetch is the system libraries that Chromium links against, nor ffmpeg
+    // for `record`.
+    if LINUX {
+        tools.push(Tool { id: "browser", name: "Browser for agents", bin: "" });
+        tools.push(Tool { id: "ffmpeg", name: "ffmpeg", bin: "ffmpeg" });
+    }
+    tools
+}
+
+fn present(tool: &Tool) -> bool {
+    match tool.id {
+        "browser" => browser_libs_present(),
+        _ => find(tool.bin).is_some(),
+    }
+}
+
+/// What headless Chromium links against and a fresh Ubuntu lacks, as `ldd`
+/// reported it, each with the packages that carry it — the `t64` name first,
+/// since noble and later renamed them and the old name became virtual, which
+/// `apt-get install` refuses.
+const BROWSER_LIBS: [(&str, &[&str]); 12] = [
+    ("libnspr4.so", &["libnspr4"]),
+    ("libnss3.so", &["libnss3"]),
+    ("libatk-1.0.so.0", &["libatk1.0-0t64", "libatk1.0-0"]),
+    ("libatk-bridge-2.0.so.0", &["libatk-bridge2.0-0t64", "libatk-bridge2.0-0"]),
+    ("libatspi.so.0", &["libatspi2.0-0t64", "libatspi2.0-0"]),
+    ("libXcomposite.so.1", &["libxcomposite1"]),
+    ("libXdamage.so.1", &["libxdamage1"]),
+    ("libXfixes.so.3", &["libxfixes3"]),
+    ("libXrandr.so.2", &["libxrandr2"]),
+    ("libgbm.so.1", &["libgbm1"]),
+    ("libxkbcommon.so.0", &["libxkbcommon0"]),
+    ("libasound.so.2", &["libasound2t64", "libasound2"]),
+];
+
+/// No library Chromium links against, but without fontconfig's config it
+/// aborts on start, and without a font every page draws as boxes.
+const FONT_PACKAGES: [&str; 3] = ["fontconfig", "fonts-liberation", "fonts-dejavu-core"];
+
+fn browser_libs_present() -> bool {
+    let Some(cache) = output("/sbin/ldconfig", &["-p"]) else { return false };
+    Path::new("/etc/fonts/fonts.conf").is_file()
+        && BROWSER_LIBS.iter().all(|(lib, _)| cache.contains(lib))
+}
+
+/// Installs each library's package as this machine's apt names it. Chosen in
+/// the script, after `apt-get update`: a fresh image's lists are empty, so
+/// asking apt-cache first finds nothing. Single-quote free, since `as_admin`
+/// may wrap it in `sudo sh -c '…'`.
+fn browser_script() -> String {
+    let choose: String = BROWSER_LIBS
+        .iter()
+        .map(|(lib, packages)| {
+            let candidates = packages.join(" ");
+            format!(
+                "p=; for c in {candidates}; do if apt-cache show $c >/dev/null 2>&1; then p=$c; break; fi; done; \
+                 [ -n \"$p\" ] || {{ echo \"apt knows no package for {lib}\" >&2; exit 1; }}; pkgs=\"$pkgs $p\"; "
+            )
+        })
+        .collect();
+    format!(
+        "apt-get update && pkgs=\"{}\" && {{ {choose}DEBIAN_FRONTEND=noninteractive apt-get install -y $pkgs; }}",
+        FONT_PACKAGES.join(" ")
+    )
+}
+
+/// Where vendor installers put a binary, reaching `PATH` only through
+/// `.bashrc`: which this process never read, and nor does the login shell the
+/// server falls back to, since Ubuntu's `.bashrc` stops for a non-interactive
+/// shell. Grok and pi land in their own dirs, the rest in `~/.local/bin`.
+const HOME_BIN_DIRS: [&str; 5] = [".local/bin", ".grok/bin", ".pi/agent/bin", ".bun/bin", ".npm-global/bin"];
+
+fn find(bin: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let home = std::env::home_dir();
+    std::env::split_paths(&path)
+        .chain(home.iter().flat_map(|h| HOME_BIN_DIRS.map(|d| h.join(d))))
+        .map(|dir| dir.join(bin))
+        .find(|p| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+}
+
+/// Installs selected native tools and starts this machine's server.
+pub fn setup(args: Install) -> Result<(), String> {
+    let all = tools();
+    if let Some(bad) = args.tools.iter().find(|n| !all.iter().any(|t| t.id == *n)) {
+        let names: Vec<_> = all.iter().map(|t| t.id).collect();
+        return Err(format!("unknown tool {bad}; pick from {}", names.join(", ")));
+    }
+
+    println!("\x1b[90m┌\x1b[0m  Carbon setup");
+    let (found, missing): (Vec<&Tool>, Vec<&Tool>) = all.iter().partition(|t| present(t));
+    if !found.is_empty() {
+        let names: Vec<_> = found.iter().map(|t| t.name).collect();
+        done("Found", &names.join(", "));
+    }
+
+    let tty = OpenOptions::new().read(true).write(true).open("/dev/tty").ok();
+    let picked: Vec<&Tool> = if missing.is_empty() || !args.tools.is_empty() {
+        missing.into_iter().filter(|t| args.tools.iter().any(|n| n == t.id)).collect()
+    } else if let Some(tty) = &tty {
+        let items: Vec<(String, bool)> = missing
+            .iter()
+            .map(|t| match t.id {
+                "git" => (format!("git {DIM}(Carbon needs it){RESET}"), true),
+                "browser" => (format!("Browser for agents {DIM}(system libraries for carbon browser){RESET}"), false),
+                "ffmpeg" => (format!("ffmpeg {DIM}(carbon browser record){RESET}"), false),
+                _ => (t.name.to_string(), false),
+            })
+            .collect();
+        let on = multiselect(tty, "Install what is missing", &items)?;
+        missing.into_iter().zip(on).filter_map(|(t, on)| on.then_some(t)).collect()
+    } else {
+        let names: Vec<_> = missing.iter().map(|t| t.id).collect();
+        warn(&format!(
+            "Not installed: {}\n{BAR}  {DIM}No terminal to ask in. Run carbon server install, or name them with --tools{RESET}",
+            names.join(", ")
+        ));
+        Vec::new()
+    };
+
+    let mut todo = Vec::new();
+    for tool in picked {
+        println!("{BAR}\n\x1b[36m●\x1b[0m  Installing {}", tool.name);
+        match install(tool, tty.as_ref()) {
+            Ok(()) if present(tool) => done(&format!("{} installed", tool.name), ""),
+            Ok(()) => warn(&format!("{} installed, but not where carbon can see it yet", tool.name)),
+            Err(Manual(command)) => todo.push(command),
+            Err(Failed(why)) => warn(&format!("{} did not install: {why}", tool.name)),
+        }
+    }
+    if !todo.is_empty() {
+        warn(&format!("Run this yourself, it needs admin rights:\n{BAR}  {}", todo.join(&format!("\n{BAR}  "))));
+    }
+
+    let logins = logins_to_do();
+    if !logins.is_empty() {
+        done("Sign in where you have not yet", &logins.join(&format!("\n{BAR}  ")));
+    }
+
+    if may_serve().is_err() {
+        println!("\x1b[90m└\x1b[0m  Done. The Carbon app runs this Mac's server.");
+        return Ok(());
+    }
+    match service_start() {
+        Ok(note) => done("Server running in the background", &note),
+        // No line to paste: it would point the app at a server that is not there.
+        Err(why) => {
+            warn(&why);
+            println!("\x1b[90m└\x1b[0m");
+            return Err("the server is not running".into());
+        }
+    }
+    println!("\x1b[90m└\x1b[0m  In the Carbon app, Add server and paste:\n\n   {}\n{}", ssh_line(), private_note());
+    // The app reaches a server over SSH, which a Mac ships switched off.
+    if MAC && std::env::var_os("SSH_CONNECTION").is_none() {
+        println!("   {DIM}Turn on Remote Login in System Settings, General, Sharing, for the app to reach this Mac.{RESET}\n");
+    }
+    Ok(())
+}
+
+fn done(title: &str, body: &str) {
+    println!("{BAR}\n\x1b[32m◇\x1b[0m  {title}");
+    if !body.is_empty() {
+        println!("{BAR}  {body}");
+    }
+}
+
+fn warn(body: &str) {
+    println!("{BAR}\n\x1b[33m▲\x1b[0m  {body}");
+}
+
+enum InstallError {
+    /// Needs admin rights this run does not have: the command to print.
+    Manual(String),
+    Failed(String),
+}
+use InstallError::{Failed, Manual};
+
+fn install(tool: &Tool, tty: Option<&File>) -> Result<(), InstallError> {
+    // The vendor scripts ask the odd question on /dev/tty; stdin under
+    // `curl | sh` is the rest of the installer, which a child must not eat.
+    let stdin = || tty.and_then(|t| t.try_clone().ok()).map_or(Stdio::null(), Stdio::from);
+    let script = match tool.id {
+        "git" => return install_git(stdin()),
+        // The browser's two rows know apt's package names alone.
+        "browser" | "ffmpeg" if find("apt-get").is_none() => {
+            return Err(Failed("this installs with apt alone; use your package manager".into()))
+        }
+        "browser" => return as_admin(&browser_script(), stdin()),
+        "ffmpeg" => return apt("ffmpeg", stdin()),
+        "gh" if LINUX => GH_LINUX.to_string(),
+        "gh" if find("brew").is_some() => "brew install gh".to_string(),
+        "gh" => return Err(Failed("get it from https://cli.github.com".into())),
+        id => carbon_proto::AGENTS.iter().find(|a| a.id == id).map(|a| a.install_command()).unwrap_or_default(),
+    };
+    sh(&script, stdin())
+}
+
+fn sh(script: &str, stdin: Stdio) -> Result<(), InstallError> {
+    match Command::new("sh").args(["-c", script]).stdin(stdin).status() {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(Failed(s.to_string())),
+        Err(e) => Err(Failed(e.to_string())),
+    }
+}
+
+/// Root runs it, passwordless sudo runs it under sudo, anyone else is handed
+/// the command — a password prompt in the middle of an installer is easy to
+/// miss and easy to fat-finger.
+fn install_git(stdin: Stdio) -> Result<(), InstallError> {
+    if !LINUX {
+        return Err(Manual("xcode-select --install".into()));
+    }
+    let Some((_, cmd)) = carbon_proto::GIT_INSTALLS.iter().find(|(pm, _)| find(pm).is_some()) else {
+        return Err(Failed("no package manager this knows".into()));
+    };
+    as_admin(cmd, stdin)
+}
+
+fn apt(packages: &str, stdin: Stdio) -> Result<(), InstallError> {
+    as_admin(&format!("apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y {packages}"), stdin)
+}
+
+fn as_admin(cmd: &str, stdin: Stdio) -> Result<(), InstallError> {
+    if output("id", &["-u"]).as_deref() == Some("0") {
+        sh(cmd, stdin)
+    } else if Command::new("sudo").args(["-n", "true"]).stderr(Stdio::null()).status().is_ok_and(|s| s.success()) {
+        sh(&format!("sudo sh -c '{cmd}'"), stdin)
+    } else {
+        Err(Manual(format!("sudo sh -c '{cmd}'")))
+    }
+}
+
+/// gh's own release tarball into ~/.local/bin, checked against the checksums
+/// file published beside it. No package manager: a distro's gh is often years
+/// old, and adding GitHub's apt repo wants root.
+const GH_LINUX: &str = r#"set -eu
+case $(uname -m) in x86_64|amd64) a=amd64 ;; aarch64|arm64) a=arm64 ;; *) echo "no gh build for $(uname -m)" >&2; exit 1 ;; esac
+v=$(curl -fsSL https://api.github.com/repos/cli/cli/releases/latest | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\([^"]*\)".*/\1/p' | head -n 1)
+[ -n "$v" ] || { echo "could not find the latest gh release" >&2; exit 1; }
+n=gh_${v}_linux_$a
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+curl -fsSL "https://github.com/cli/cli/releases/download/v$v/$n.tar.gz" -o "$t/gh.tgz"
+curl -fsSL "https://github.com/cli/cli/releases/download/v$v/gh_${v}_checksums.txt" -o "$t/sums"
+[ "$(grep " $n.tar.gz\$" "$t/sums" | cut -d' ' -f1)" = "$(sha256sum "$t/gh.tgz" | cut -d' ' -f1)" ] || { echo "gh checksum mismatch" >&2; exit 1; }
+tar -xzf "$t/gh.tgz" -C "$t"
+mkdir -p "$HOME/.local/bin" && mv "$t/$n/bin/gh" "$HOME/.local/bin/gh"
+"#;
+
+/// Logins still to do, as commands. Asked where a CLI answers by exit code;
+/// pi, fx and grok have no such question, so they are listed whenever present.
+fn logins_to_do() -> Vec<String> {
+    let signed_in = |bin: &PathBuf, args: &[&str]| {
+        Command::new(bin).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .status().is_ok_and(|s| s.success())
+    };
+    let mut todo = Vec::new();
+    for agent in &carbon_proto::AGENTS {
+        let Some(bin) = find(agent.bin) else { continue };
+        let probe: &[&str] = match agent.id {
+            "claude_code" => &["auth", "status"],
+            "codex" => &["login", "status"],
+            _ => &[],
+        };
+        if probe.is_empty() || !signed_in(&bin, probe) {
+            todo.push(agent.login.to_string());
+        }
+    }
+    if find("gh").is_some_and(|gh| !signed_in(&gh, &["auth", "status"])) {
+        todo.push("gh auth login".into());
+    }
+    todo
+}
+
+/// What the reader pastes into the app: the address they reached this machine
+/// on, which sshd hands every session as the third word of `SSH_CONNECTION`.
+fn ssh_line() -> String {
+    let user = output("id", &["-un"]).unwrap_or_else(|| "root".into());
+    let conn = std::env::var("SSH_CONNECTION").unwrap_or_default();
+    ssh_line_for(&user, &conn).unwrap_or_else(|| {
+        format!("ssh {user}@{}", output("hostname", &[]).unwrap_or_else(|| "this-machine".into()))
+    })
+}
+
+fn ssh_line_for(user: &str, conn: &str) -> Option<String> {
+    match conn.split_whitespace().collect::<Vec<_>>()[..] {
+        [_, _, addr, "22"] => Some(format!("ssh {user}@{addr}")),
+        [_, _, addr, port] => Some(format!("ssh -p {port} {user}@{addr}")),
+        _ => None,
+    }
+}
+
+/// A cloud VM behind NAT sees its private address, not the public one the
+/// reader typed. Said rather than guessed at: only the reader knows.
+fn private_note() -> String {
+    let conn = std::env::var("SSH_CONNECTION").unwrap_or_default();
+    let private = match conn.split_whitespace().nth(2).and_then(|a| a.parse().ok()) {
+        Some(std::net::IpAddr::V4(ip)) => ip.is_private() || ip.is_loopback(),
+        Some(std::net::IpAddr::V6(ip)) => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00,
+        None => true,
+    };
+    if private {
+        format!("   {DIM}If you reached this machine on another address, use that one.{RESET}\n")
+    } else {
+        String::new()
+    }
+}
+
+fn output(cmd: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(cmd).args(args).stderr(Stdio::null()).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !text.is_empty()).then_some(text)
+}
+
+/// Replaces the CLI with the server so its console and signals stay intact.
+pub fn serve(args: Run) -> Result<(), String> {
+    may_serve()?;
+    let bin = beside("carbon-serve")?;
+    let err = Command::new(&bin).args(args.args).exec();
+    Err(format!("could not run {}: {err}", bin.display()))
+}
+
+fn beside(name: &str) -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("could not find the running carbon binary: {e}"))?;
+    let bin = exe.with_file_name(name);
+    if bin.is_file() {
+        Ok(bin)
+    } else {
+        Err(format!(
+            "{} is missing. Reinstall: curl -fsSL {} | sh",
+            bin.display(),
+            crate::INSTALLER_URL
+        ))
+    }
+}
+
+/// Uses the platform's user service manager for background server commands.
+pub fn service(command: ServiceCommand) -> Result<(), String> {
+    if MAC {
+        return agent_service(command);
+    }
+    match command {
+        ServiceCommand::Start => {
+            let note = service_start()?;
+            println!("The server is running in the background.\n{note}");
+        }
+        ServiceCommand::Status => {
+            if !systemctl(false, &["status", UNIT, "--no-pager"]) {
+                return Err("the server is not running".into());
+            }
+            if let Some(url) = tunnel_address()? {
+                println!("\n{}", connect_text(&url)?);
+            }
+        }
+        ServiceCommand::Tunnel { state: OnOff::On } => tunnel_on()?,
+        ServiceCommand::Tunnel { state: OnOff::Off } => {
+            tunnel_off()?;
+            println!("The tunnel is down; the server is reachable over SSH alone.");
+        }
+        ServiceCommand::Uninstall => {
+            remove_tunnel_unit()?;
+            // `stop`, not `disable --now`: a unit stays loaded after its file
+            // moved or went, and `disable` refuses one with no file.
+            let stopped = systemctl(true, &["stop", UNIT]);
+            // Where systemd loaded it from, which is not necessarily where
+            // this environment's XDG_CONFIG_HOME would put it.
+            let file = output("systemctl", &["--user", "show", UNIT, "--property=FragmentPath", "--value"])
+                .map(PathBuf::from)
+                .filter(|p| p.exists())
+                .unwrap_or(unit_path()?);
+            if !file.exists() {
+                let _ = systemctl(true, &["daemon-reload"]);
+                println!("{}", if stopped { "Stopped the background server." } else { "No background server is installed." });
+                return Ok(());
+            }
+            // The unit file stays until the server is stopped, or it would be
+            // left running with nothing to manage it by.
+            if !stopped || !systemctl(true, &["disable", UNIT]) {
+                return Err("systemd would not stop the server; it is still installed".into());
+            }
+            std::fs::remove_file(&file).map_err(|e| format!("could not remove {}: {e}", file.display()))?;
+            let _ = systemctl(true, &["daemon-reload"]);
+            println!("Removed the background server.");
+        }
+    }
+    Ok(())
+}
+
+const UNIT: &str = "carbon.service";
+const TUNNEL_UNIT: &str = "carbon-tunnel.service";
+
+fn unit_path() -> Result<PathBuf, String> {
+    unit_file(UNIT)
+}
+
+fn unit_file(name: &str) -> Result<PathBuf, String> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|h| h.join(".config")))
+        .ok_or("could not resolve your home directory")?;
+    Ok(config.join("systemd/user").join(name))
+}
+
+fn write_unit(file: &Path, unit: &str) -> Result<(), String> {
+    std::fs::create_dir_all(file.parent().unwrap_or(file))
+        .and_then(|()| std::fs::write(file, unit))
+        .map_err(|e| format!("could not write {}: {e}", file.display()))
+}
+
+/// `%` is systemd's specifier character, so a literal one is doubled.
+fn unit_escape(text: &str) -> String {
+    text.replace('%', "%%")
+}
+
+/// The `PATH` a unit runs with: `bin`'s own dir first, then every agent dir
+/// whether or not it exists yet, so one installed after the server starts is
+/// found without rewriting the unit, then the reader's own.
+fn unit_env_path(bin: &Path) -> Result<String, String> {
+    let dir = bin.parent().unwrap_or(bin).display().to_string();
+    let home = std::env::home_dir().ok_or("could not resolve your home directory")?;
+    let homes: Vec<String> = HOME_BIN_DIRS.iter().map(|d| home.join(d).display().to_string()).collect();
+    Ok(format!("{dir}:{}:{}", homes.join(":"), std::env::var("PATH").unwrap_or_default()))
+}
+
+/// Asks the running server to serve itself at its public address, and waits
+/// for the address. The server remembers it, so it serves again whenever it
+/// starts, boot included. Off until asked for: a public address is the
+/// reader's call.
+fn tunnel_on() -> Result<(), String> {
+    remove_tunnel_unit()?;
+    // Where the app runs this Mac's server, that server is the one asked.
+    if may_serve().is_ok() {
+        service_start()?;
+    }
+    set_remote_access(true)?;
+    // A first start provisions a certificate; measured well under a minute.
+    for _ in 0..240 {
+        if let Some(url) = tunnel_address()? {
+            println!("{}", connect_text(&url)?);
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    Err("the server has no public address after 2 minutes. See why: carbon server status".into())
+}
+
+fn tunnel_off() -> Result<(), String> {
+    remove_tunnel_unit()?;
+    set_remote_access(false)
+}
+
+/// Asks the server whose home this is — `CARBON_HOME`'s socket, the same home
+/// `tunnel-url` and `serve-token` are read from — unless `CARBON_ENDPOINT` names
+/// one outright.
+fn set_remote_access(on: bool) -> Result<(), String> {
+    let endpoint = match std::env::var("CARBON_ENDPOINT") {
+        Ok(set) if !set.is_empty() => set,
+        _ => carbon_home()?.join(carbon_proto::SOCKET_NAME).to_string_lossy().into_owned(),
+    };
+    let request = carbon_proto::Request::SetRemoteAccess(carbon_proto::SetRemoteAccess { on });
+    match crate::send_to(&endpoint, request)? {
+        carbon_proto::Response::RemoteAccess { .. } => Ok(()),
+        carbon_proto::Response::Error { message } => Err(message),
+        other => Err(format!("unexpected answer from the server: {other:?}")),
+    }
+}
+
+/// Takes away the `carbon-tunnel.service` an older CLI wrote to run
+/// cloudflared, if there is one. The server runs the tunnel itself now.
+fn remove_tunnel_unit() -> Result<(), String> {
+    if MAC {
+        return Ok(());
+    }
+    let file = unit_file(TUNNEL_UNIT)?;
+    // Separately, and judged by what is left running: `disable --now` can
+    // refuse a unit whose file is already gone and still be running it. An
+    // absent unit fails both and is not running, which is the answer wanted.
+    let _ = systemctl(true, &["disable", TUNNEL_UNIT]);
+    let _ = systemctl(true, &["stop", TUNNEL_UNIT]);
+    if systemctl(true, &["is-active", "--quiet", TUNNEL_UNIT]) {
+        return Err(format!("the old tunnel is still running. See: systemctl --user status {TUNNEL_UNIT}"));
+    }
+    if file.exists() {
+        std::fs::remove_file(&file).map_err(|e| format!("could not remove {}: {e}", file.display()))?;
+        let _ = systemctl(true, &["daemon-reload"]);
+    }
+    Ok(())
+}
+
+/// The Carbon directory, `CARBON_HOME` where set, as the server reads it.
+fn carbon_home() -> Result<PathBuf, String> {
+    std::env::var_os("CARBON_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|h| h.join(".carbon")))
+        .ok_or_else(|| "could not resolve your home directory".into())
+}
+
+/// The server's public address, while Remote access is on.
+fn tunnel_address() -> Result<Option<String>, String> {
+    let file = carbon_home()?.join(carbon_proto::TUNNEL_URL_FILE);
+    Ok(std::fs::read_to_string(file).ok().map(|u| u.trim().to_string()).filter(|u| !u.is_empty()))
+}
+
+fn serve_token() -> Result<String, String> {
+    std::fs::read_to_string(carbon_home()?.join("serve-token"))
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| "the server has no token yet; start it first: carbon server start".into())
+}
+
+/// What the reader reads off a terminal: the address, and the line Add server
+/// takes whole. The token is in that line, so it is printed to a terminal
+/// alone — under systemd stdout is the journal.
+fn connect_text(url: &str) -> Result<String, String> {
+    use std::io::IsTerminal;
+    let wss = url.replacen("https://", "wss://", 1);
+    if !std::io::stdout().is_terminal() {
+        return Ok(format!("Tunnel up: {wss}"));
+    }
+    Ok(format!(
+        "Tunnel up: {wss}\n\nIn the Carbon app, Settings, Servers, Add server, Use an address and token, \
+         and paste this into Address:\n\n   {wss} {}\n\n{DIM}Anyone holding that line can use this server. \
+         The address stays the same across restarts.{RESET}",
+        serve_token()?
+    ))
+}
+
+/// `carbon tunnel`, which a `carbon-tunnel.service` an older CLI wrote still
+/// runs: asks the server to serve itself at its public address and exits.
+/// Hidden from `--help`.
+pub fn tunnel(_: Tunnel) -> Result<(), String> {
+    set_remote_access(true)
+}
+
+fn systemctl(quiet: bool, args: &[&str]) -> bool {
+    let out = || if quiet { Stdio::null() } else { Stdio::inherit() };
+    Command::new("systemctl").arg("--user").args(args).stdout(out()).stderr(out())
+        .status().is_ok_and(|s| s.success())
+}
+
+/// A systemd user unit, kept alive across logout and reboot by linger. Writes
+/// the unit every time, so `PATH` follows wherever the reader last ran this
+/// from, and never restarts a running server — that would kill its agents.
+fn service_start() -> Result<String, String> {
+    if MAC {
+        return agent_start();
+    }
+    if !systemctl(true, &["show-environment"]) {
+        return Err("No systemd user session here, so nothing can keep the server running. \
+                    Start it yourself under tmux or nohup: carbon server run"
+            .into());
+    }
+    let serve = beside("carbon-serve")?;
+    let unit = format!(
+        "[Unit]\nDescription=Carbon server\n\n[Service]\nExecStart=\"{}\"\nEnvironment=\"PATH={}\"\n\
+         Restart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n",
+        unit_escape(&serve.display().to_string()),
+        unit_escape(&unit_env_path(&serve)?),
+    );
+    write_unit(&unit_path()?, &unit)?;
+
+    let was_running = systemctl(true, &["is-active", UNIT]);
+    if !systemctl(true, &["daemon-reload"]) || !systemctl(true, &["enable", "--now", UNIT]) {
+        return Err(format!("systemd would not start the server. See: systemctl --user status {UNIT}"));
+    }
+    // A server that cannot bind exits at once, and `enable --now` has already
+    // answered success by then.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    if !systemctl(true, &["is-active", UNIT]) {
+        return Err("The server did not stay up. See why: journalctl --user -u carbon -n 20".into());
+    }
+
+    let mut note = String::from("carbon server status");
+    if !linger() {
+        let user = output("id", &["-un"]).unwrap_or_default();
+        note += &format!(
+            "\n{BAR}  It stops when you log out. To keep it running: sudo loginctl enable-linger {user}"
+        );
+    }
+    if was_running {
+        note += &already_running();
+    }
+    Ok(note)
+}
+
+fn already_running() -> String {
+    format!(
+        "\n{BAR}  It was already running. A newer carbon-serve takes over on restart, \
+         which stops running agents: {}",
+        restart_command()
+    )
+}
+
+/// How the reader restarts the background server onto the `carbon-serve` now on
+/// disk, if one is installed.
+pub fn installed_restart() -> Option<String> {
+    let installed = if MAC { agent_plist_path() } else { unit_path() }.is_ok_and(|p| p.exists());
+    installed.then(restart_command)
+}
+
+/// On a Mac, a reload rather than `kickstart -k`, which restarts the job as
+/// loaded and so would miss a plist `carbon server start` rewrote since.
+fn restart_command() -> String {
+    if MAC {
+        let plist = agent_plist_path().map(|p| sh_quote(&p.display().to_string())).unwrap_or_default();
+        format!("launchctl bootout {} && launchctl bootstrap {} {plist}", agent_target(), agent_domain())
+    } else {
+        "systemctl --user restart carbon".into()
+    }
+}
+
+/// One shell word, for a path printed for the reader to paste: a home may
+/// hold a space.
+fn sh_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// A Mac's background server: a LaunchAgent under a label of its own, so it
+/// never touches the app's `com.yogesh.carbon.server`. Modelled on the app's
+/// launchd.rs.
+const AGENT_LABEL: &str = "com.yogesh.carbon-serve";
+
+fn agent_plist_path() -> Result<PathBuf, String> {
+    let home = std::env::home_dir().ok_or("could not resolve your home directory")?;
+    Ok(home.join("Library/LaunchAgents").join(format!("{AGENT_LABEL}.plist")))
+}
+
+fn agent_domain() -> String {
+    format!("gui/{}", output("id", &["-u"]).unwrap_or_default())
+}
+
+fn agent_target() -> String {
+    format!("{}/{AGENT_LABEL}", agent_domain())
+}
+
+/// Status and output; a launchctl that cannot run reads as a failure.
+fn launchctl(args: &[&str]) -> (bool, String) {
+    match Command::new("/bin/launchctl").args(args).stdin(Stdio::null()).output() {
+        Ok(out) => {
+            let said = if out.status.success() { &out.stdout } else { &out.stderr };
+            (out.status.success(), String::from_utf8_lossy(said).trim().to_string())
+        }
+        Err(e) => (false, e.to_string()),
+    }
+}
+
+/// The job's pid, off `launchctl print`: `None` when it is not loaded, or is
+/// loaded and not running.
+fn agent_pid() -> Option<String> {
+    let (ok, text) = launchctl(&["print", &agent_target()]);
+    ok.then_some(())?;
+    text.lines().find_map(|l| l.trim().strip_prefix("pid = ").map(str::to_string))
+}
+
+fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// `KeepAlive` on a failed exit alone, systemd's `Restart=on-failure`.
+/// `Interactive` for the app's reason: agents run builds under it. launchd
+/// starts it with an environment of its own, so `PATH` and `CARBON_HOME` ride
+/// along.
+fn agent_plist(serve: &Path, log: &Path, env: &[(&str, String)]) -> String {
+    let pairs: String = env.iter().map(|(k, v)| format!("<key>{k}</key><string>{}</string>", xml_escape(v))).collect();
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{AGENT_LABEL}</string>
+  <key>ProgramArguments</key><array><string>{serve}</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>StandardOutPath</key><string>{log}</string>
+  <key>StandardErrorPath</key><string>{log}</string>
+  <key>EnvironmentVariables</key><dict>{pairs}</dict>
+</dict>
+</plist>
+"#,
+        serve = xml_escape(&serve.display().to_string()),
+        log = xml_escape(&log.display().to_string()),
+    )
+}
+
+/// Writes the plist every time, so `PATH` follows wherever the reader last
+/// ran this from, and never restarts a running server. A `gui` domain job runs
+/// only while its user is logged in at the Mac, so a headless one wants
+/// automatic login.
+fn agent_start() -> Result<String, String> {
+    may_serve()?;
+    let serve = beside("carbon-serve")?;
+    // Absolute, since launchd resolves the job's paths from `/`, not from here.
+    let home = std::path::absolute(carbon_home()?).map_err(|e| format!("could not resolve CARBON_HOME: {e}"))?;
+    // 0700, which the server's orchestration socket insists on. launchd opens
+    // the log in it before the server could make it.
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&home)
+        .map_err(|e| format!("could not create {}: {e}", home.display()))?;
+    let log = home.join("server.log");
+    let mut env = vec![("PATH", unit_env_path(&serve)?)];
+    if std::env::var_os("CARBON_HOME").is_some_and(|v| !v.is_empty()) {
+        env.push(("CARBON_HOME", home.display().to_string()));
+    }
+    let path = agent_plist_path()?;
+    write_unit(&path, &agent_plist(&serve, &log, &env))?;
+
+    let was_running = agent_pid().is_some();
+    if !launchctl(&["print", &agent_target()]).0 {
+        let (ok, said) = launchctl(&["bootstrap", &agent_domain(), &path.display().to_string()]);
+        if !ok {
+            return Err(format!(
+                "launchd would not start the server: {said}\n{BAR}  It runs only while you are logged in at \
+                 this Mac. Log in there or turn on automatic login, or run it yourself under tmux: carbon server run"
+            ));
+        }
+    }
+    // A server that cannot bind exits at once, after bootstrap answered.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    if agent_pid().is_none() {
+        return Err(format!("The server did not stay up. See why: tail -n 20 {}", log.display()));
+    }
+    let mut note = String::from("carbon server status");
+    if was_running {
+        note += &already_running();
+    }
+    Ok(note)
+}
+
+/// `carbon server` on a Mac. Uninstall is let through with the app present:
+/// it is how a server set up before the app arrived hands over to it.
+fn agent_service(command: ServiceCommand) -> Result<(), String> {
+    match command {
+        ServiceCommand::Start => {
+            let note = agent_start()?;
+            println!("The server is running in the background.\n{note}");
+        }
+        ServiceCommand::Status => {
+            may_serve()?;
+            let pid = agent_pid().ok_or("the server is not running")?;
+            println!("The server is running, pid {pid}. Log: {}", carbon_home()?.join("server.log").display());
+            if let Some(url) = tunnel_address()? {
+                println!("\n{}", connect_text(&url)?);
+            }
+        }
+        ServiceCommand::Tunnel { state: OnOff::On } => tunnel_on()?,
+        ServiceCommand::Tunnel { state: OnOff::Off } => {
+            tunnel_off()?;
+            println!("The tunnel is down.");
+        }
+        ServiceCommand::Uninstall => {
+            let path = agent_plist_path()?;
+            let loaded = launchctl(&["print", &agent_target()]).0;
+            if loaded && !launchctl(&["bootout", &agent_target()]).0 {
+                return Err("launchd would not stop the server; it is still installed".into());
+            }
+            if !path.exists() {
+                println!("{}", if loaded { "Stopped the background server." } else { "No background server is installed." });
+                return Ok(());
+            }
+            std::fs::remove_file(&path).map_err(|e| format!("could not remove {}: {e}", path.display()))?;
+            println!("Removed the background server.");
+        }
+    }
+    Ok(())
+}
+
+/// Without linger, systemd stops a user's services at their last logout and
+/// starts none at boot.
+fn linger() -> bool {
+    let user = output("id", &["-un"]).unwrap_or_default();
+    let on = || output("loginctl", &["show-user", &user, "--property=Linger", "--value"]).as_deref() == Some("yes");
+    let quiet = |cmd: &mut Command| cmd.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    on() || quiet(Command::new("loginctl").args(["enable-linger", &user]))
+        || quiet(Command::new("sudo").args(["-n", "loginctl", "enable-linger", &user]))
+}
+
+/// A checklist in the `npx skills` style, read off the terminal rather than
+/// stdin, which under `curl | sh` is the installer itself. Arrows move, space
+/// ticks, enter confirms; ctrl-c cancels.
+fn multiselect(tty: &File, title: &str, items: &[(String, bool)]) -> Result<Vec<bool>, String> {
+    let stty = |args: &[&str]| -> Option<String> {
+        let out = Command::new("stty").args(args).stdin(tty.try_clone().ok()?).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let saved = stty(&["-g"]).ok_or("could not read the terminal's settings")?;
+    stty(&["raw", "-echo"]).ok_or("could not set up the terminal")?;
+    // Restored on every way out, panics included, or the reader's shell is
+    // left with no echo.
+    struct Restore<'a>(&'a dyn Fn(&[&str]) -> Option<String>, String, &'a File);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            (self.0)(&[self.1.as_str()]);
+            let _ = write!(self.2, "\x1b[?25h");
+        }
+    }
+    let _restore = Restore(&stty, saved, tty);
+    let (mut out, mut input) = (tty, tty);
+
+    let mut on: Vec<bool> = items.iter().map(|(_, on)| *on).collect();
+    let mut at = 0;
+    let mut first = true;
+    let picked = loop {
+        let mut frame = String::new();
+        if !first {
+            frame += &format!("\x1b[{}A\r\x1b[J", items.len() + 2);
+        }
+        first = false;
+        frame += &format!("\x1b[?25l{BAR}\r\n\x1b[36m◆\x1b[0m  {title} {DIM}(space to pick, enter to install){RESET}\r\n");
+        for (i, (label, _)) in items.iter().enumerate() {
+            let mark = match (on[i], i == at) {
+                (true, _) => "\x1b[32m◼\x1b[0m",
+                (false, true) => "\x1b[36m◻\x1b[0m",
+                (false, false) => "\x1b[2m◻\x1b[0m",
+            };
+            let text = if i == at { label.clone() } else { format!("{DIM}{label}{RESET}") };
+            frame += &format!("\x1b[36m│\x1b[0m  {mark} {text}\r\n");
+        }
+        frame += "\x1b[36m└\x1b[0m\r\n";
+        out.write_all(frame.as_bytes()).map_err(|e| e.to_string())?;
+
+        let mut key = [0u8; 3];
+        let mut n = input.read(&mut key).map_err(|e| e.to_string())?;
+        // Over SSH an arrow's three bytes can arrive in two reads. Read on only
+        // while what came is still the start of one, so a lone Escape does
+        // not swallow the next key.
+        while matches!(&key[..n], [0x1b] | [0x1b, b'[']) {
+            match input.read(&mut key[n..]).map_err(|e| e.to_string())? {
+                0 => break,
+                more => n += more,
+            }
+        }
+        if key[..n].contains(&0x03) {
+            break None;
+        }
+        match &key[..n] {
+            b"\x1b[A" | b"k" => at = (at + items.len() - 1) % items.len(),
+            b"\x1b[B" | b"j" => at = (at + 1) % items.len(),
+            b" " => on[at] = !on[at],
+            b"\r" | b"\n" => break Some(on),
+            b"\x03" | b"q" => break None,
+            _ => {}
+        }
+    };
+
+    // Collapse to the clack-style summary line, as the prompt answered.
+    let summary: Vec<&str> = match &picked {
+        Some(on) => items.iter().zip(on).filter(|(_, on)| **on).map(|((l, _), _)| l.as_str()).collect(),
+        None => vec!["cancelled"],
+    };
+    let summary = if summary.is_empty() { "nothing".to_string() } else { summary.join(", ") };
+    let head = if picked.is_some() { "\x1b[32m◇\x1b[0m" } else { "\x1b[31m■\x1b[0m" };
+    let _ = write!(out, "\x1b[{}A\r\x1b[J{BAR}\r\n{head}  {title}\r\n{BAR}  {DIM}{summary}{RESET}\r\n", items.len() + 2);
+    picked.ok_or_else(|| "cancelled".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ssh_line_for;
+
+    /// Runs the browser script against a fake apt that knows only the old
+    /// spellings plus `libasound2t64`, and reads back what it installed.
+    #[test]
+    fn browser_script_picks_names_after_updating() {
+        use std::os::unix::fs::PermissionsExt;
+        let script = super::browser_script();
+        assert!(!script.contains('\''), "as_admin wraps it in single quotes");
+        let dir = std::env::temp_dir().join(format!("carbon-apt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("log");
+        let stub = |name: &str, body: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // Lists are empty until `update` has run, the way a fresh image's are.
+        stub("apt-get", &format!("[ \"$1\" = update ] && touch {0}/updated; echo \"$@\" >> {0}/log", dir.display()));
+        stub(
+            "apt-cache",
+            &format!("[ -e {}/updated ] || exit 100; case $2 in libasound2t64) exit 0;; *t64) exit 100;; esac", dir.display()),
+        );
+        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+        let ok = std::process::Command::new("sh").args(["-c", &script]).env("PATH", path).status().unwrap();
+        let installed = std::fs::read_to_string(&log).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(ok.success(), "{installed}");
+        let install = installed.lines().last().unwrap();
+        assert!(install.starts_with("install -y fontconfig"), "{install}");
+        assert!(install.contains(" libatk1.0-0 ") && install.contains(" libasound2t64"), "{install}");
+    }
+
+    #[test]
+    fn a_quoted_path_reaches_sh_as_one_word() {
+        let path = "/Users/a b'c/x.plist";
+        let out = std::process::Command::new("sh")
+            .args(["-c", &format!("printf '[%s]' {}", super::sh_quote(path))])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("[{path}]"));
+    }
+
+    #[test]
+    fn the_ssh_line_names_the_address_and_port_the_reader_used() {
+        let at = |conn| ssh_line_for("ana", conn);
+        assert_eq!(at("203.0.113.9 51234 198.51.100.7 22").as_deref(), Some("ssh ana@198.51.100.7"));
+        assert_eq!(at("203.0.113.9 51234 198.51.100.7 2222").as_deref(), Some("ssh -p 2222 ana@198.51.100.7"));
+        assert_eq!(at("2001:db8::1 51234 2001:db8::7 22").as_deref(), Some("ssh ana@2001:db8::7"));
+        assert_eq!(at(""), None);
+    }
+}

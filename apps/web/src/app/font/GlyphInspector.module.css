@@ -1,0 +1,282 @@
+/* Inherits the /font page's ink, paper and font. With the specimen section's
+   own bottom padding, the top padding puts about 225px between the copy and
+   the inspector on a 1038px-tall window. */
+.inspector {
+  --line: color-mix(in srgb, var(--specimen-paper) 14%, transparent);
+  --soft: color-mix(in srgb, var(--specimen-paper) 55%, transparent);
+  --frame-max: 1440px;
+  --mode-height: 57px;
+  --controls-height: 60px;
+  --stage-ratio: calc(1280 / 1390);
+  --end-space: clamp(96px, 16vh, 200px);
+  padding: clamp(16px, 5.7vh, 60px) var(--gutter) var(--end-space);
+}
+
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.frame {
+  display: grid;
+  width: min(var(--frame-max), 100%);
+  grid-template-areas:
+    "preview"
+    "chars";
+  grid-template-columns: minmax(0, 1fr);
+  margin-inline: auto;
+}
+
+.modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.mode {
+  position: relative;
+  display: inline-flex;
+  height: var(--mode-height);
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  border-bottom: 1px solid var(--line);
+  color: var(--soft);
+  cursor: pointer;
+  font-size: 15px;
+  font-weight: 500;
+  transition: color 150ms ease-out;
+  user-select: none;
+}
+.mode + .mode { border-inline-start: 1px solid var(--line); }
+.mode svg { width: 16px; height: 16px; }
+.textureIcon {
+  border: 1px solid currentColor;
+  border-radius: 2px;
+}
+.mode:has(:checked) {
+  border-bottom-color: var(--specimen-paper);
+  color: var(--specimen-paper);
+}
+.mode:has(:focus-visible) {
+  outline: 2px solid var(--specimen-paper);
+  outline-offset: -5px;
+}
+
+.preview {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  grid-area: preview;
+}
+
+/* The stage keeps the viewBox's proportions, so the guide labels can be
+   placed by percentage. */
+.stage {
+  position: relative;
+  width: 100%;
+  max-width: 640px;
+  align-self: center;
+  aspect-ratio: var(--stage-ratio);
+}
+.svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.guide,
+.advance {
+  stroke-dasharray: var(--dotted-guide-dash) var(--dotted-guide-gap);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.guide {
+  stroke: var(--guide-stroke);
+  transition: transform var(--weight-transition);
+}
+.guideLabel {
+  position: absolute;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--soft);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  pointer-events: none;
+  translate: 0 calc(-100% - 4px);
+  transition: top var(--weight-transition);
+}
+.chip {
+  display: inline-block;
+  width: 6ch;
+  padding-block: 3px;
+  background: var(--specimen-paper);
+  color: var(--specimen-ink);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  line-height: 1;
+  text-align: center;
+}
+
+.glyph {
+  fill: var(--specimen-paper);
+  font-family: var(--carbon-font);
+  font-weight: var(--w);
+  letter-spacing: 0;
+  transition: font-weight var(--weight-transition);
+}
+.waiting { opacity: 0.25; }
+
+.outline {
+  fill: color-mix(in srgb, var(--specimen-paper) 10%, transparent);
+  stroke: var(--specimen-paper);
+  stroke-width: 1.25;
+  vector-effect: non-scaling-stroke;
+}
+.handle {
+  stroke: color-mix(in srgb, var(--specimen-paper) 45%, transparent);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.advance {
+  stroke: var(--advance-stroke);
+  opacity: 0.52;
+}
+.onCurve {
+  fill: var(--specimen-ink);
+  stroke: var(--specimen-paper);
+  stroke-width: 1.25;
+  vector-effect: non-scaling-stroke;
+}
+.offCurve { fill: var(--specimen-paper); }
+
+.controls {
+  position: relative;
+  display: flex;
+  min-height: var(--controls-height);
+  align-items: center;
+  justify-content: center;
+}
+.status {
+  position: absolute;
+  inset-inline: 8px;
+  bottom: calc(100% + 8px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--soft);
+  font-size: 12px;
+}
+.retry {
+  height: 24px;
+  padding-inline: 10px;
+  background: var(--specimen-paper);
+  color: var(--specimen-ink);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.list {
+  display: grid;
+  min-width: 0;
+  grid-area: chars;
+  grid-template-columns: repeat(auto-fill, minmax(56px, 1fr));
+  align-content: start;
+  border-top: 1px solid var(--line);
+}
+
+.cell {
+  aspect-ratio: 1;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  color: var(--specimen-paper);
+  font-size: 26px;
+  font-weight: var(--w);
+  line-height: 1;
+  scroll-margin-block: 8px;
+  transition: background-color 120ms ease-out;
+}
+.cell[aria-selected="true"] {
+  background: var(--specimen-paper);
+  color: var(--specimen-ink);
+}
+.cell:focus-visible {
+  outline: 2px solid var(--specimen-paper);
+  outline-offset: -5px;
+}
+.cell[aria-selected="true"]:focus-visible { outline-color: var(--specimen-ink); }
+
+@media (hover: hover) {
+  .mode:hover { color: var(--specimen-paper); }
+  .cell:not([aria-selected="true"]):hover {
+    background: color-mix(in srgb, var(--specimen-paper) 8%, transparent);
+  }
+}
+
+/* Too narrow for names beside the glyph: the values alone stay. */
+@media (max-width: 879px) {
+  .guideLabel {
+    gap: 0;
+    font-size: 0;
+  }
+}
+
+@media (min-width: 880px) {
+  .inspector {
+    --sticky-top: 24px;
+    --preview-share: 0.44;
+    --stage-height: min(
+      calc(min(var(--frame-max), 100cqi) * var(--preview-share) / var(--stage-ratio)),
+      max(163px, calc(100svh - 156px))
+    );
+    container-type: inline-size;
+    padding-bottom: 0;
+  }
+  /* Leave enough page scroll for the preview to reach the grid's last row. */
+  .inspector::after {
+    display: block;
+    height: max(
+      var(--end-space),
+      calc(100dvh - var(--sticky-top) - var(--stage-height) - var(--mode-height) - var(--controls-height))
+    );
+    content: "";
+  }
+  .frame {
+    grid-template-areas: "preview chars";
+    grid-template-columns: minmax(0, calc(100% * var(--preview-share))) minmax(0, 1fr);
+  }
+  .preview {
+    position: sticky;
+    top: var(--sticky-top);
+    align-self: start;
+  }
+  .stage {
+    width: auto;
+    height: var(--stage-height);
+  }
+  .controls { align-items: flex-end; }
+  .list {
+    grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
+    border-top: 0;
+    border-left: 1px solid var(--line);
+  }
+  .cell { font-size: 36px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mode,
+  .glyph,
+  .guide,
+  .guideLabel,
+  .cell { transition: none; }
+}

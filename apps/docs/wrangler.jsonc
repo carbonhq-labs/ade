@@ -1,0 +1,14 @@
+// The docs' Cloudflare copy, deployed by `pnpm deploy:cloudflare` at the repo root.
+{
+  "$schema": "../web/node_modules/wrangler/config-schema.json",
+  "name": "carbon-docs",
+  "main": "cloudflare-worker.js",
+  "compatibility_date": "2026-11-25",
+  "assets": {
+    "directory": "dist",
+    "binding": "ASSETS",
+    // Exact paths only; cloudflare-worker.js maps the rest without redirecting.
+    "html_handling": "none",
+    "not_found_handling": "none"
+  }
+}

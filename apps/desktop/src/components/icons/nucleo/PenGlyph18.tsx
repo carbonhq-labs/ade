@@ -1,0 +1,9 @@
+import type { SVGProps } from "react";
+
+export type PenGlyph18Props = SVGProps<SVGSVGElement>;
+
+export function PenGlyph18(props: PenGlyph18Props) {
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" width={18} height={18} viewBox="0 0 18 18" {...props}><path d="M11.414,2.848L3.605,10.657c-.863,.864-1.401,3.406-1.593,4.459-.044,.242,.034,.491,.208,.665,.142,.142,.333,.22,.53,.22,.044,0,.089-.004,.134-.012,1.053-.191,3.595-.729,4.459-1.593l7.809-7.809c1.03-1.031,1.03-2.707,0-3.738-.998-.998-2.74-.997-3.738,0Z" fill="currentColor"></path></svg>
+  );
+}

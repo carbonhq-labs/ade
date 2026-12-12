@@ -1,0 +1,55 @@
+---
+title: Pull request watch
+description: Let an agent watch the pull request it opened and get a new turn when checks, reviews or conflicts need it.
+sidebar:
+  order: 3.5
+---
+
+An agent that opens a pull request can ask Carbon to watch it. Carbon then wakes the agent with a new turn when the PR needs it, so failed checks and review comments get answered without you relaying them. It requires the [current CLI and server](/cli#commands) and the GitHub CLI, `gh`, signed in on the machine running the session.
+
+## Start a watch
+
+The agent runs this from inside its session, after opening the PR:
+
+```bash
+carbon pr watch          # the open PR on this session's branch
+carbon pr watch 12       # or name it
+```
+
+The answer says where the PR stands now: checks running or failed, a conflict, and how many comments are already there. Those do not wake the agent, so it handles them in the same turn. Then it ends its turn.
+
+## What wakes the agent
+
+Carbon checks the PR every two minutes. The agent gets one wake per change, listing everything new:
+
+- a check failed;
+- the required checks passed, or every check where none is required;
+- a new review or comment, from anyone except the GitHub account `gh` signs in as;
+- the branch now conflicts with its base;
+- no checks reported 15 minutes after a push.
+
+Wakes arrive as messages in the session, through the same durable inbox as `carbon session send`. A wake that lands mid-turn waits for the turn to end.
+
+## When the watch ends
+
+The watch stays on across wakes, and after the agent hands the work back to you. It ends when:
+
+- the PR merges;
+- the PR closes without merging, with one last wake saying so;
+- the session settles or is deleted;
+- the agent runs `carbon pr unwatch`, which it does only when you ask it to stop. Wakes not yet delivered are withdrawn;
+- five wakes in a row carried only comments, so two bots answering each other cannot loop forever. A failed check, a pass, a conflict or a push resets the count;
+- Carbon could not read the PR for over an hour, with one last wake saying why.
+
+```bash
+carbon pr ls             # this session's watches
+carbon pr unwatch 12     # stop one
+carbon pr unwatch        # stop all of this session's watches
+```
+
+## Limits
+
+- Only the session's own agent can watch. A subagent, a hidden review session, or a command run from your terminal is refused.
+- Comments you post from the same GitHub account the agent uses do not wake it, since Carbon cannot tell them apart from the agent's own replies.
+- A wake is not a merge decision. The agent still checks readiness before it merges.
+- Watches share GitHub's hourly rate limit with the sidebar and every agent's own `gh` calls. Carbon reads each repository once per sweep, and reads a PR in detail only when it changed or its checks are still running.

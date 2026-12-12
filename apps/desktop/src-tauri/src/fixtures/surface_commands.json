@@ -1,0 +1,21 @@
+{
+  "browser": [
+    "carbon browser open https://x.dev",
+    "/bin/zsh -lc 'carbon browser click @e3'",
+    "~/.local/bin/carbon browser snapshot",
+    "sleep 2; carbon browser screenshot",
+    "carbon browser record stop \"flow\""
+  ],
+  "canvas": [
+    "cd /x && carbon canvas view state",
+    "carbon canvas --canvas Demo layer ls"
+  ],
+  "none": [
+    "rg 'carbon browser' src",
+    "echo carbon browser",
+    "carbon session ls",
+    "carbon browsers",
+    "carboncanvas",
+    "git commit -m 'carbon canvas'"
+  ]
+}

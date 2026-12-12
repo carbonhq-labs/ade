@@ -1,0 +1,59 @@
+body.windows-island-body {
+  margin: 0;
+  overflow: hidden;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
+}
+
+.windows-island-body #root { height: 100dvh; }
+.windows-island { display: flex; flex-direction: column; height: 100%; font-size: 13px; }
+.island-header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); user-select: none; }
+.island-header strong { font-weight: 600; }
+.island-header-space { flex: 1; }
+.island-row { display: flex; align-items: center; gap: 6px; }
+.island-navigation { display: grid; gap: 7px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+.island-navigation select, .island-navigation > input { width: 100%; min-width: 0; }
+.island-picks { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.island-picks label { display: flex; align-items: center; gap: 5px; }
+.windows-island button, .capture-toolbar button { border-radius: 6px; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); padding: 5px 9px; white-space: nowrap; }
+.windows-island button:disabled, .capture-toolbar button:disabled { opacity: .5; }
+.windows-island button:hover:not(:disabled), .capture-toolbar button:hover:not(:disabled) { background: var(--accent); }
+.windows-island button:focus-visible, .windows-island select:focus-visible, .windows-island input:focus-visible, .windows-island textarea:focus-visible, .capture-toolbar button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.windows-island select, .windows-island input:not([type=checkbox]), .windows-island textarea { border: 1px solid var(--border); border-radius: 6px; background: var(--background); color: var(--foreground); padding: 6px 8px; }
+.windows-island button[aria-pressed=true], .capture-toolbar button[aria-pressed=true] { border-color: var(--ring); }
+.windows-island .island-primary, .capture-toolbar .island-primary { background: var(--primary); color: var(--primary-foreground); box-shadow: 0 1px 2px #0003; }
+.windows-island .island-primary:hover:not(:disabled), .capture-toolbar .island-primary:hover:not(:disabled) { background: var(--primary); filter: brightness(.9); }
+.island-content { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 12px; scrollbar-gutter: stable; }
+.island-transcript { display: grid; gap: 12px; }
+.island-transcript article { min-width: 0; overflow-wrap: anywhere; }
+.island-transcript small { display: block; color: var(--muted-foreground); margin-bottom: 5px; font-size: 11px; }
+.island-transcript pre { white-space: pre-wrap; font-size: 11px; }
+.island-user { background: var(--secondary); border-radius: 10px; padding: 10px; }
+.island-preview { white-space: pre-wrap; }
+.island-approval { display: grid; gap: 6px; margin: 12px 0; }
+.windows-island .island-session-link { justify-self: start; max-width: 100%; white-space: normal; text-align: left; border: 0; background: transparent; padding-left: 0; color: var(--muted-foreground); }
+.island-error { padding: 10px; border: 1px solid var(--destructive); border-radius: 8px; margin-bottom: 10px; overflow-wrap: anywhere; }
+.island-error button { margin-left: 8px; }
+.island-notice { color: var(--muted-foreground); font-size: 12px; margin-bottom: 10px; }
+.island-empty { color: var(--muted-foreground); line-height: 1.6; margin: 12px 0; }
+.island-composer { padding: 10px 12px; border-top: 1px solid var(--border); display: grid; gap: 8px; }
+.island-composer textarea { width: 100%; min-height: 82px; max-height: 180px; resize: vertical; font: inherit; }
+.island-composer meter { width: 35px; }
+.island-attachments { display: flex; gap: 5px; flex-wrap: wrap; list-style: none; margin: 0; padding: 0; }
+.island-attachments li { display: flex; align-items: center; max-width: 100%; gap: 5px; border: 1px solid var(--border); border-radius: 6px; padding-left: 7px; }
+.island-attachments span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.island-bottom { font-size: 11px; color: var(--muted-foreground); flex-wrap: wrap; }
+.windows-island .island-bottom button { border: 0; background: transparent; padding: 2px; }
+.island-capture { position: fixed; inset: 0; overflow: hidden; background: #111; }
+.capture-desktop, .capture-drawing { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; }
+.capture-drawing { cursor: crosshair; touch-action: none; }
+.capture-selection { position: absolute; border: 2px solid #fff; box-shadow: 0 0 0 100000px #0006; pointer-events: none; }
+.capture-toolbar { position: absolute; top: 24px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--background); color: var(--foreground); box-shadow: 0 6px 30px #0005; font-size: 13px; }
+.capture-toolbar strong { white-space: nowrap; font-weight: 500; }
+.capture-toolbar kbd { font-size: 10px; color: var(--muted-foreground); margin-left: 4px; }
+body.windows-island-ink { background: transparent !important; }
+.island-ink { position: fixed; inset: 0; background: transparent; }
+.island-ink canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+.island-ink-hint { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); border-radius: 8px; padding: 8px 12px; background: #171717df; color: #fff; font-size: 12px; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { .windows-island * { animation: none !important; transition: none !important; } }

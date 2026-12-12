@@ -1,0 +1,706 @@
+.page {
+  --carbon-font: var(--font-carbon-sans), var(--carbon-sans-cjk), sans-serif;
+  /* The homepage's own black and white, through Tailwind's tokens. */
+  --specimen-ink: var(--color-black, #000);
+  --specimen-paper: var(--color-white, #fff);
+  --dotted-guide-color: color-mix(in srgb, var(--specimen-paper) calc(var(--dotted-guide-opacity) * 100%), transparent);
+  --dotted-guide-period: calc(var(--dotted-guide-dash) + var(--dotted-guide-gap));
+  --dotted-guide-dots: linear-gradient(90deg, #000 var(--dotted-guide-dash), transparent var(--dotted-guide-dash));
+  --dotted-guide-fill: linear-gradient(
+    90deg,
+    transparent,
+    var(--dotted-guide-color) var(--dotted-guide-start) var(--dotted-guide-end),
+    transparent
+  );
+  --hairline: color-mix(in srgb, var(--specimen-paper) 14%, transparent);
+  --muted: color-mix(in srgb, var(--specimen-paper) 62%, transparent);
+  --gutter: clamp(20px, 3.4vw, 48px);
+  --header-h: 64px;
+  --w: 400;
+  --xh: 530;
+  --c-bearing: 45;
+  --weight-transition: 320ms ease-out;
+
+  min-height: 100vh;
+  min-height: 100svh;
+  overflow-x: clip;
+  background: var(--specimen-ink);
+  color: var(--specimen-paper);
+  color-scheme: dark;
+  counter-reset: xh var(--xh);
+  font-family: var(--carbon-font);
+}
+
+/* x-height is the one metric that moves along the axis: 530 up to Regular,
+   532 at Medium, 536 at Bold and 540 at Black, read off the outline of x. The C's left
+   sidebearing shrinks with weight too, and the word is offset by it. */
+.page:has(input[name="weight"][value="100"]:checked) { --w: 100; --xh: 530; --c-bearing: 50; }
+.page:has(input[name="weight"][value="500"]:checked) { --w: 500; --xh: 532; --c-bearing: 44; }
+.page:has(input[name="weight"][value="700"]:checked) { --w: 700; --xh: 536; --c-bearing: 42; }
+.page:has(input[name="weight"][value="900"]:checked) { --w: 900; --xh: 540; --c-bearing: 40; }
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.header {
+  display: grid;
+  height: var(--header-h);
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding-inline: var(--gutter);
+}
+
+.mark {
+  display: flex;
+  width: 104px;
+  height: 32px;
+  align-items: center;
+  justify-self: start;
+  border-radius: 6px;
+}
+.wordmark {
+  width: 100%;
+  height: auto;
+  color: var(--specimen-paper);
+}
+
+.weights {
+  display: flex;
+  min-width: 0;
+  gap: 2px;
+  margin: 0;
+  padding: 3px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--specimen-paper) 6%, transparent);
+}
+
+.weight {
+  position: relative;
+  display: inline-flex;
+  height: 30px;
+  align-items: center;
+  padding-inline: 12px;
+  border-radius: 999px;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 13px;
+  letter-spacing: -0.005em;
+  transition: background-color 150ms ease-out, color 150ms ease-out;
+  user-select: none;
+}
+/* Each label is set in its own weight, keyed to its value so adding one never
+   shifts another. Thin is drawn at 300, since 100 at 13px is barely legible. */
+.weight:has(input[value="100"]) { font-weight: 300; }
+.weight:has(input[value="400"]) { font-weight: 400; }
+.weight:has(input[value="500"]) { font-weight: 500; }
+.weight:has(input[value="700"]) { font-weight: 700; }
+.weight:has(input[value="900"]) { font-weight: 900; }
+
+.weight:has(:checked) {
+  background: color-mix(in srgb, var(--specimen-paper) 14%, transparent);
+  color: var(--specimen-paper);
+}
+.weight:has(:focus-visible) {
+  outline: 2px solid var(--specimen-paper);
+  outline-offset: 1px;
+}
+
+.download {
+  display: inline-flex;
+  height: 32px;
+  align-items: center;
+  justify-self: end;
+  gap: 6px;
+  padding-inline: 14px 12px;
+  border-radius: 999px;
+  background: var(--specimen-paper);
+  box-shadow: inset 0 -1px 0 rgb(0 0 0 / 18%), 0 2px 4px rgb(0 0 0 / 24%);
+  color: var(--specimen-ink);
+  font-size: 13px;
+  font-weight: 600;
+  transition: opacity 150ms ease-out, transform 150ms ease-out;
+}
+.download:active { transform: scale(0.97); }
+.downloadIcon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  stroke-width: 2.25;
+}
+
+.mark:focus-visible,
+.download:focus-visible {
+  outline: 2px solid var(--specimen-paper);
+  outline-offset: 3px;
+}
+
+@media (hover: hover) {
+  .weight:hover { color: var(--specimen-paper); }
+  .download:hover { opacity: 0.88; }
+}
+
+/* Header and hero fill one viewport together, so the header's height is fixed
+   at each breakpoint rather than left to its content. */
+.hero {
+  display: flex;
+  min-height: calc(100vh - var(--header-h));
+  min-height: calc(100svh - var(--header-h));
+  flex-direction: column;
+  justify-content: center;
+  padding: 0 var(--gutter) calc(clamp(64px, 12vh, 128px) + 60px);
+  container-type: inline-size;
+}
+
+.label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 clamp(12px, 2.4vw, 28px);
+  color: var(--specimen-paper);
+  font-size: clamp(14px, 1.2vw, 16px);
+  letter-spacing: -0.01em;
+}
+
+.newPill {
+  display: inline-flex;
+  height: 24px;
+  align-items: center;
+  padding-inline: 12px;
+  border-radius: 999px;
+  background: #262626;
+  color: var(--specimen-paper);
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+
+/* The rules run edge to edge, so the heading steps out over the gutter and
+   the word alone steps back in. */
+.display {
+  position: relative;
+  margin: 0 calc(-1 * var(--gutter));
+  padding-right: var(--gutter);
+  font-weight: 400;
+}
+
+/* With line-height 1.1 the half-leading is -0.1em, since the face's hhea
+   ascent and descent are 1005 and 295 units. The baseline therefore sits
+   0.905em below the top of the line box, and every guide is measured from it. */
+.word,
+.guide {
+  --baseline: 0.905em;
+  font-size: min(24cqi, 30rem);
+}
+
+.word {
+  position: relative;
+  z-index: 1;
+  display: block;
+  font-weight: var(--w);
+  letter-spacing: -0.045em;
+  line-height: 1.1;
+  /* Optical alignment: the C's ink, not its advance box, lines up with the
+     New tag's left edge. */
+  margin-inline-start: calc(var(--gutter) - var(--c-bearing) * 0.001em);
+  white-space: nowrap;
+  transition: font-weight var(--weight-transition), margin-inline-start var(--weight-transition);
+}
+
+.guide {
+  position: absolute;
+  top: calc(var(--baseline) - var(--at) * 0.001em);
+  right: 0;
+  left: 0;
+  height: 0;
+  border-top: 1px solid var(--hairline);
+  pointer-events: none;
+  transition: top var(--weight-transition);
+}
+
+/* The guide is zero-height with a 1px top border, so its padding box sits
+   1px below the rule; bottom: 1px seats the chip flush on the rule's top. */
+.guideLabel {
+  position: absolute;
+  right: var(--gutter);
+  bottom: 1px;
+  display: none;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  white-space: nowrap;
+}
+/* One width for every value, so labels and chips share a right edge. */
+.chip {
+  display: inline-block;
+  width: 6ch;
+  padding-block: 3px;
+  background: var(--specimen-paper);
+  color: var(--specimen-ink);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  line-height: 1;
+  text-align: center;
+}
+
+.xValue::after { content: counter(xh); }
+
+.legend {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 20px;
+  margin: 28px 0 0;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+.legend div {
+  display: flex;
+  justify-content: space-between;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+}
+.legend dt { color: var(--muted); }
+.legend div { align-items: center; }
+.legend dd { margin: 0; }
+
+@media (min-width: 720px) {
+  .word,
+  .guide {
+    /* Black "Carbon." is 3.75em wide; the second term keeps it clear of the
+       guide labels at the right edge. */
+    font-size: min(23cqi, calc((100cqi - 150px) / 3.8), 30rem);
+  }
+  .guideLabel { display: flex; }
+  .legend { display: none; }
+}
+
+@media (max-width: 639px) {
+  .page { --header-h: 102px; }
+  .header {
+    grid-template-areas:
+      "mark download"
+      "weights weights";
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 10px;
+    padding-block: 12px;
+  }
+  .mark { grid-area: mark; }
+  .download { grid-area: download; }
+  .weights {
+    grid-area: weights;
+    justify-content: space-between;
+  }
+  .weight {
+    flex: 1;
+    justify-content: center;
+    padding-inline: 6px;
+  }
+}
+
+/* Pulled up into the hero's empty bottom padding, so the first row shows just
+   above the fold without moving the hero. The pull is always smaller than
+   that padding. */
+.stats {
+  position: relative;
+  margin-top: calc(-1 * clamp(40px, 10.6vh, 116px));
+  padding: 0 var(--gutter) clamp(96px, 16vh, 200px);
+}
+
+/* Three sibling columns, each a grid of five 1.6em rows, so the rows line up
+   across columns without a wrapper per row. */
+.statGrid {
+  display: grid;
+  width: min(900px, 100%);
+  grid-template-columns: 1.6em minmax(0, 1fr) 6ch;
+  margin: 0 auto;
+  font-size: clamp(22px, 3.4vw, 40px);
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+
+.statMarks,
+.statNames,
+.statValues {
+  display: grid;
+  min-width: 0;
+  grid-auto-rows: 1.6em;
+  align-items: center;
+}
+
+.statMarks > span {
+  display: flex;
+  align-items: center;
+}
+
+/* At line-height 1 the cap band (baseline to 710) is centred in the line
+   box, so a centred .71em mark spans exactly the cap height. */
+.statMarks svg {
+  width: 0.71em;
+  height: 0.71em;
+  overflow: visible;
+}
+
+.letterMark { line-height: 1; }
+
+.statNames > span {
+  min-width: 0;
+  padding-inline-end: 16px;
+}
+
+.statValues { font-variant-numeric: tabular-nums; }
+
+@media (max-width: 389px) {
+  .statGrid { font-size: clamp(18px, 5.5vw, 22px); }
+}
+
+/* Wide screens give the marks their own column: 128px from icon to name,
+   and a value column as wide as "28,103" near the block's right edge. */
+@media (min-width: 1200px) {
+  .statGrid {
+    width: min(960px, 100%);
+    grid-template-columns: 128px minmax(0, 1fr) 6ch;
+    padding-left: 40px;
+  }
+}
+
+.specimens {
+  padding: 0 var(--gutter) clamp(96px, 16vh, 200px);
+}
+
+.tiles,
+.copy {
+  display: grid;
+  width: min(1200px, 100%);
+  margin-inline: auto;
+}
+
+.tiles {
+  --cols: 2;
+  --gap: clamp(12px, 2vw, 24px);
+  grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+  position: relative;
+  gap: 32px var(--gap);
+  container-type: inline-size;
+}
+
+/* SpecimenMotion's canvas draws every lens and sweep; once it has drawn,
+   the DOM copies of both step aside. */
+.motionCanvas {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.tiles[data-live] .lens,
+.tiles[data-live] .sweep { visibility: hidden; }
+
+/* Tiles are placed by hand: the rules hold every column of their row, and
+   auto-placement would push the tiles out of it. */
+.tile:nth-of-type(1) { --col: 0; grid-area: 1 / 1; }
+.tile:nth-of-type(2) { --col: 1; grid-area: 1 / 2; }
+.tile:nth-of-type(3) { --col: 0; grid-area: 2 / 1; }
+.tile:nth-of-type(4) { --col: 1; grid-area: 2 / 2; }
+
+.tile {
+  position: relative;
+  z-index: 1;
+  margin: 0;
+  container-type: inline-size;
+}
+
+/* 5:4 plate, x-band centred: the glyph is set at .9 of the tile's width,
+   and line-height 1 puts its baseline .855em below the line box's top
+   (ascent 1005, descent 295). */
+.plate {
+  --f: 90cqi;
+  --base: 64cqi;
+  position: relative;
+  aspect-ratio: 5 / 4;
+  overflow: hidden;
+}
+
+/* Rules run the row's full width, gaps and gutters included, behind the
+   tiles. They sit where a tile's guides would: x-height at the shared
+   Regular 530 and the baseline, in tile widths worked out from the grid's. */
+.rules {
+  --tile: calc((100cqi - (var(--cols) - 1) * var(--gap)) / var(--cols));
+  position: relative;
+  grid-area: 1 / 1 / 2 / -1;
+  height: calc(0.8 * var(--tile));
+  margin-inline: calc(50% - 50vw);
+  pointer-events: none;
+}
+.rules + .rules { grid-row: 2; }
+.rules::before,
+.rules::after {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 1px;
+  background: var(--dotted-guide-fill);
+  content: "";
+  mask: var(--dotted-guide-dots) 0 0 / var(--dotted-guide-period) 1px repeat-x;
+}
+.rules::before { top: calc(0.64 * var(--tile) - 0.53 * 0.9 * var(--tile)); }
+.rules::after { top: calc(0.64 * var(--tile)); }
+
+/* Every weight's ink sits about 12 units right of its advance's centre. */
+.glyph {
+  position: absolute;
+  top: calc(var(--base) - 0.855 * var(--f));
+  right: 0;
+  left: 0;
+  font-size: var(--f);
+  font-weight: var(--tw);
+  line-height: 1;
+  text-align: center;
+  translate: -0.012em 0;
+}
+
+/* A still frame of the motion SpecimenMotion draws: the lens is a window onto
+   a second copy of the plate, shifted to its mid-drift point, with the view
+   shifted back so the copy stays registered. This is what shows without JS,
+   with reduced motion, or if the canvas fails. */
+.lens {
+  position: absolute;
+  top: 29cqi;
+  left: 39cqi;
+  width: 34cqi;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--specimen-ink);
+  translate: 20.59% 8.82%;
+}
+.lens::after {
+  position: absolute;
+  inset: 0;
+  border: 1px solid color-mix(in srgb, var(--specimen-paper) 80%, transparent);
+  border-radius: 50%;
+  content: "";
+}
+.lensView {
+  position: absolute;
+  top: -29cqi;
+  left: -39cqi;
+  width: 100cqi;
+  aspect-ratio: 1;
+  translate: -7% -3%;
+}
+
+/* The rules again, inside the lens's black backing. The gradient is sized to
+   the viewport and shifted by this tile's distance from the rule's start, so
+   its colour and dots match the rule it covers. */
+.lensRule {
+  --from-rule: calc(
+    (var(--cols) * 100cqi + (var(--cols) - 1) * var(--gap)) / 2 - 50vw
+      - var(--col) * (100cqi + var(--gap))
+  );
+  position: absolute;
+  left: 0;
+  width: 100cqi;
+  height: 1px;
+  background: var(--dotted-guide-fill) no-repeat;
+  background-position-x: var(--from-rule);
+  background-size: 100vw 1px;
+  /* The same offset keeps the dots in phase with the rule outside. */
+  mask: var(--dotted-guide-dots) var(--from-rule) 0 / var(--dotted-guide-period) 1px repeat-x;
+}
+.lensXLine { top: calc(var(--base) - 0.53 * var(--f)); }
+.lensBaseLine { top: var(--base); }
+
+.lensOutline {
+  color: transparent;
+  -webkit-text-stroke: 1px var(--specimen-paper);
+}
+
+/* Centred on the x-band (16.3 to 64cqi) and on the ink, a little wider than
+   the glyph. A white line in a 2px clipped track, with a dark lower edge
+   that keeps it visible over white ink. */
+.sweep {
+  position: absolute;
+  top: 40cqi;
+  left: 19cqi;
+  width: 62cqi;
+  height: 2px;
+  overflow: hidden;
+  rotate: -6deg;
+}
+.sweepLine {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  background: var(--specimen-paper);
+  box-shadow: 0 1px 0 var(--specimen-ink);
+}
+
+.tileLabel {
+  display: flex;
+  justify-content: space-between;
+  padding-top: 12px;
+  font-size: 13px;
+  letter-spacing: -0.005em;
+}
+.tileLabel span {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.copy {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px clamp(12px, 2vw, 24px);
+  margin-top: clamp(56px, 9vw, 112px);
+}
+
+.notes {
+  display: grid;
+  max-width: 40ch;
+  align-content: start;
+  gap: 14px;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+.notes p { margin: 0; }
+.notes strong {
+  color: var(--specimen-paper);
+  font-weight: 500;
+}
+
+.statement {
+  margin: 12px 0 0;
+  font-size: clamp(30px, 3.2vw, 46px);
+  font-weight: 500;
+  letter-spacing: -0.035em;
+  line-height: 1.04;
+  text-wrap: balance;
+}
+
+@media (min-width: 720px) {
+  .tiles { --cols: 4; }
+  .rules + .rules { display: none; }
+  .tile:nth-of-type(3) { --col: 2; grid-area: 1 / 3; }
+  .tile:nth-of-type(4) { --col: 3; grid-area: 1 / 4; }
+  .copy { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .statement { grid-column: 1 / -1; }
+}
+
+/* Three equal tracks: the two note columns, then the statement third. */
+@media (min-width: 1024px) {
+  .copy { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .statement {
+    grid-column: auto;
+    margin: 0;
+  }
+}
+
+/* Follows the header's weight picker, like the four tiles above. */
+.cjk {
+  display: grid;
+  justify-items: center;
+  gap: clamp(32px, 5vw, 56px);
+  padding: 0 var(--gutter) clamp(96px, 16vh, 200px);
+}
+
+.cjkIntro,
+.cjkGrid { width: min(1200px, 100%); }
+
+.cjkIntro {
+  display: grid;
+  gap: 14px;
+}
+.cjkIntro p { max-width: 52ch; }
+.cjkIntro h2 {
+  margin: 0;
+  font-size: clamp(30px, 3.2vw, 46px);
+  font-weight: 500;
+  letter-spacing: -0.035em;
+  line-height: 1.04;
+}
+.cjkIntro p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+.cjkIntro strong {
+  color: var(--specimen-paper);
+  font-weight: 500;
+}
+
+.cjkGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  border-top: 1px solid var(--hairline);
+}
+
+.cjkTile {
+  display: grid;
+  gap: 20px;
+  margin: 0;
+  padding: 28px 0 32px;
+  border-bottom: 1px solid var(--hairline);
+  font-weight: var(--w);
+  transition: font-weight var(--weight-transition);
+}
+
+.cjkGlyphs {
+  font-size: clamp(64px, 7vw, 104px);
+  line-height: 1;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.cjkSample {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.6;
+}
+
+.cjkLabel {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 15px;
+  font-weight: 500;
+}
+.cjkLabel span { color: var(--muted); font-weight: 400; }
+
+@media (min-width: 900px) {
+  .cjkGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    border-bottom: 1px solid var(--hairline);
+  }
+  .cjkTile {
+    padding: 32px clamp(16px, 2vw, 28px) 36px;
+    border-bottom: 0;
+  }
+  .cjkTile:first-child { padding-left: 0; }
+  .cjkTile:last-child { padding-right: 0; }
+  .cjkTile + .cjkTile { border-left: 1px solid var(--hairline); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cjkTile { transition: none; }
+  .word,
+  .guide,
+  .weight,
+  .download { transition: none; }
+  .download:active { transform: none; }
+}

@@ -1,0 +1,162 @@
+---
+title: Orchestration
+description: Have one agent fan work out into several sessions, review its work with a second model, and pass messages between parent and child sessions.
+sidebar:
+  order: 3
+---
+
+Orchestration is one agent starting other sessions with `carbon`. You ask the agent in one session to "work through these four issues", and it starts four sessions, one per issue, each with its own worktree and branch. You watch them in the conversation's Crew section.
+
+Use it for work that is truly separate: separate branches, separate pull requests. Steps of one task belong in one session.
+
+## Before you start
+
+Install `carbon` and its skill. See [Install](/cli#install). The skill tells Claude Code, Codex and pi when and how to use `carbon`, so you can ask in plain words. You do not type the commands yourself.
+
+## Fan work out
+
+Ask in the conversation, for example:
+
+> Start a session for each of DRA-51, DRA-52 and DRA-53.
+
+The agent runs `carbon session new` once per piece of work. Each new session:
+
+- gets its own worktree, starting at `origin/<default branch>`
+- inherits the caller's agent, model, effort, fast mode and permission mode, unless the agent passes flags
+- starts working at once, on the prompt the agent wrote for it
+
+The new session has none of the calling conversation. A good prompt carries the issue text, the steps to reproduce and the constraints. See [Sessions](/cli/sessions#start-a-session) for every flag.
+
+## Where spawned sessions show
+
+**In the sidebar**, each new row appears under the session that started it. The app does not switch to it, so you stay in the conversation you were in. A session started by a spawned one nests a level deeper.
+
+**In Crew**, inside the conversation's pinned summary. Running sessions and sessions waiting for you appear first. Finished sessions sit under the **done** count; click it to expand the list. Click a session row to open its full conversation. Permission and question cards show under its row, so you can answer them without leaving the parent conversation.
+
+⌘⇧C shows or hides Crew. You can also toggle **Crew** in **Summary options**. Showing Crew opens the summary if it was closed. In a narrow window, the summary opens as a popover. You can change the shortcut in Settings → Shortcuts.
+
+{/* screenshot: Crew in the pinned summary, with running sessions, a done count and a permission card */}
+
+### Hidden sessions
+
+A session started with `--hidden` shows in the crew only, not the sidebar. The skill has agents hide review sessions by default. To move one into the sidebar, right-click its crew row and choose **Show in sidebar**.
+
+## Review with a second model
+
+`--base` starts a session's worktree from existing work. Point it at a session id and the new session gets its own checkout of that session's branch:
+
+```bash
+carbon session new --hidden --harness codex --base <session-id> \
+  "Review the work on this branch. Send your findings back to <session-id> with carbon session send."
+```
+
+Ask for this in plain words: "have Codex review this". The reviewer reads the same commits in its own worktree, so it collides with nobody.
+
+- **Committed work only.** Changes not yet committed are not in the reviewer's tree. Commit first, or the review misses them.
+- **A new branch.** The reviewer works on its own `worktree-<name>` branch. It never checks out yours, so it cannot commit onto your work.
+- `carbon` prints what the id resolved to: `Started "…" in worktree calm-owl, based on worktree-brisk-jade`.
+
+`--base` also takes a branch, tag or commit.
+
+## Messages between sessions
+
+```bash
+carbon session send <session-id> "Review done: two findings, both fixed on worktree-calm-owl."
+```
+
+Any session can message any other. A child reports back to its parent, or a parent hands a child more context. The receiver is told which session sent it and its ID, so it can reply. For what happens to a queued message and how to check it, see [Send a message](/cli/sessions#send-a-message).
+
+Each message costs the receiver a whole turn, so agents should send one when the other session needs it, not to say "done".
+
+## Retry a create or message
+
+Add `--request-id` to a create or send when you may need to retry a lost reply:
+
+```bash
+carbon session new --request-id review-round-1 "Review the changes"
+carbon session send <session-id> --request-id review-result-1 "Review findings"
+```
+
+Keep the same ID, arguments and destination for each retry. Carbon returns the saved reply without starting another worker or submitting another message. Different arguments under the same ID are refused.
+
+**Delivery uncertain** means Carbon could not prove whether the request ran. It returns the operation and session IDs, plus the planned worktree name for a create, and does not resend. Inspect the session or worktree before starting another operation. A definite refusal says nothing was submitted; fix the cause and use a new ID.
+
+The current CLI generates a request ID for sends and tracked task creation if you omit one. For a scripted retry, supply your own stable ID before the first call. Both the receiving server and CLI must support request IDs. Persisted messages survive server restarts, but Carbon does not automatically resend a message whose submission is uncertain. See [Recovery](/cli/recovery).
+
+## Track a delegated task
+
+Use `--task` when a child should return its final result automatically. It still has its own session, worktree and Crew row. The CLI prints the task ID to stdout and the child session ID to stderr.
+
+```bash
+carbon session new --task --request-id release-review-1 "Review the release notes and report gaps"
+carbon task status <task-id>
+carbon task wait <task-id> --timeout 30
+carbon task result <task-id>
+```
+
+A wait returns when the task publishes a result, needs input or times out. Timing out does not stop work. The parent also hears about a child's questions on its own; see [Questions from a child](#questions-from-a-child). Answer permission cards in the child session or in its [Atom's chat](/using-carbon/atoms#follow-a-delegated-task), if available. A published result does not change when the child runs again. The result can be saved before its parent sees it; use task status to check completion delivery.
+
+Use `--await` only from an active task on the same server when it must wait for the child result and the caller's following turn. `carbon task cancel <task-id>` cancels that task and its explicitly awaited descendants. Other delegations keep running. Use the owning machine for status or cancellation of a remote task. A remote task's result comes back even when that machine cannot reach this one: this machine collects it. Until it does, `carbon --machine <name> task status` shows `completionPending` rather than an error. For a task delegated before this machine updated, run `carbon --machine <name> task adopt <task-id>` from the session that delegated it, adding `--request-id` when that machine asks for it. See the [version requirements](/cli#commands).
+
+## Questions from a child
+
+A child can stop on a question card while nobody watches it. So when a spawned session asks a question, the session that started it gets a message. For a delegated task, that is the session that delegated it. The message names the child, shows the questions and their options, and says how to answer:
+
+```bash
+carbon session questions <child-session-id>
+carbon session answer <child-session-id> <request-id> --answer 1="Local"
+```
+
+`questions` prints the child's open questions as JSON, each with its `requestId`. `answer` takes `N=VALUE` once per question, counting from 1. VALUE is an option's label, several labels joined by commas where the question allows that, or the agent's own words. A question left out is skipped; `--skip` skips the whole card. From inside a session, only the session that started the child or delegated it a task may answer. From a terminal, you can answer any session's questions.
+
+The message waits for the parent's turn to end, like any other. If the question is answered first, in the app or with the CLI, or the child is stopped or deleted, the message is withdrawn. Each question sends at most one message, and a server restart withdraws any still waiting, since the question closed with it.
+
+Only questions are sent. Permission cards stay with you, and so does anything a pi session asks: pi's dialogs also approve actions. Parents on another machine and Atoms are not told: an Atom's Board channel already shows the question to you.
+
+## Check on sessions
+
+```bash
+carbon session ls
+```
+
+Lists the project’s sessions with their status. To follow one, wait for its turn to end and read what it did:
+
+```bash
+carbon session wait <id>
+carbon session read <id> --after <position>
+```
+
+See [Read a session and wait for it](/cli/sessions#read-a-session-and-wait-for-it). For results delivered to the caller automatically, use a tracked task.
+
+## Work across machines
+
+Use `carbon --machine <name> session new` to start work on another connected machine. Model and permission settings still inherit from the caller, but the worktree uses the other machine's checkout. Messages can return only if that machine also has a connection back to this one. Task results are the exception: this machine collects them itself. See [Work on another machine](/cli/servers#work-on-another-machine).
+
+## Permission modes
+
+A spawned session inherits the permission mode of the session that started it. If the calling session asks before it edits files or runs commands, so does every session it starts. Each one stops at its first permission card and waits for you.
+
+Answer those cards in the crew, or open the session. To have children run without stopping, change the permission mode of the parent before it fans out.
+
+**A session can never set work running with more freedom than it has.** Modes run from narrowest to broadest: `plan`, `manual`, `dontAsk`, `auto`, `bypassPermissions`. They rank by what an agent can do with nobody there to approve it. From inside a session, Carbon refuses:
+
+- `carbon session new --permission-mode` broader than the calling session's. A narrower one is fine, like `plan` for a reviewer.
+- `carbon session send` to a session in a broader mode, unless it is the caller's own parent, so a narrowed child can still report back.
+- `carbon draft start` on a draft saved in a broader mode.
+- `carbon automation new`, `edit`, `run` or `resume` on a broader mode. From a `plan` session, a new automation defaults to `plan`.
+
+A session's mode here is the one its agent actually runs. pi has no permission gate, so a pi session runs freely in anything but `plan`, and counts as `bypassPermissions`.
+
+When an agent lacks the mode a child inherits, the child gets the nearest narrower one that agent has. fx, grok and vibe have no plan mode, so a `plan` parent's child asks before every action. pi has no permission gate, so its child plans unless the parent bypasses permissions. A mode you name that the agent lacks is refused, and the error lists the ones it has. ACP agents pick their own mode: `--permission-mode` is refused for them, and an inherited mode does not reach them.
+
+Carbon tells which session is calling from the process tree, not only from `CARBON_SESSION_ID`. Clearing the variable does not lift the limit, and naming another session is refused. A command run from your own terminal is not limited, and neither is a process an agent has detached from its own process tree, which Carbon cannot tell from a terminal. The limit covers what an agent runs as `carbon` directly, which raises no permission card.
+
+`carbon` itself never raises a permission card in a Claude Code session.
+
+## Limits
+
+- **Two levels deep.** A spawned session may start sessions; those may not. Start the next batch from a top-level session.
+- **Main thread only.** `carbon session read` shows a session's messages and tool activity, not its subagents' own work.
+- **No shared checkout.** Every spawned session gets its own worktree. Two sessions cannot run in one directory.
+- **No wider permission.** A child's permission mode can be narrower than its parent's, never broader.
+- **The crew lists direct children.** A grandchild shows in its own parent's crew, not the top one.

@@ -1,0 +1,1082 @@
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown } from "lucide-react";
+
+import AssistantMessage from "@/components/chat/AssistantMessage";
+import BackgroundTasksIndicator from "@/components/chat/BackgroundTasksIndicator";
+import CheckpointRail, { type Checkpoint } from "@/components/chat/CheckpointRail";
+import ApiRetryIndicator from "@/components/chat/ApiRetryIndicator";
+import PermissionRequest from "@/components/chat/PermissionRequest";
+import QueuedMessages from "@/components/chat/QueuedMessages";
+import QuestionRequest from "@/components/chat/QuestionRequest";
+import IssueReview from "@/components/chat/IssueReview";
+import SecretRequests from "@/components/chat/SecretRequests";
+import Reasoning from "@/components/chat/Reasoning";
+import WorkingIndicator, { OrbLine } from "@/components/chat/WorkingIndicator";
+import StreamingToolCall from "@/components/chat/StreamingToolCall";
+import TurnBlock, { TimeStamp } from "@/components/chat/TurnBlock";
+import { SentMessageEditorProvider } from "@/components/chat/SentMessageEditor";
+import { Button } from "@/components/ui/button";
+import ShortcutKeys from "@/components/ShortcutKeys";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { ChatSessionContext } from "@/hooks/useChatSession";
+import { useHotkey } from "@/hooks/useHotkey";
+import { useToday } from "@/hooks/useToday";
+import { apiRetryOf, compactingOf, type ApiRetryState, type QueuedPrompt, type Working } from "@/hooks/useSessions";
+import { usePaneSession, useWorking, type SessionShape } from "@/lib/sessionStore";
+import { useStreamingBlock, useStreamingKind, useStreamingSince } from "@/hooks/useStreamingBlock";
+import { loadBoardPlan } from "@/lib/board/asks";
+import { planAsked, savePlans } from "@/lib/plan";
+import { toolArgument } from "@/lib/tools";
+import { buildTranscript, messageView, previewKey, transcriptStamps, type PendingAsk, type TranscriptView } from "@/lib/transcript";
+import { useAskClaimed } from "@/lib/askClaims";
+import type { ChildAsk } from "@/lib/atomAsks";
+import { splitIssueProposal, useIssueReview } from "@/lib/issueDraft";
+import { loadOlder } from "@/lib/olderPages";
+import { firstMount, grow, mountedTurns } from "@/lib/turnWindow";
+import type { SessionSnapshot } from "@/types/events";
+import { OPENS_TAB } from "@/lib/newTabIntent";
+
+type ChatProps = {
+  /// The session's shape is enough: its events are read from the store, so an
+  /// event re-renders this pane and nothing around it. A full snapshot the
+  /// store does not hold is drawn as handed, which is what a demo passes.
+  session: SessionShape | SessionSnapshot | null;
+  onOpenSubagent: (id: string) => void;
+  /// Opens the session that relayed a prompt into this one, for the avatar a
+  /// `carbon send` message draws. Selecting the session is all it does — the same
+  /// thing clicking its sidebar row does.
+  onOpenSession: (sessionId: string) => void;
+  /// Opens the subagent panel on no particular run — what the background-task
+  /// notice needs, since it stands for the whole set rather than for one of them.
+  onOpenSubagentPanel: () => void;
+  /// Opens the panel's Plan tab, for the button on a plan approval card.
+  onOpenPlan: () => void;
+  /// Answers a permission request. The agent is blocked until this fires, so it
+  /// is the one callback here whose absence stalls a session rather than
+  /// degrading a view.
+  /// Resolves false after a real failure, which the card re-enables on.
+  onRespondPermission: (sessionId: string, requestId: string, optionId: string) => void | Promise<boolean>;
+  /// Stops one background task in this session, for the subagent card's Stop all.
+  onStopTask?: (sessionId: string, taskId: string) => void;
+  /// Answers an `AskUserQuestion`. Blocks the agent the same way, and an empty
+  /// map is a real answer — the reader skipped every question.
+  onAnswerQuestions: (
+    sessionId: string,
+    requestId: string,
+    answers: Record<string, string>,
+  ) => void | Promise<boolean>;
+  /// Whether this session has a turn in flight, so the transcript can show the
+  /// agent is still working.
+  busy?: boolean;
+  /// The current blank-screen wait, or null when something is rendering. Decides
+  /// whether the working indicator shows, and carries the token count it draws.
+  working?: Working | null;
+  /// Outstanding async subagents. Rendered after the turns rather than inside
+  /// one: the tasks outlive the turn that spawned them, so no single block owns
+  /// them — unlike the working indicator, which must sit where its turn's
+  /// text will land.
+  backgroundTaskCount?: number;
+  /// The ids of those tasks, for `buildTranscript`: a call whose task the child
+  /// still holds stays pending after its turn ends.
+  liveTaskIds?: ReadonlySet<string>;
+  /// Whether a compaction is running. Sits beside the task indicator for the
+  /// same reason: it belongs to the session, not to any one turn. Read off the
+  /// events where not handed in.
+  compacting?: boolean;
+  apiRetry?: ApiRetryState | null;
+  /// Prompts typed into the running turn that the app has not handed to the CLI
+  /// yet. Rendered here rather than built from the log, because a held prompt is
+  /// deliberately unpersisted until it is delivered.
+  queuedMessages?: QueuedPrompt[];
+  /// Moves one held prompt into the running turn.
+  onSteer?: (sessionId: string, messageId: string) => void;
+  /// Both side panes are open, so the pane is at its narrowest and the rail sits
+  /// close to the text. Passed in rather than measured here: the shell owns those
+  /// two toggles, and the rail overlays the transcript at every width anyway — so
+  /// this is about how crowded the pane *is*, not whether the rail fits.
+  crowded?: boolean;
+  /// Whether the checkpoint rail may draw at all. Off for a split pane that
+  /// shares its column: at half height the rail sits over the text.
+  rail?: boolean;
+  /// Whether the chat tab is the one on screen. The transcript is hidden rather
+  /// than unmounted when another view tab is picked, so ⌘↓ has to be told to
+  /// stop listening — otherwise it scrolls a pane nobody can see.
+  active?: boolean;
+  /// Draw only the newest N turns and mount nothing above them. The crew's
+  /// strips take it; the main column does not — see [`CREW_TAIL`]. Unset is the
+  /// whole conversation, backfilled.
+  tail?: number;
+  /// Open cards of the sessions this one started, drawn after its own. The
+  /// Atom page passes them; a card answered here is answered in the task too.
+  childAsks?: readonly ChildAsk[];
+  /// Every step, or only what the agent said and made. The Atom page passes
+  /// `messages`; see `TranscriptView`.
+  view?: TranscriptView;
+};
+
+/// How long an answered permission card holds its place before going.
+///
+/// Answering one and being asked the next are two separate events, so they land
+/// in two commits. Removing the card on the first collapses the transcript by a
+/// card's height, and the second grows it straight back — at the bottom of a
+/// pinned scroller that reads as everything above lurching down and bouncing up.
+/// Waiting one beat lets the replacement arrive in the same commit, turning two
+/// jumps into one small resize.
+///
+/// Only tuned against the fast case, which is the one that jitters: a gap longer
+/// than this still clears the card first, and reads as two separate things
+/// happening because it is.
+const CARD_EXIT_MS = 500;
+
+/// How far below the top of the pane a turn has to start before it stops being
+/// the one being read. Matches the content's own top padding, so the turn whose
+/// prompt sits just under the header is the one the rail marks.
+const ACTIVE_LINE_PX = 24;
+
+/// The gap left above a turn jumped to from the rail, so the prompt doesn't sit
+/// flush against the header.
+const JUMP_PAD_PX = 12;
+
+/// Below this the rail is one or two ticks describing what is already on screen,
+/// which is chrome for nothing.
+const RAIL_MIN = 2;
+
+/// How close to the end counts as being at it. One threshold for two questions —
+/// whether to keep pinning, and whether to offer the jump button — so the button
+/// cannot appear while the transcript is still following its own bottom.
+const AT_BOTTOM_PX = 40;
+
+/// The cards to draw: the live set, but one beat behind when it empties.
+function useLingeringCards(pending: PendingAsk[]): PendingAsk[] {
+  const [shown, setShown] = useState(pending);
+
+  // Identity changes on every event, so the effect keys off the ids instead —
+  // re-running it per event would set state in a loop.
+  const key = pending.map((request) => request.requestId).join(" ");
+  const latest = useRef(pending);
+  latest.current = pending;
+
+  useEffect(() => {
+    // Arrivals are never delayed; the agent is blocked on them.
+    if (latest.current.length > 0) {
+      setShown(latest.current);
+      return;
+    }
+
+    const timer = setTimeout(
+      () => setShown((prev) => (prev.length === 0 ? prev : [])),
+      CARD_EXIT_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [key]);
+
+  return shown;
+}
+
+/// One open ask drawn as its card: the question form or the permission card,
+/// greyed once any copy of it is answered.
+function AskCard({
+  sessionId,
+  ask,
+  autoFocus,
+  onRespondPermission,
+  onAnswerQuestions,
+  onViewPlan,
+}: {
+  sessionId: string;
+  ask: PendingAsk;
+  autoFocus: boolean;
+  onRespondPermission: ChatProps["onRespondPermission"];
+  onAnswerQuestions: ChatProps["onAnswerQuestions"];
+  onViewPlan: () => void;
+}) {
+  const answered = useAskClaimed(sessionId, ask.requestId);
+  if (ask.type === "questions_asked") {
+    return (
+      <QuestionRequest
+        requestId={ask.requestId}
+        questions={ask.questions}
+        onAnswer={(answers) => onAnswerQuestions(sessionId, ask.requestId, answers)}
+        autoFocus={autoFocus}
+        answered={answered}
+      />
+    );
+  }
+  const plan = planAsked(ask.toolName, ask.input);
+  return (
+    <PermissionRequest
+      // The agent writes a description for nearly every call; the tool's own
+      // name is the floor, so the card always has a subject.
+      description={ask.description ?? ask.title ?? ask.displayName ?? ask.toolName}
+      // A plan's argument is the plan itself — pages of markdown, where this
+      // slot draws a command in a `<pre>`. The tab is where it reads, so the
+      // card points there instead.
+      argument={plan ? null : toolArgument(ask.input)}
+      options={ask.options}
+      onRespond={(optionId) => onRespondPermission(sessionId, ask.requestId, optionId)}
+      onViewPlan={plan ? onViewPlan : undefined}
+      answered={answered}
+    />
+  );
+}
+
+/// A card from a session this one started, under that session's title.
+///
+/// The title opens the session, and so does View plan: a task's plan reads in
+/// the task's own Plan tab. No focus taken — the caret belongs to the Atom's
+/// composer, and the question is the task's.
+function ChildAskCard({
+  child,
+  onOpenSession,
+  onRespondPermission,
+  onAnswerQuestions,
+}: {
+  child: ChildAsk;
+  onOpenSession: (sessionId: string) => void;
+  onRespondPermission: ChatProps["onRespondPermission"];
+  onAnswerQuestions: ChatProps["onAnswerQuestions"];
+}) {
+  const open = () => onOpenSession(child.sessionId);
+  return (
+    <section aria-label={`Waiting in ${child.title}`} className="grid gap-1.5">
+      <p className="flex min-w-0 items-center gap-1 text-ui text-muted-foreground">
+        <span className="shrink-0">From</span>
+        <button
+          type="button"
+          className="min-w-0 truncate font-medium text-foreground underline-offset-2 hover:underline"
+          {...OPENS_TAB}
+          onClick={open}
+        >
+          {child.title}
+        </button>
+      </p>
+      <AskCard
+        sessionId={child.sessionId}
+        ask={child.ask}
+        autoFocus={false}
+        onRespondPermission={onRespondPermission}
+        onAnswerQuestions={onAnswerQuestions}
+        onViewPlan={open}
+      />
+    </section>
+  );
+}
+
+/// Double-click on inline code selects the whole run, not the word under the
+/// pointer — a path or command split at `/` or `-` is never what was wanted.
+/// Code inside `pre` keeps the browser's word selection.
+function selectInlineCode(e: React.MouseEvent) {
+  const code = (e.target as Element).closest?.("code");
+  if (!code || code.closest("pre")) return;
+  const range = document.createRange();
+  range.selectNodeContents(code);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+}
+
+/// The transcript, skipping renders its props don't call for. It reads its
+/// session's events and wait from the store, so an event re-renders this pane
+/// and not `App`; when `App` does render, it hands handlers down freshly made,
+/// so they are swapped for stable ones that call the newest — each runs on a
+/// click or an answer, never during render — and the memo holds.
+export default function Chat(props: ChatProps) {
+  const latest = useRef(props);
+  latest.current = props;
+  const session = usePaneSession(props.session);
+  const busy = props.busy ?? false;
+  // Gated on `busy`: this is live state, and a session that ended while it was
+  // unmounted has no event left to arrive and clear it.
+  const liveWorking = useWorking(session?.sessionId);
+  const working = props.working !== undefined ? props.working : busy ? liveWorking : null;
+  const compacting = useMemo(() => props.compacting ?? compactingOf(session, busy), [props.compacting, session, busy]);
+  const apiRetry = useMemo(() => props.apiRetry ?? apiRetryOf(session, busy), [props.apiRetry, session, busy]);
+  const stable = useRef(new Map<keyof ChatProps, (...args: never[]) => unknown>());
+  const passed = { ...props, session, working, compacting, apiRetry } as Record<keyof ChatProps, unknown>;
+  for (const key of Object.keys(props) as (keyof ChatProps)[]) {
+    if (typeof props[key] !== "function") continue;
+    let handler = stable.current.get(key);
+    if (!handler) {
+      handler = (...args: never[]) => (latest.current[key] as (...a: never[]) => unknown)(...args);
+      stable.current.set(key, handler);
+    }
+    passed[key] = handler;
+  }
+  return <ChatView {...(passed as ChatViewProps)} />;
+}
+
+type ChatViewProps = Omit<ChatProps, "session"> & { session: SessionSnapshot | null };
+
+const ChatView = memo(ChatImpl);
+
+function ChatImpl({
+  session,
+  onOpenSubagent,
+  onOpenSession,
+  onOpenSubagentPanel,
+  onOpenPlan,
+  onRespondPermission,
+  onAnswerQuestions,
+  onStopTask,
+  busy = false,
+  working = null,
+  backgroundTaskCount = 0,
+  liveTaskIds,
+  compacting = false,
+  apiRetry = null,
+  queuedMessages = [],
+  onSteer,
+  crowded = false,
+  rail = true,
+  active = true,
+  tail,
+  childAsks,
+  view = "work",
+}: ChatViewProps) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  // Whether to keep pinning to the bottom. Cleared once the user scrolls up, so
+  // reading back through a transcript isn't yanked forward by incoming deltas.
+  const followRef = useRef(true);
+  // Where the last pin left the scroller, for telling a scroll the reader made
+  // from one the pin's own write queued — see `onScroll`. Every pin goes
+  // through `pin` so the two cannot disagree.
+  const pinnedTop = useRef(-1);
+
+  // Pads the top so the newest turn starts on a whole pixel. WebKit scrolls in
+  // whole pixels, so every backfill step mounting a fractional height above put
+  // the turns on screen a different fraction off the grid, and the rounding
+  // moved them a pixel per step — a wobble for as long as backfill ran. Measured
+  // in an offscreen WKWebView: snapping to device pixels instead still wobbles.
+  // The pad rides the node as `--snap`, since the empty state remounts it.
+  const lastTurnRef = useRef<HTMLDivElement>(null);
+  const snapToPixel = () => {
+    const content = contentRef.current;
+    const last = lastTurnRef.current;
+    if (!content || !last) return;
+    const held = parseFloat(content.style.getPropertyValue("--snap")) || 0;
+    const offset = last.getBoundingClientRect().top - content.getBoundingClientRect().top - held;
+    const extra = Math.max(0, Math.ceil(offset - 1e-3) - offset);
+    if (Math.abs(extra - held) < 1e-3) return;
+    content.style.setProperty("--snap", `${extra}px`);
+  };
+  const pin = (el: HTMLElement) => {
+    snapToPixel();
+    el.scrollTop = el.scrollHeight;
+    pinnedTop.current = el.scrollTop;
+  };
+
+  // The same fact as the pin, but as state because the button renders from it.
+  // Written from a scroll, a resize and a session switch alike: the transcript
+  // growing under a reader who sat still fires no scroll event, and that is
+  // exactly when there is newly something below to go to.
+  const [atBottom, setAtBottom] = useState(true);
+  const syncAtBottom = () => {
+    const el = scrollRef.current;
+    if (el) setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < AT_BOTTOM_PX);
+  };
+
+  const { events, turns, subagentById, commandTaskIds, resultByCallId, editsByCallId, pendingAsks, needsEarlierTasks } = useMemo(
+    () => buildTranscript(session?.events ?? [], busy, liveTaskIds),
+    [session?.events, busy, liveTaskIds],
+  );
+  const shownTaskCount = backgroundTaskCount - [...commandTaskIds].filter((id) => liveTaskIds?.has(id)).length;
+
+  const cards = useLingeringCards(pendingAsks);
+  const reviewState = useIssueReview(session?.sessionId ?? null, active);
+  const proposal = useMemo(() => {
+    let latest: { turnKey: string; proposal: NonNullable<ReturnType<typeof splitIssueProposal>["proposal"]> } | null = null;
+    for (const turn of turns) {
+      for (const item of turn.work) {
+        if ("payload" in item && item.payload.type === "assistant_text") {
+          const proposal = splitIssueProposal(item.payload.text, false, item.seq).proposal;
+          if (proposal) latest = { turnKey: turn.key, proposal };
+        }
+      }
+      const final = splitIssueProposal(turn.finalText ?? "", false, turn.completed?.seq ?? Math.max(0, ...turn.work.flatMap((item) => "seq" in item ? [item.seq] : []))).proposal;
+      if (final) latest = { turnKey: turn.key, proposal: final };
+    }
+    return latest;
+  }, [turns]);
+
+  // The plan is copied out of the ask because the ask is the only place it
+  // exists: a permission request is never persisted, and the `exit_plan_mode`
+  // call beside it carries an empty input. Safe in an effect that re-runs on
+  // every session event, since `setPlan` ignores a text it already holds.
+  // A child's card is saved under the child, which may never have been opened.
+  const sessionId = session?.sessionId ?? null;
+  useEffect(() => {
+    savePlans(cards.map((ask) => ({ sessionId, ask })));
+    if (childAsks) savePlans(childAsks);
+  }, [cards, childAsks, sessionId]);
+  // A plan approved from another Board client drew no card here to save it.
+  useEffect(() => {
+    if (sessionId) void loadBoardPlan(sessionId);
+  }, [sessionId]);
+
+  // One tick per prompt. A turn with no prompt — a resumed log truncated
+  // mid-conversation, or the promptless `init` a background subagent's
+  // report-back opens — is not a checkpoint: there is nothing the reader wrote
+  // to preview, and jumping to it lands on work with no question above it.
+  const checkpoints = useMemo<Checkpoint[]>(
+    () =>
+      turns.flatMap((turn) => {
+        const payload = turn.prompt?.payload;
+        if (payload?.type !== "user_message") return [];
+        // An image-only prompt has no text to preview, but it is still a place
+        // in the conversation, so it gets a tick with a stand-in label.
+        const preview =
+          payload.text.trim() ||
+          (payload.images.length > 1 ? `${payload.images.length} images` : "Image");
+        return [{ key: turn.key, preview }];
+      }),
+    [turns],
+  );
+
+  const showRail = rail && checkpoints.length >= RAIL_MIN;
+  const [activeTurn, setActiveTurn] = useState<string | null>(null);
+
+  // Which kind of preview is open, not its text: the text grows on every
+  // delta and only `StreamingPreview` reads it, so the transcript around it
+  // re-renders when a block opens or retires rather than per token.
+  const streamingKind = useStreamingKind(session?.sessionId ?? null);
+
+  // The turn the indicator belongs to, or null when nothing is waiting on
+  // output.
+  //
+  // An *open* trailing turn is the whole test. Not "has a prompt": a run
+  // routinely closes a turn and opens another with no `user_message` between
+  // them, and that continuation turn is exactly when the indicator is wanted.
+  // Requiring a prompt lost it for the rest of the session. The window between
+  // the user hitting send and the backend echoing their message back is covered
+  // by the same check from the other side — until the echo lands the previous
+  // turn is still closed, so there is no open turn to attach to.
+  //
+  // Whether the turn is waiting comes from `working` — the harness says so
+  // directly, announcing a model request within 30ms of every tool result and
+  // again at the top of each turn. The old rule was "this turn has drawn no row
+  // yet", which could only ever describe the *first* wait in a turn: after that
+  // a row existed, so every later gap went unmarked. An agentic turn is mostly
+  // later gaps, and a thinking block draws nothing for its whole duration.
+  const lastTurn = turns.at(-1);
+  //
+  // A compaction suppresses it outright. The turn is genuinely open and drawing
+  // nothing, so every test above passes — but the agent is not thinking, it is
+  // waiting on the compaction, and the compacting line already says so.
+  //
+  // A retry suppresses it for exactly that reason, and it matters more here:
+  // attempts run to 10, so this is the longest blank stretch a turn has, and it
+  // is the one the reader most needs a real explanation of rather than a word
+  // picked at random.
+  //
+  // An open request — for consent or for an answer — suppresses it for the same
+  // reason a compaction does, and now more strongly: the card renders outside
+  // the turn, so the turn genuinely draws nothing and every other test passes —
+  // but the agent is not thinking, it is waiting on the reader, who is looking
+  // at the card.
+  //
+  // Gated on what is drawn, not on what is pending, so the indicator can't slip
+  // into a lingering card's window and undo the quiet it buys.
+  // On fx the orb rides *beside* the preview instead of standing in for it.
+  // Nothing closes an fx block until the next update arrives, so a message that
+  // finished streaming sits there looking finished while the model works on in
+  // silence — the reader watches a complete sentence and a dead screen, then
+  // two tool calls land at once. Every other harness earns the suppression: its
+  // preview is still growing, or a tool block has opened with arguments
+  // streaming into it, so something on screen is moving. fx's is not, and there
+  // is no way to tell its stalled preview from its slow one.
+  const orbRidesPreview = session?.harness === "fx";
+
+  // A messages view draws a text block alone, so a tool or thinking block
+  // streaming is a wait like any other. And it waits on more than `working`
+  // says: that clears once a tool block opens, which a task's turn covers with
+  // the tool's own shimmering row, and here nothing would show the tool running.
+  const messagesOnly = view === "messages";
+  const previewKind = messagesOnly && streamingKind !== "text" ? null : streamingKind;
+
+  const waitingTurn =
+    busy &&
+    (working || messagesOnly) &&
+    !compacting &&
+    !apiRetry &&
+    cards.length === 0 &&
+    lastTurn &&
+    !lastTurn.completed &&
+    (!previewKind || orbRidesPreview)
+      ? lastTurn
+      : null;
+
+  // Which turn hosts the preview. It has to render inside the same stack the
+  // committed `assistant_text` will land in, or the two sit at different gaps
+  // (the between-turn gap is wider than the within-turn one) and the text
+  // jumps by the difference on the swap.
+  //
+  // Always the open trailing turn while anything is streaming. `turn_completed`
+  // maps from `result`, which fires once per run rather than per message, so a
+  // turn stays open across every `message_start` in it — and after a `result`
+  // the next thing is a `user_message`, which opens the next turn before any
+  // delta arrives. So this is non-null whenever a text preview is.
+  const streamingTurn =
+    previewKind && lastTurn && !lastTurn.completed ? lastTurn : null;
+
+  // A new session resets the pin, or the previous session's scroll position
+  // would decide whether this one follows. Must run before the pin effect below,
+  // which is why it sits first.
+  useLayoutEffect(() => {
+    followRef.current = true;
+  }, [session?.sessionId]);
+
+  // Keyed on the session too: switching between transcripts with equal event
+  // counts must still land at the bottom. A preview *growing* is not a key: the
+  // ResizeObserver below re-pins on every height it adds, where keying on the
+  // text wrote `scrollTop` and read layout back on every delta.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el && followRef.current) pin(el);
+    syncAtBottom();
+    syncActive();
+  }, [session?.sessionId, events.length, streamingKind]);
+
+  // How many of the newest turns are drawn. Opening a long session mounts only
+  // what fits on screen and backfills the rest above it in deferred steps, so
+  // the open costs what a short session costs — see `FIRST_MOUNT` for the
+  // measurement. Keyed on the session inside the state rather than reset by an
+  // effect, so a switch draws the new session's window on its very first
+  // commit instead of one full render later.
+  //
+  // Held as the key of the oldest mounted turn, so a turn the live session
+  // appends is inside the window without moving it — see `firstMount` — and a
+  // page of older turns landing above it stays unmounted until backfill steps
+  // up to it, where an index would have shifted onto the page and mounted it
+  // whole.
+  const [mount, setMount] = useState<{ sessionId: string | null; key: string | null }>({
+    sessionId: null,
+    key: null,
+  });
+  //
+  // `tail` replaces the whole arrangement rather than seeding it: a capped
+  // transcript draws its newest `tail` turns and mounts nothing above them, so
+  // the window is a plain count from the end with no state to key and no step
+  // to schedule.
+  const mounted =
+    tail != null
+      ? Math.max(0, turns.length - tail)
+      : mount.sessionId === session?.sessionId
+        ? Math.max(0, turns.findIndex((turn) => turn.key === mount.key))
+        : firstMount(turns.length);
+  // A turn that only ran tools, under no prompt or one the user did not type,
+  // draws nothing here, and an empty wrapper would still take a gap and a date.
+  const shownTurns = mountedTurns(turns, mounted).filter((turn) =>
+    !messagesOnly || turn === streamingTurn || turn === waitingTurn || messageView(turn, resultByCallId).length > 0);
+  const backfilling = tail == null && mounted > 0;
+  // Placed over the rows actually drawn, so whatever the messages view hides
+  // neither opens a gap nor breaks one. The oldest mounted row always gets one,
+  // and loses it once backfill mounts an older row close enough above it.
+  // A reply still streaming is placed too, timed from when it opened.
+  // Re-renders at midnight or on a zone change, when every label may move.
+  useToday();
+  const streamingSince = useStreamingSince(messagesOnly ? (session?.sessionId ?? null) : null);
+  const stampsByTurn = transcriptStamps(view, shownTurns, resultByCallId, new Date(), {
+    preview: streamingTurn && streamingSince ? { turn: streamingTurn.key, ts: streamingSince } : undefined,
+  });
+  const previewStamp = streamingTurn && stampsByTurn?.get(streamingTurn.key)?.get(previewKey(streamingTurn.key));
+
+  // Where the oldest mounted turn sat before a step lands, for the
+  // compensation below. A node, not the scroller's height: anything else
+  // growing between capture and commit — a delta, a highlight landing — sits
+  // *below* this node and cannot move it, where it would have counted as
+  // backfill in a height diff.
+  const anchorBeforeStep = useRef<{ key: string; top: number } | null>(null);
+
+  // The turn at the top of the view, and where it was. A turn off screen is drawn at a guessed
+  // height until it is first shown (`content-visibility` in App.css), and WebKit has no scroll
+  // anchoring, so scrolling up into one pushed the text being read down by the difference.
+  // Chromium anchors on its own, which leaves this nothing to correct there.
+  const topTurn = useRef<{ node: HTMLElement; top: number } | null>(null);
+  const holdTopTurn = (scroller: HTMLElement) => {
+    const nodes = contentRef.current?.querySelectorAll<HTMLElement>("[data-turn]");
+    if (!nodes?.length) return;
+    const edge = scroller.getBoundingClientRect().top;
+    // The first turn whose bottom is below the edge; turns are in order, so halve.
+    let lo = 0,
+      hi = nodes.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (nodes[mid].getBoundingClientRect().bottom > edge) hi = mid;
+      else lo = mid + 1;
+    }
+    topTurn.current = { node: nodes[lo], top: nodes[lo].getBoundingClientRect().top };
+  };
+  const keepTopTurn = (scroller: HTMLElement) => {
+    const held = topTurn.current;
+    if (!held?.node.isConnected) return;
+    const moved = held.node.getBoundingClientRect().top - held.top;
+    if (Math.abs(moved) >= 0.5) scroller.scrollTop += moved;
+  };
+  // A rail jump aimed at a turn not mounted yet, honoured once it is.
+  const pendingJump = useRef<string | null>(null);
+
+  // One step per macrotask, after the previous one has painted. A single
+  // deferred pass would still hold the thread for the whole parse; steps keep
+  // the pane responsive while the rest of the transcript fills in.
+  //
+  // With every held turn mounted, the rest of the log is read a page at a time
+  // above it, and each page lands as more to backfill.
+  const olderBefore = session?.olderBefore;
+  useEffect(() => {
+    if (active && needsEarlierTasks && sessionId && olderBefore != null) loadOlder(sessionId);
+  }, [active, needsEarlierTasks, sessionId, olderBefore]);
+  useEffect(() => {
+    if (!session) return;
+    if (!backfilling) {
+      if (tail == null && olderBefore != null) loadOlder(session.sessionId);
+      return;
+    }
+    const sessionId = session.sessionId;
+    const timer = setTimeout(() => {
+      const oldest = contentRef.current?.querySelector<HTMLElement>("[data-turn]");
+      anchorBeforeStep.current =
+        oldest?.dataset.turn && !followRef.current
+          ? { key: oldest.dataset.turn, top: oldest.getBoundingClientRect().top }
+          : null;
+      setMount({ sessionId, key: turns[grow(mounted)].key });
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [backfilling, mounted, session?.sessionId, olderBefore]);
+
+  // A step mounts turns *above* everything on screen, so left alone it would
+  // shove what the reader is looking at down by their height. Pinned, the
+  // bottom is re-taken; unpinned, the view is moved by exactly what the anchor
+  // moved, so the turn the reader was in stays where it was.
+  useLayoutEffect(() => {
+    const anchor = anchorBeforeStep.current;
+    anchorBeforeStep.current = null;
+    const el = scrollRef.current;
+    if (!el) return;
+    snapToPixel();
+    if (followRef.current) {
+      pin(el);
+    } else if (anchor) {
+      const node = contentRef.current?.querySelector<HTMLElement>(
+        `[data-turn="${anchor.key}"]`,
+      );
+      if (node) el.scrollTop += node.getBoundingClientRect().top - anchor.top;
+    }
+
+    const key = pendingJump.current;
+    if (key && contentRef.current?.querySelector(`[data-turn="${key}"]`)) {
+      pendingJump.current = null;
+      jumpToTurn(key);
+    }
+  }, [mounted]);
+
+  // Which turn the rail marks. Measured from the DOM rather than tracked as
+  // state per turn: heights move constantly here — Shiki lands async, a turn
+  // collapses, a diff expands — so anything cached from a previous layout is
+  // wrong by the time it is read.
+  //
+  // Throttled to a frame because the pin writes `scrollTop` on every delta, and
+  // each measurement forces layout.
+  const spyFrame = useRef(0);
+  const syncActive = () => {
+    const scroller = scrollRef.current;
+    const content = contentRef.current;
+    if (!scroller || !content || !showRail) return;
+    if (spyFrame.current) return;
+
+    spyFrame.current = requestAnimationFrame(() => {
+      spyFrame.current = 0;
+      const nodes = content.querySelectorAll<HTMLElement>("[data-turn]");
+      if (nodes.length === 0) return;
+
+      const line = scroller.getBoundingClientRect().top + ACTIVE_LINE_PX;
+      // The last turn to start above the line. Scrolled above the first prompt,
+      // that is still the first — the transcript can only be read downwards.
+      let key = nodes[0].dataset.turn ?? null;
+      for (const node of nodes) {
+        if (node.getBoundingClientRect().top > line) break;
+        key = node.dataset.turn ?? key;
+      }
+
+      // At the bottom the final turn often starts below the line and is what
+      // the reader is looking at regardless — a short last turn would otherwise
+      // never be markable.
+      if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 8) {
+        key = nodes[nodes.length - 1].dataset.turn ?? key;
+      }
+
+      setActiveTurn(key);
+    });
+  };
+
+  // Scrolls a prompt to the top of the pane and drops the pin — jumping back
+  // through the transcript must not be yanked forward by the next delta. The
+  // scroll's own `onScroll` re-decides the pin from where it lands, so a jump to
+  // the newest turn re-arms it.
+  const jumpToTurn = (key: string) => {
+    const scroller = scrollRef.current;
+    const node = contentRef.current?.querySelector<HTMLElement>(`[data-turn="${key}"]`);
+    if (!scroller) return;
+    // The rail lists every turn, mounted or not. A tick above the window
+    // mounts everything and jumps once the node exists.
+    if (!node) {
+      if (session && backfilling) {
+        pendingJump.current = key;
+        setMount({ sessionId: session.sessionId, key: turns[0].key });
+      }
+      return;
+    }
+
+    const top =
+      node.getBoundingClientRect().top -
+      scroller.getBoundingClientRect().top +
+      scroller.scrollTop -
+      JUMP_PAD_PX;
+
+    followRef.current = false;
+    setActiveTurn(key);
+    scroller.scrollTo({ top: Math.max(top, 0), behavior: "smooth" });
+  };
+
+  useEffect(() => () => cancelAnimationFrame(spyFrame.current), []);
+
+  // The rail overlays the scroller as a sibling rather than sitting inside it,
+  // so a wheel over it reaches nothing on its own and the gutter becomes a dead
+  // strip for the pointer. Forwarded by hand, but only once the rail itself has
+  // no room left — a long session's rail scrolls first.
+  const onRailWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+
+    const rail = e.currentTarget;
+    const room =
+      e.deltaY < 0
+        ? rail.scrollTop > 0
+        : rail.scrollTop + rail.clientHeight < rail.scrollHeight - 1;
+    if (room) return;
+
+    // Line-mode deltas come from a wheel mouse; trackpads report pixels.
+    const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+    if (delta < 0) followRef.current = false;
+    scroller.scrollTop += delta;
+  };
+
+  // Heights change with no React commit involved — Shiki highlighting lands
+  // async and grows the content, and the composer growing shrinks this pane from
+  // outside. Observing both boxes is the only signal that covers all of it; the
+  // callback runs after layout but before paint, so re-pinning here never
+  // flickers. Re-armed per session because the empty state unmounts these nodes.
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    const content = contentRef.current;
+    if (!scroller || !content) return;
+    const ro = new ResizeObserver(() => {
+      if (followRef.current) pin(scroller);
+      else keepTopTurn(scroller);
+      syncAtBottom();
+      // A turn that grew or collapsed moves every turn under it, with no scroll
+      // event to notice it by.
+      syncActive();
+    });
+    ro.observe(scroller);
+    ro.observe(content);
+    return () => ro.disconnect();
+  }, [session?.sessionId]);
+
+  // Unfollow only on an upward gesture, not in onScroll: resize-induced clamp
+  // scrolls land at the bottom and pinning writes land at the bottom, so
+  // position alone re-confirms the pin — but a wheel-up during streaming must
+  // win instantly, before the next delta's pin can yank the view back down.
+  const onWheel = (e: React.WheelEvent) => {
+    if (e.deltaY < 0) followRef.current = false;
+  };
+
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < AT_BOTTOM_PX;
+    // **Only a scroll that moved the view can drop the pin.** A pin is a write
+    // to `scrollTop`, and the browser answers that write with a scroll event a
+    // frame later — by which time anything landing async in the transcript, a
+    // highlight, an image, a backfill step, has grown the content under a view
+    // that has not moved. That event reads a position short of the end that
+    // nobody scrolled to, and judged on its own it dropped the pin with
+    // nothing left to re-arm it: the ResizeObserver a moment behind it re-pins
+    // only while the pin holds. Measured on an open landing 66px short with the
+    // arrow up, and 550px short on a warm switch. So the event is judged by
+    // where it finds the scroller: exactly where the last pin left it means
+    // the reader did not touch it. An upward wheel and the rail still clear the
+    // pin themselves, and a scrollbar or touch drag moves the position, so
+    // every gesture the reader can make is honoured, streaming or not — which
+    // is what a height-based reading of the same fact could not manage, since
+    // a streaming turn grows on nearly every frame.
+    const moved = el.scrollTop !== pinnedTop.current;
+    if (atEnd) {
+      // Re-arming records the position too, or the next event is judged
+      // against where an earlier pin left the scroller rather than where the
+      // reader just put it.
+      followRef.current = true;
+      pinnedTop.current = el.scrollTop;
+    } else if (moved) {
+      followRef.current = false;
+    }
+    setAtBottom(atEnd);
+    syncActive();
+    if (!followRef.current) holdTopTurn(el);
+  };
+
+  // Re-arms the pin as well as scrolling: pressing this is the reader saying they
+  // want the live end, so the next delta must not leave them behind again.
+  //
+  // Smooth only while nothing is arriving. The pin writes `scrollTop` directly on
+  // every delta and on every resize, and a direct write cancels an animation
+  // mid-glide — so during a turn the smooth scroll would be cut short and land
+  // somewhere above the bottom, which is the one place this button must not
+  // leave you.
+  const scrollToBottom = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    followRef.current = true;
+    el.scrollTo({ top: el.scrollHeight, behavior: busy ? "auto" : "smooth" });
+  };
+
+  // Bound whether or not the button is drawn: the button is the affordance for
+  // this, not its gate, and pressing it while already at the bottom re-arms the
+  // pin — which is the useful half when a turn has scrolled you off it.
+  useHotkey("chat.bottom", () => {
+    if (active && session) scrollToBottom();
+  });
+
+  // One object per session rather than per render: every file-path span in
+  // every message reads this context, and a fresh value re-renders all of them
+  // through `Markdown`'s memo.
+  const cwd = session?.cwd;
+  const issueDrafting = !!reviewState.value || (!reviewState.loaded && !!proposal);
+  const chatSession = useMemo(
+    () => ({ cwd: cwd ?? null, sessionId, issueDrafting }),
+    [cwd, sessionId, issueDrafting],
+  );
+
+  // The shell hands these down as fresh arrows on every render, which would
+  // defeat `TurnBlock`'s memo; the rows only need whichever is current.
+  const callbacks = useRef({ onOpenSubagent, onOpenSession, onStopTask, sessionId });
+  callbacks.current = { onOpenSubagent, onOpenSession, onStopTask, sessionId };
+  const openSubagent = useCallback((id: string) => callbacks.current.onOpenSubagent(id), []);
+  const stopTask = useCallback((taskId: string) => {
+    const { onStopTask, sessionId } = callbacks.current;
+    if (sessionId) onStopTask?.(sessionId, taskId);
+  }, []);
+  const openSession = useCallback((id: string) => callbacks.current.onOpenSession(id), []);
+
+  // With no session there is no transcript to draw; AppShell centers the
+  // composer and skips this pane entirely. A session still being read draws the
+  // same nothing, but inside the arrangement it is about to fill — see
+  // `shownSession` in App.
+  if (!session) return null;
+
+  return (
+    // What decides whether the rail fits is the width of *this pane*, which the
+    // sidebar and the right panel both take from. On a 1440px window with both
+    // open the chat column fills the pane and the rail would sit on top of the
+    // text, so it goes; open one of them, or run wider, and the gutter is there.
+    //
+    // The session rides a context because the things that read it are leaves — a
+    // `@mention` and a file link, several components down. See `useChatSession`.
+    <ChatSessionContext value={chatSession}>
+    <SentMessageEditorProvider session={session} busy={busy}>
+      <div className="relative h-full">
+        <div
+          ref={scrollRef}
+          onScroll={onScroll}
+          onWheel={onWheel}
+          onDoubleClick={selectInlineCode}
+          className="chat-scroll h-full overflow-y-auto"
+        >
+          <div
+            ref={contentRef}
+            className="chat-messages mx-auto flex max-w-3xl flex-col gap-4 px-6 pt-[calc(1.5rem+var(--snap,0px))] pb-6"
+          >
+            {shownTurns.map((turn, i) => (
+              // The wrapper is what the rail measures and scrolls to. It stands in
+              // for the block as the flex item; `chat-turn` lets one off screen skip layout.
+              <div
+                key={turn.key}
+                data-turn={turn.key}
+                className="chat-turn"
+                ref={i === shownTurns.length - 1 ? lastTurnRef : undefined}
+              >
+                <TurnBlock
+                  turn={turn}
+                  subagentById={subagentById}
+                  resultByCallId={resultByCallId}
+                  editsByCallId={editsByCallId}
+                  onOpenSubagent={openSubagent}
+                  onStopTask={stopTask}
+                  onOpenSession={openSession}
+                  view={view}
+                  stamps={stampsByTurn?.get(turn.key)}
+                  // Both cover the wait for output, and on every harness but fx
+                  // never at once — `waitingTurn` requires no streaming text
+                  // there. Inside the block so they sit at the gap the committed
+                  // event will occupy, rather than the wider one between turns:
+                  // the preview belongs to this turn, not after it. Where both
+                  // draw, the orb goes under the preview, which is where the
+                  // reader is already looking and where it sits on its own.
+                  footer={
+                    turn !== streamingTurn && turn !== waitingTurn ? undefined : (
+                      <>
+                        {turn === streamingTurn && previewStamp && <TimeStamp {...previewStamp} />}
+                        {turn === streamingTurn && (
+                          <StreamingPreview sessionId={session.sessionId} />
+                        )}
+                        {turn === waitingTurn && (
+                          <WorkingIndicator tokens={working?.tokens ?? 0} />
+                        )}
+                      </>
+                    )
+                  }
+                />
+                {proposal?.turnKey === turn.key && reviewState.value && (
+                  <div className="mt-4"><IssueReview sessionId={session.sessionId} proposal={proposal.proposal}
+                    review={reviewState.value} error={reviewState.error} saving={reviewState.saving} busy={busy} /></div>
+                )}
+              </div>
+            ))}
+
+            {reviewState.value && (reviewState.value.draft.title || reviewState.value.created) && !shownTurns.some((turn) => turn.key === proposal?.turnKey) && (
+              <div className="mt-4"><IssueReview sessionId={session.sessionId} proposal={proposal?.proposal ?? reviewState.value.draft}
+                review={reviewState.value} error={reviewState.error} saving={reviewState.saving} busy={busy} /></div>
+            )}
+            <SecretRequests sessionId={session.sessionId} active={active} />
+            {cards.map((ask) => (
+              <AskCard
+                key={ask.requestId}
+                sessionId={session.sessionId}
+                ask={ask}
+                // The pane the composer serves is the one whose card may
+                // take the caret.
+                autoFocus={active}
+                onRespondPermission={onRespondPermission}
+                onAnswerQuestions={onAnswerQuestions}
+                onViewPlan={onOpenPlan}
+              />
+            ))}
+            {childAsks?.map((child) => (
+              <ChildAskCard
+                key={`${child.sessionId}\n${child.ask.requestId}`}
+                child={child}
+                onOpenSession={openSession}
+                onRespondPermission={onRespondPermission}
+                onAnswerQuestions={onAnswerQuestions}
+              />
+            ))}
+
+            {/* Named by this pane's own session, so a split's unfocused pane
+                steers its own turn and nobody else's. */}
+            <QueuedMessages
+              messages={queuedMessages}
+              onSteer={onSteer && ((id) => onSteer(session.sessionId, id))}
+            />
+
+            {shownTaskCount > 0 && (
+              <BackgroundTasksIndicator
+                count={shownTaskCount}
+                agentIds={[...subagentById.values()]
+                  .filter((run) => !run.done && run.taskId !== null && liveTaskIds?.has(run.taskId))
+                  .map((run) => run.id)}
+                onOpen={onOpenSubagentPanel}
+              />
+            )}
+
+            {/* Live rather than a settled row: rewriting the conversation into a
+                summary takes seconds on a small context and minutes on a full
+                one, with nothing else on screen to explain the wait. */}
+            {compacting && <OrbLine state="compacting" label="Compacting context" />}
+
+            {apiRetry && (
+              <ApiRetryIndicator
+                attempt={apiRetry.attempt}
+                maxRetries={apiRetry.maxRetries}
+                status={apiRetry.status}
+                reason={apiRetry.reason}
+              />
+            )}
+          </div>
+        </div>
+
+        {/* Centred on the pane and outside the scroller, so it holds its place
+            while the transcript moves under it — the rail's own arrangement. Sits
+            low enough to read as belonging to the composer's edge rather than
+            floating over the last message. */}
+        {!atBottom && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                // `secondary` for its fill, not its emphasis: this floats over moving
+                // text, so it needs an opaque surface the way a menu does. `outline`'s
+                // is `--input` at 30% — 4.5% white — which the transcript scrolls
+                // straight through, and the vibrancy block veils `--card` and
+                // `--muted` but deliberately leaves `--secondary` alone.
+                variant="secondary"
+                size="icon-sm"
+                aria-label="Scroll to bottom"
+                onClick={scrollToBottom}
+                className="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full border-border shadow-sm"
+              >
+                <ArrowDown />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="top" className="max-w-none whitespace-nowrap">
+              Scroll to bottom
+              <ShortcutKeys ids={["chat.bottom"]} />
+            </TooltipContent>
+          </Tooltip>
+        )}
+
+        {showRail && (
+          <CheckpointRail
+            checkpoints={checkpoints}
+            activeKey={activeTurn}
+            onSelect={jumpToTurn}
+            onWheel={onRailWheel}
+            dimmed={crowded}
+            // Centred vertically and outside the scroller, so it holds still while
+            // the transcript moves under it.
+            className="absolute left-1.5 top-1/2 -translate-y-1/2"
+          />
+        )}
+      </div>
+    </SentMessageEditorProvider>
+    </ChatSessionContext>
+  );
+}
+
+/// The open block's preview — the one row that reads the streaming text, so the
+/// one row a delta re-renders.
+///
+/// Told apart by the type `block_start` declared, not by content — thinking
+/// deltas are plain text on the wire. Only one block streams at a time.
+function StreamingPreview({ sessionId }: { sessionId: string }) {
+  const block = useStreamingBlock(sessionId);
+  if (!block) return null;
+
+  if (block.type === "thinking") {
+    // The same component the committed `reasoning` event renders with, in its
+    // `streaming` presentation — the multi-line preview keeps growing live; it
+    // collapses to one line once committed.
+    return block.text ? <Reasoning text={block.text} encrypted={false} streaming /> : null;
+  }
+
+  // A tool call the model is still composing. Non-empty from the first frame —
+  // the block announces its tool before any argument arrives, and having only
+  // the name is exactly the case the preview exists to cover.
+  if (block.type === "tool_use") {
+    return block.name ? <StreamingToolCall callId={block.callId} name={block.name} partialJson={block.text} /> : null;
+  }
+
+  return <AssistantMessage text={block.text} streaming />;
+}

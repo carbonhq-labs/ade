@@ -1,0 +1,185 @@
+name: Windows desktop
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+    paths:
+      - ".github/workflows/windows.yml"
+      - "apps/desktop/src-tauri/tauri.windows.conf.json"
+      - "apps/desktop/src-tauri/.cargo/config.toml"
+      - "apps/desktop/src-tauri/windows/**"
+      - "apps/desktop/src-tauri/src/ssh.rs"
+      - "apps/desktop/src-tauri/src/windows_server.rs"
+      - "apps/desktop/src-tauri/src/local_servers.rs"
+      - "apps/desktop/src-tauri/src/local_servers/**"
+      - "apps/desktop/src-tauri/src/terminal/**"
+      - "apps/desktop/src-tauri/src/ssh/*.ps1"
+      - "apps/desktop/scripts/windows-smoke.ps1"
+      - "apps/cli/scripts/windows-ssh-test.ps1"
+      - "apps/cli/build.rs"
+      - "apps/cli/Cargo.*"
+      - "apps/cli/src/**"
+      - "apps/cli/skill/SKILL.md"
+      - "crates/carbon-proto/**"
+      - "apps/cli/tests/**"
+      - "apps/desktop/src-tauri/src/orchestration/receipts.rs"
+      - "apps/desktop/src-tauri/src/store.rs"
+      - "apps/desktop/src-tauri/src/session.rs"
+      - "apps/desktop/src-tauri/src/mcp/native_codex.rs"
+      - "apps/desktop/src-tauri/src/island_windows.rs"
+      - "apps/desktop/src-tauri/src/island_windows/**"
+      - "apps/desktop/src/island-windows/**"
+      - "apps/desktop/src-tauri/src/board/pdf_windows.rs"
+      - "apps/desktop/src-tauri/src/spaces_images.rs"
+      - "apps/desktop/src-tauri/src/files.rs"
+      - "apps/desktop/src/lib/paths.ts"
+      - "apps/desktop/src-tauri/src/accounts.rs"
+      - "apps/desktop/src-tauri/src/apps.rs"
+      - "apps/desktop/src-tauri/src/agent_updates.rs"
+  pull_request:
+    paths:
+      - ".github/workflows/windows.yml"
+      - "apps/desktop/**"
+      - "apps/cli/**"
+      - "crates/carbon-proto/**"
+      - "pnpm-lock.yaml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cli:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test protocol and named pipe access
+        working-directory: crates/carbon-proto
+        run: cargo test --locked --message-format short
+      - name: Test CLI, local communication and receipt locks
+        working-directory: apps/cli
+        run: cargo test --locked --message-format short --no-fail-fast
+
+  check:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CMAKE_BUILD_PARALLEL_LEVEL: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          cache-on-failure: true
+      - name: Check background server
+        if: ${{ !cancelled() }}
+        working-directory: apps/desktop/src-tauri
+        run: cargo check --locked --no-default-features --features serve --bin carbon-serve --message-format short
+      - name: Check desktop
+        if: ${{ !cancelled() }}
+        working-directory: apps/desktop/src-tauri
+        run: cargo check --locked --bin carbon --message-format short
+      - name: Check embedded browser
+        if: ${{ !cancelled() }}
+        working-directory: apps/desktop/src-tauri
+        run: cargo check --locked --features cef --bins --message-format short
+
+  installer:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: 0
+      CMAKE_BUILD_PARALLEL_LEVEL: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Identify the build inputs independently of the smoke script
+        id: inputs
+        shell: bash
+        run: |
+          key=$(git ls-files -s -- . ':!apps/desktop/scripts/windows-smoke.ps1' | git hash-object --stdin)
+          echo "key=windows-nsis-x64-$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: setup
+        with:
+          path: apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
+          key: ${{ steps.inputs.outputs.key }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.setup.outputs.cache-hit != 'true'
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: steps.setup.outputs.cache-hit != 'true'
+        with:
+          arch: x64
+      - uses: Swatinem/rust-cache@v2
+        if: steps.setup.outputs.cache-hit != 'true'
+        with:
+          shared-key: windows-installer
+          workspaces: |
+            apps/cli -> ../target/cli
+            apps/desktop/src-tauri
+          cache-on-failure: true
+      - run: pnpm install --frozen-lockfile --filter carbon
+        if: steps.setup.outputs.cache-hit != 'true'
+      - name: Build CLI
+        if: steps.setup.outputs.cache-hit != 'true'
+        working-directory: apps/cli
+        run: cargo build --locked --release --target-dir ../target/cli
+      - name: Build standalone server
+        if: steps.setup.outputs.cache-hit != 'true'
+        working-directory: apps/desktop/src-tauri
+        run: cargo build --locked --release --no-default-features --features serve --bin carbon-serve
+      - name: Build desktop with Chromium
+        if: steps.setup.outputs.cache-hit != 'true'
+        working-directory: apps/desktop
+        run: pnpm tauri build --features cef --no-bundle --ci
+      - name: Build Chromium helper
+        if: steps.setup.outputs.cache-hit != 'true'
+        working-directory: apps/desktop/src-tauri
+        run: cargo build --release --locked --features cef --bin carbon-helper
+      - name: Package per-user installer
+        if: steps.setup.outputs.cache-hit != 'true'
+        working-directory: apps/desktop
+        run: |
+          $config = Get-Content src-tauri/windows/bundle.json -Raw | ConvertFrom-Json
+          $resources = $config.bundle.resources.psobject.Properties.Name
+          foreach ($file in @('target/release/CarbonDesktop.exe') + $resources) {
+            Get-Item -LiteralPath (Join-Path 'src-tauri' $file) -ErrorAction Stop
+          }
+          pnpm tauri bundle --features cef --bundles nsis --config src-tauri/windows/bundle.json --ci
+      - uses: actions/cache/save@v4
+        if: steps.setup.outputs.cache-hit != 'true'
+        with:
+          path: apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
+          key: ${{ steps.inputs.outputs.key }}
+      - name: Install, start, reconnect and uninstall
+        working-directory: apps/desktop
+        env:
+          CARBON_TEST_RUNNER: ${{ runner.environment }}
+        run: ./scripts/windows-smoke.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: carbon-windows-x64-unsigned
+          path: apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 7

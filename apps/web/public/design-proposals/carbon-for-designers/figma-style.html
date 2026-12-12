@@ -1,0 +1,2197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carbon for designers · Option A (Figma style)</title>
+<meta name="agent:instructions" content="Search Carbon’s website and documentation with keywords or a question. Results include excerpts and source links in Markdown.">
+<meta name="agent:endpoint" content="https://carbonhq.sh/.well-known/search?q={query}">
+<meta name="agent:method" content="GET">
+<meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/">
+<style>
+    :root { --ink: #0c0c0d; --paper: #ffffff; --magenta: #d4136f; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--paper); color: var(--ink); }
+    body { font-family: var(--landing-font); -webkit-font-smoothing: antialiased; }
+
+    /* Hero stays pinned while the gradient reveal plays over it */
+    .hero { position: sticky; top: 0; height: 100vh; height: 100svh; overflow: hidden; background: var(--paper); z-index: 0; }
+    .hero-inner { position: absolute; inset: 0; will-change: transform; transform-origin: 50% 50%; }
+
+    /* Headline sits behind the molecule, centred */
+    .headline {
+        position: absolute; inset: 0; z-index: 0; margin: 0; padding: 0 clamp(16px, 3vw, 48px);
+        display: flex; align-items: center; justify-content: center; text-align: center;
+        font-weight: 500; font-size: clamp(52px, 11.5vw, 230px); line-height: .92; letter-spacing: -.045em;
+    }
+    .headline .line { display: inline-block; white-space: nowrap; }
+    /* The swapping word: two words stacked in a clipped box, width eases between them */
+    /* Both words share one grid cell, so the box takes its baseline from the text itself.
+       Clipped with clip-path, not overflow (overflow: hidden would move the baseline to the box's bottom edge). */
+    .swap { display: inline-grid; justify-items: start; vertical-align: baseline; text-align: left;
+            clip-path: inset(-.2em -.04em -.3em 0); transition: width .7s cubic-bezier(.7, 0, .2, 1); }
+    .swap > span { grid-area: 1 / 1; white-space: nowrap; transition: transform .7s cubic-bezier(.7, 0, .2, 1); }
+    .swap .w-life   { transform: translateY(0); }
+    .swap .w-design { transform: translateY(160%); }
+    .swapped .swap .w-life   { transform: translateY(-160%); }
+    .swapped .swap .w-design { transform: translateY(0); }
+
+    /* Halftone molecule, in front of the text */
+    #molecule { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; display: block; pointer-events: none; }
+
+    /* Gradient reveal: the hero is pinned for a stretch of scroll while a banded hill
+       rises from the bottom and swells until its dark core fills the screen */
+    .reveal { position: relative; height: 680vh; }   /* stays pinned a while after going dark, as in the reference */
+    #design-demo { position: absolute; top: calc(295vh + 4px); }
+
+    /* "Build anything": sits on the dark once the hill has filled the screen.
+       Measured from the reference: triggers just after full dark, a 0.15s pause, then the line
+       rises out of a clipped mask from 125% below, 0.75s, ease-out (quart). Reverses on scroll back. */
+    /* "Design anything" sits centred on its own; scrolling on swaps it to "Design with agents",
+       the headline rises and the orbit animates in beneath it */
+    .dark-scene { position: absolute; inset: 0; z-index: 3; pointer-events: none; --oh: min(51vw, 600px, 58vh); }
+    .dark-scene .build { position: absolute; left: 0; right: 0; top: 50%; translate: 0 -50%; transition: translate 1s cubic-bezier(.65, 0, .35, 1); }
+    .agents-on .dark-scene .build { translate: 0 calc(-50% - var(--oh) / 2 - 3vh); }
+    .dark-scene .orbit { position: absolute; left: 50%; top: calc(50% - var(--oh) / 2 + 6vh); translate: -50% 0; }
+    .swap2 { display: inline-grid; justify-items: start; vertical-align: baseline; text-align: left;
+             clip-path: inset(-.2em -.04em -.3em 0); transition: width .8s cubic-bezier(.7, 0, .2, 1); }
+    .swap2 > span { grid-area: 1 / 1; white-space: nowrap; transition: transform .8s cubic-bezier(.7, 0, .2, 1); }
+    .swap2 .w-b { transform: translateY(160%); }
+    .agents-on .swap2 .w-a { transform: translateY(-160%); }
+    .agents-on .swap2 .w-b { transform: translateY(0); }
+
+    /* Orbit under "Build anything": a 1:1 rebuild of Velox "Orbiting Icons" (rotating-orbs v3), values measured from its live demo.
+       Drawn on its own 720 × 400 stage and scaled to fit. Colours are the reference's own for now. */
+    .orbit { position: relative; width: min(92vw, 1080px, 58vh * 1.8); aspect-ratio: 720 / 400; visibility: hidden; pointer-events: none;
+             opacity: 0; transition: opacity .9s ease, visibility 0s .9s; }
+    .agents-on .orbit { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity .3s ease; }
+    .orb-hub { scale: 0; transition: scale .7s cubic-bezier(.34, 1.4, .64, 1); }
+    .agents-on .orb-hub { scale: 1; transition-delay: .25s; }
+    .orb-stage { position: absolute; left: 0; top: 0; width: 720px; height: 400px; transform-origin: 0 0;
+                 font: 500 15px/1 var(--landing-font); letter-spacing: -.15px; color: #0b0b0c; }
+    .orb-stage svg, .orb-stage canvas { position: absolute; left: 0; top: 0; width: 720px; height: 400px; overflow: visible; pointer-events: none; }
+    .orb-pulse path { fill: none; stroke-width: 2.2; stroke-dasharray: 6.85 482.1; }
+    .orb-disc { position: absolute; left: 0; top: 0; border-radius: 50%; display: grid; place-items: center; padding: 0; cursor: pointer;
+                /* drawn as a turning halftone globe (Peri halftone-globe style) with its logo as a decal; see drawGlobe */
+                background: none; border: 0; transform-origin: 50% 50%; will-change: transform; }
+    .orb-disc svg { position: static; width: 38%; height: 38%; }
+    .orb-hub { left: 308px; top: 148px; width: 104px; height: 104px; cursor: default; color: #f8382a; z-index: 91; }   /* between back and front satellites */
+    .orb-name { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 7.2px; font-size: 15.12px; white-space: nowrap; pointer-events: none;
+                color: #f2f2ef; opacity: 0; translate: -6px 0; transition: opacity .24s ease-in, translate .24s ease-in; }
+    .orb-name::before { content: ""; width: 7.91px; height: 7.91px; background: #f8382a; }
+    .orb-name.left { flex-direction: row-reverse; translate: 6px 0; }
+    .orb-name.on { opacity: 1; translate: 0 0; }
+    .build { margin: 0; color: #f2f2ef; font-weight: 500; font-size: clamp(44px, 6vw, 120px); line-height: .95; letter-spacing: -.04em; text-align: center; }
+    .build .mask { display: block; overflow: clip; padding-bottom: .08em; margin-bottom: -.08em; }
+    .build .line { display: block; transform: translateY(125%); transition: transform .75s cubic-bezier(.165, .84, .44, 1); }
+    .dark-on .build .line { transform: translateY(0); transition-delay: .15s; }
+    /* Canvas overhangs the screen by 140px on every side so the blur never shows an edge */
+    .hill { position: absolute; left: -140px; top: -140px; z-index: 2; width: calc(100% + 280px); height: calc(100% + 280px);
+            display: block; pointer-events: none; filter: blur(28px); }
+
+    /* ───────── Page: section order follows carbonhq.sh, styled in the new designer direction ───────── */
+    :root { --dark: #121212; --cell: #18181a; --line: #2a2a2f; --text: #f2f2ef; --mute: #7d8094; --sky: #8a9aff; }
+    .wrap { width: min(1040px, 100% - 40px); margin: 0 auto; }
+
+    /* Nav: ink on the white hero, light once the reveal has turned the page dark */
+    .nav { position: fixed; top: 0; left: 0; right: 0; z-index: 50; height: 68px; display: flex; align-items: center; justify-content: space-between;
+           padding: 0 clamp(20px, 3vw, 40px); color: var(--ink); transition: color .4s; }
+    .nav-dark .nav { color: var(--text); }
+
+    .logo { display: flex; align-items: center; gap: 10px; font-weight: 500; font-size: 20px; letter-spacing: -.03em; text-decoration: none; color: inherit; }
+    .nav-wordmark { display: block; height: 22px; width: auto; transition: filter .4s; }
+    .nav-dark .nav-wordmark { filter: invert(1); }
+    .nav-links { display: flex; gap: 28px; font-size: 15px; }
+    .nav-links a { color: inherit; text-decoration: none; opacity: .7; transition: opacity .2s; }
+    .nav-links a:hover { opacity: 1; }
+    .nav-cta { display: flex; gap: 10px; align-items: center; }
+    .btn { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 18px; border-radius: 999px; font-family: inherit; font-weight: 500; font-size: 15px; line-height: 1; text-decoration: none; cursor: pointer; border: 1px solid transparent; transition: background .3s, color .3s, border-color .3s; }
+    .btn-solid { background: var(--ink); color: var(--paper); }
+    .btn-line { border-color: color-mix(in srgb, currentColor 25%, transparent); color: inherit; background: transparent; }
+    .nav-dark .nav .btn-solid { background: var(--text); color: var(--ink); }
+    @media (max-width: 760px) { .nav-links { display: none; } }
+
+    /* Hero footer row, like the reference's intro copy and buttons, kept small so the headline leads */
+    .hero-foot { position: absolute; left: clamp(20px, 3vw, 40px); right: clamp(20px, 3vw, 40px); bottom: clamp(20px, 3vw, 36px); z-index: 1;
+                 display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; font-size: 15px; line-height: 1.35; }
+    .hero-foot p { margin: 0 0 0 3px; max-width: 34ch; }   /* nudged 3px right */
+    .hero-foot .tag { opacity: .55; }
+    .beta { display: inline-block; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; font-size: 12px; margin-left: 6px; }
+    .hero-foot .actions { display: flex; gap: 10px; margin-top: 14px; }
+    @media (max-width: 760px) { .hero-foot { flex-direction: column; align-items: flex-start; } }
+
+    .page { background: var(--dark); color: var(--text); position: relative; z-index: 1; }
+    section.block { padding: clamp(96px, 14vw, 180px) 0 0; }
+
+    /* Statement: white lead sentence, the rest muted, as on the reference */
+    .statement { margin: 0 0 clamp(48px, 7vw, 88px); max-width: 21ch; font-weight: 500; font-size: clamp(30px, 3.6vw, 52px); line-height: 1.06; letter-spacing: -.035em; color: var(--mute); }
+    .statement b { font-weight: 500; color: var(--text); }
+    .eyebrow { font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--mute); }
+
+    /* Halftone: the molecule's dot language, used as the illustration style throughout */
+    .dots { background: radial-gradient(circle, var(--sky) 1.15px, transparent 1.6px) 0 0 / 7px 7px; }
+    .dots-soft { -webkit-mask: radial-gradient(closest-side, #000 20%, transparent); mask: radial-gradient(closest-side, #000 20%, transparent); }
+
+    /* Product preview frame (stands in for the app screenshot) */
+    .preview { position: relative; aspect-ratio: 16 / 10; border-radius: 18px; border: 1px solid var(--line); background: var(--cell); overflow: hidden;
+               display: grid; grid-template-columns: 200px 1fr 240px; }
+    .preview .side, .preview .panel { border-right: 1px solid var(--line); padding: 18px; display: flex; flex-direction: column; gap: 10px; }
+    .preview .panel { border-right: 0; border-left: 1px solid var(--line); }
+    .bar { height: 9px; border-radius: 5px; background: #26262b; }
+    .bar.on { background: color-mix(in srgb, var(--sky) 55%, #26262b); }
+    .preview .canvas { position: relative; display: grid; place-items: center; }
+    .preview .canvas .art { width: 62%; aspect-ratio: 1; border-radius: 50%; }
+    .preview .chat { position: absolute; left: 50%; bottom: 22px; translate: -50% 0; width: 70%; height: 46px; border-radius: 14px; border: 1px solid var(--line); background: #1f1f23;
+                     display: flex; align-items: center; padding: 0 16px; font-size: 14px; color: var(--mute); }
+    @media (max-width: 760px) { .preview { grid-template-columns: 1fr; } .preview .side, .preview .panel { display: none; } }
+
+    /* Orchestrate: node graph */
+    .graph-scroll { overflow-x: auto; }
+    .graph { position: relative; height: 420px; min-width: 760px; }
+    .graph svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .graph path { fill: none; stroke: #3a3a42; stroke-width: 1.2; }
+    .node { position: absolute; translate: -50% -50%; display: flex; gap: 12px; align-items: center; padding: 12px 16px; border-radius: 12px; background: var(--cell); border: 1px solid var(--line); white-space: nowrap; }
+    .node .chip { width: 26px; height: 26px; border-radius: 50%; }
+    .node small { display: block; font-size: 11px; color: var(--mute); letter-spacing: .04em; }
+    .node span { font-size: 14px; }
+    .node.ghost { opacity: .45; }
+
+    /* Tools diagram */
+    .tools { position: relative; border: 1px solid var(--line); border-radius: 18px; background: var(--cell); height: 380px; overflow: hidden; }
+    .tools .glow { position: absolute; inset: 0; }
+    .tools .hub { position: absolute; left: 50%; top: 50%; translate: -50% -50%; width: 92px; height: 92px; border-radius: 50%; background: var(--dark); border: 1px solid var(--line);
+                  display: grid; place-items: center; font-weight: 500; letter-spacing: -.03em; }
+    .tools .tile { position: absolute; translate: -50% -50%; padding: 12px 18px; border-radius: 12px; background: #1f1f23; border: 1px solid var(--line); font-size: 15px; }
+    .soon { position: absolute; right: 18px; top: 16px; }
+
+    /* Card grids */
+    .grid { display: grid; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 18px; overflow: hidden; }
+    .grid.three { grid-template-columns: repeat(3, 1fr); }
+    .grid.two { grid-template-columns: repeat(2, 1fr); }
+    .card { background: var(--cell); display: flex; flex-direction: column; }
+    .card .vis { position: relative; aspect-ratio: 4 / 3; border-bottom: 1px solid var(--line); overflow: hidden; display: grid; place-items: center; }
+    .grid.two .card .vis { aspect-ratio: 16 / 11; }
+    .card .txt { padding: 22px 24px 28px; }
+    .card h3 { margin: 0 0 8px; font-weight: 500; font-size: 20px; letter-spacing: -.02em; }
+    .card p { margin: 0; color: var(--mute); font-size: 15px; line-height: 1.45; }
+    .card .eyebrow { display: block; margin-bottom: 10px; }
+    @media (max-width: 860px) { .grid.three, .grid.two { grid-template-columns: 1fr; } }
+
+    .mini { width: 72%; border-radius: 12px; border: 1px solid var(--line); background: #1f1f23; padding: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+    .mini .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; background: #26262b; }
+    .mini .row.on { background: color-mix(in srgb, var(--sky) 22%, #26262b); }
+    .mini .k { color: var(--mute); font-size: 11px; }
+    .swatches { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; width: 78%; }
+    .swatches div { aspect-ratio: 3 / 4; border-radius: 8px; background: #26262b; }
+    .swatches div.pick { outline: 1.5px solid var(--sky); outline-offset: 3px; }
+    .orb { width: 120px; height: 120px; border-radius: 50%; }
+    .pill { padding: 10px 18px; border-radius: 999px; background: #000; border: 1px solid var(--line); font-size: 14px; display: flex; gap: 8px; align-items: center; }
+    .pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--sky); box-shadow: 0 0 12px var(--sky); }
+
+    /* Testimonials: quotes and numbers in one grid */
+    .grid.quotes { grid-template-columns: repeat(4, 1fr); }
+    .q { background: var(--cell); padding: 24px; min-height: 230px; display: flex; flex-direction: column; justify-content: space-between; gap: 24px; }
+    .q p { margin: 0; font-size: 18px; line-height: 1.3; letter-spacing: -.01em; }
+    .q .who { display: flex; align-items: center; gap: 10px; color: var(--mute); font-size: 14px; }
+    .q .who i { width: 26px; height: 26px; border-radius: 50%; }
+    .q .num { font-size: clamp(44px, 4.6vw, 64px); font-weight: 500; letter-spacing: -.04em; line-height: 1; }
+    .q .lab { color: var(--mute); font-size: 14px; }
+    @media (max-width: 860px) { .grid.quotes { grid-template-columns: 1fr 1fr; } }
+
+    /* Feature showcase: the full-width canvas with its Coding | Design switch, then three highlights drawn from Carbon's own UI */
+    .page { overflow-x: clip; }                                  /* the full-width row may reach past the scrollbar; clip, not hidden, so sticky still works */
+    .fs-row { margin-top: clamp(64px, 8vw, 112px); }
+    .fs-wide { width: 100vw; margin-left: calc(50% - 50vw); padding: 0 clamp(20px, 2.8vw, 40px); box-sizing: border-box; }
+    .fs-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: clamp(40px, 5.5vw, 88px); align-items: start; }   /* three separate rectangles at staggered heights, the middle lowest */
+    .fs-card { display: flex; flex-direction: column; }   /* only the preview is boxed; the text below is plain, like the rest of the page */
+    .fs-card:nth-child(2) { margin-top: 160px; } .fs-card:nth-child(3) { margin-top: 64px; }
+    .fs-vis { position: relative; height: 300px; overflow: hidden; background: var(--cell); border: 1px solid var(--line); }
+    .fs-vis dev-demo { position: absolute; inset: 0; display: block; overflow: hidden; }
+    .fs-txt { padding: 20px 0 0; font-size: 18px; font-weight: 500; line-height: 1.35; letter-spacing: -.01em; color: var(--mute); }   /* the line below matches the title's size and weight; only the colour differs */
+    .fs-txt b { display: block; color: var(--text); font-weight: 500; }   /* the title, then the grey line straight under it: no gap */
+    @media (max-width: 860px) { .fs-grid { grid-template-columns: 1fr; } .fs-card:nth-child(n) { margin-top: 0; } }
+    /* The three highlight frames, animated from a clock: overlays drawn over Carbon's UI (fx- names keep them apart from the hero's own cursors) */
+    .fx-ov { position: absolute; inset: 0; pointer-events: none; font-family: var(--landing-font); z-index: 2; }
+    .fx-ov > * { position: absolute; left: 0; top: 0; will-change: transform, opacity; }
+    .fx-cur svg { position: absolute; left: -3px; top: -3px; width: 20px; height: 20px; overflow: visible; }
+    .fx-cur span { position: absolute; left: 13px; top: 15px; padding: 2px 7px; border-radius: 4px 10px 10px 10px; background: var(--c); color: #fff; font: 500 11px/15px var(--landing-font); white-space: nowrap; }
+    .fx-caret { display: inline-block; width: 1.5px; height: 1em; margin-left: 1px; vertical-align: -.15em; background: #ededed; }
+    .fx-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 7px 3px 3px; border-radius: 6px; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.08); font: 11px/1.2 "Geist Mono", ui-monospace, Menlo, monospace; color: #cfcfcf; }
+    .fx-chip u { width: 26px; height: 18px; border-radius: 3px; background: #fbfaf7; position: relative; overflow: hidden; }
+    .fx-chip u::before { content: ''; position: absolute; left: 2px; top: 4px; width: 12px; height: 8px; border: 1.2px solid #ff453a; border-radius: 50%; }
+    .fx-composer { left: 12px !important; right: 12px; top: 12px !important; padding: 10px 12px; border-radius: 12px; background: #1f1f22; border: 1px solid rgba(255,255,255,.1); box-shadow: 0 10px 28px rgba(0,0,0,.5); font-size: 12.5px; color: #ededed; }
+    .fx-composer .row { display: flex; align-items: center; gap: 8px; min-height: 18px; }
+    .fx-composer .ph { color: #71717a; }
+    .fx-composer .send { margin-left: auto; flex: none; width: 22px; height: 22px; border-radius: 50%; background: #ededed; color: #121212; display: grid; place-items: center; font-size: 12px; }
+    .fx-file { display: flex; align-items: center; gap: 7px; padding: 7px 10px 7px 8px; border-radius: 8px; background: #1f1f22; border: 1px solid rgba(255,255,255,.14); box-shadow: 0 12px 30px rgba(0,0,0,.55); font: 12px/1 "Geist Mono", ui-monospace, Menlo, monospace; color: #ededed; white-space: nowrap; }
+    .fx-file svg { width: 14px; height: 14px; }
+    .fx-drop { border: 1.5px dashed #168bf0; background: rgba(22,139,240,.08); border-radius: 10px; }
+    /* the circled-logo frame: a website on Carbon's canvas, its header starting 30% down */
+    [data-run="pinLogo"] { background: #141416; background-image: radial-gradient(rgba(255,255,255,.07) 1px, transparent 1px); background-size: 16px 16px; }
+    .fx-site { position: absolute; left: 0; top: 0; width: 640px; height: 900px; background: #fbfaf7; color: #211914; transform-origin: 0 0; font-family: var(--landing-font); }
+    .fx-flabel { position: absolute; left: 0; bottom: 100%; margin-bottom: 8px; font: 11px/1 "Geist Mono", ui-monospace, Menlo, monospace; color: rgba(242,242,239,.6); white-space: nowrap; transform-origin: 0 100%; }
+    .fx-head { display: flex; align-items: center; height: 64px; padding: 0 28px; border-bottom: 1px solid #ece6dc; font-size: 14px; }
+    .fx-head nav { margin-left: auto; display: flex; gap: 26px; color: #6d625a; } .fx-head nav span { display: inline; }
+    .fx-head b { margin-left: 28px; padding: 9px 16px; border-radius: 999px; background: #211914; color: #fbfaf7; font-weight: 500; font-size: 13px; }
+    .fx-logo { position: relative; height: 30px; display: flex; align-items: center; }
+    .fx-logo[data-v="0"] { font: italic 400 24px/1 Georgia, "Times New Roman", serif; letter-spacing: -.02em; }
+    .fx-logo[data-v="1"] { gap: 8px; font-weight: 500; font-size: 19px; letter-spacing: -.03em; }
+    .fx-logo[data-v="1"] i { width: 28px; height: 28px; border-radius: 50%; background: #ef5a3c; color: #fff; display: grid; place-items: center; font: 600 16px/1 var(--landing-font); font-style: normal; }
+    .fx-logo[data-v="2"] { font-weight: 600; font-size: 13px; letter-spacing: .3em; }
+    .fx-logo[data-v="3"] { padding: 0 14px; border-radius: 999px; background: #211914; color: #fbfaf7; font-size: 15px; letter-spacing: -.01em; }
+    .fx-pop { animation: fxPop .32s cubic-bezier(.2, .9, .3, 1.2); }
+    @keyframes fxPop { from { opacity: .3; scale: .94; } }
+    /* "working on it": three dots in a Gemini-blue rounded box beside the element being changed */
+    .fx-load { display: flex; gap: 3px; padding: 6px 8px; border-radius: 7px; background: #4f8dff; box-shadow: 0 6px 18px rgba(79,141,255,.35); }
+    .fx-load b { width: 4px; height: 4px; border-radius: 50%; background: #fff; animation: fxDot 1s ease-in-out infinite; }
+    .fx-load b:nth-child(2) { animation-delay: .15s; } .fx-load b:nth-child(3) { animation-delay: .3s; }
+    @keyframes fxDot { 0%, 60%, 100% { opacity: .45; transform: none; } 30% { opacity: 1; transform: translateY(-3px); } }
+    .fx-pin { width: 22px; height: 22px; margin-top: -22px; border-radius: 50% 50% 50% 0; background: #168bf0; box-shadow: 0 0 0 2px #fff; transform-origin: 0 100%; }
+    .fs-vis, .fs-vis * { pointer-events: none !important; user-select: none; }   /* the previews are to watch: the visitor's mouse passes straight through */
+    .fx-hero { padding: 44px 28px; display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
+    .fx-hero h4 { margin: 0; font-weight: 500; font-size: 40px; line-height: 1; letter-spacing: -.035em; }
+    .fx-art { height: 200px; border-radius: 14px; background: linear-gradient(135deg, #ef5a3c, #ffb199); }
+    /* Design notes, spread out on the page's grid: figures as circles, notes as comment rectangles */
+    .dn-head { text-align: center; margin-left: auto; margin-right: auto; }
+    .dn-spread { position: relative; height: 860px; }   /* room above the figures row (from the comments) and below it (to the FAQ) */   /* arranged by hand in Peri (carbon/notes-layout) */
+    .dn-spread > * { position: absolute; }
+    /* the bottom three figures: one row, evenly spaced, running the width of the screen 100px in from each edge */
+    .dn-row .dn-l { max-width: none; white-space: nowrap; }   /* the row's labels on one line */
+    .dn-spread > .dn-row { left: calc(50% - 50vw + 100px); width: calc(100vw - 200px); top: 560px; display: flex; justify-content: space-between; }
+    .dn-fig { display: flex; align-items: center; gap: 16px; }
+    .dn-ring { width: 184px; height: 184px; border-radius: 50%; display: grid; place-items: center; font-size: 54px; font-weight: 500; letter-spacing: -.04em; }   /* no outline or fill: just the halftone dots */
+    /* halftone figures: the circle fills with horizon-blue dots, rising to a level as the number counts up */
+    .dn-ring { position: relative; overflow: hidden; }
+    .dn-ring canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .dn-ring b { position: relative; z-index: 1; font-weight: 500; text-shadow: 0 0 18px #121212, 0 0 6px #121212; }
+    .dn-l { color: var(--mute); font-size: 18px; font-weight: 500; line-height: 1.25; letter-spacing: -.01em; max-width: 11ch; }   /* the feature cards' text size */
+    .dn-note { width: 284px; padding: 16px 16px 14px; border-radius: 12px; background: #1f1f22; border: 1px solid rgba(255,255,255,.1); box-shadow: 0 14px 34px rgba(0,0,0,.5); font-family: var(--landing-font); }
+    .dn-note p { margin: 0; font-size: 14px; line-height: 1.45; color: #ededed; }
+    /* each writer's cursor hovers by their comment, their picture beside their name in the tag */
+    .dn-cur { position: absolute; left: 0; top: 0; pointer-events: none; will-change: transform; z-index: 2; }
+    .dn-cur svg { position: absolute; left: -3px; top: -3px; width: 18px; height: 18px; overflow: visible; }
+    .dn-cur span { position: absolute; left: 12px; top: 14px; display: flex; align-items: center; gap: 5px; padding: 2px 8px 2px 2px; border-radius: 4px 11px 11px 11px; background: var(--c); color: #fff; font: 500 11px/16px var(--landing-font); white-space: nowrap; }
+    .dn-cur span img { width: 16px; height: 16px; border-radius: 50%; object-fit: cover; }
+    .dn-fine { margin: 0; color: #55586a; font-size: 12px; }
+    .rise .dn-note, .rise .dn-fig { opacity: 0; transform: translateY(12px); transition: opacity 1.2s cubic-bezier(.22, .61, .36, 1), transform 1.5s cubic-bezier(.22, .61, .36, 1); }
+    .rise.in .dn-note, .rise.in .dn-fig { opacity: 1; transform: none; }
+    .dn-spread.in > :is(.dn-note, .dn-fig):nth-child(2) { transition-delay: .1s; } .dn-spread.in > :is(.dn-note, .dn-fig):nth-child(3) { transition-delay: .2s; } .dn-spread.in > :is(.dn-note, .dn-fig):nth-child(4) { transition-delay: .3s; }
+    .dn-spread.in > :is(.dn-note, .dn-fig):nth-child(5) { transition-delay: .4s; } .dn-spread.in > :is(.dn-note, .dn-fig):nth-child(6) { transition-delay: .5s; } .dn-spread.in > :is(.dn-note, .dn-fig):nth-child(7) { transition-delay: .6s; } .dn-spread.in > :is(.dn-note, .dn-fig):nth-child(8) { transition-delay: .7s; }
+    @media (max-width: 860px) { .dn-spread { height: auto; display: grid; gap: 28px; } .dn-spread > * { position: static; } .dn-spread > .dn-row { width: auto; display: grid; gap: 28px; } .dn-spread > .dn-cur { position: absolute; } }
+    /* FAQ */
+    .faq h2 { margin: 0 0 clamp(40px, 6vw, 72px); font-weight: 500; font-size: clamp(30px, 3.6vw, 52px); line-height: 1.04; letter-spacing: -.035em; }
+    /* the FAQ as pins on a drawing of the Design workspace window */
+    .fq-cv { position: relative; height: 600px; width: calc(100vw - 200px); margin-left: calc(50% - 50vw + 100px);   /* almost the screen's width, 100px in from each edge */ font-family: var(--landing-font); }
+    .fq-parts { position: absolute; left: 0; top: 90px; display: block; transform-origin: 0 0; }
+    /* a pin is a comment bubble with its number and question; its pointed corner sits on the spot it's about */
+    .fq-pin { position: absolute; z-index: 2; display: flex; align-items: flex-start; gap: 8px; white-space: nowrap; width: max-content; transition: background .2s, box-shadow .2s; padding: 7px 12px 8px 7px; background: var(--pin, #168bf0); color: #fff; border: 0; box-shadow: 0 0 0 2px #fff, 0 10px 26px rgba(0,0,0,.45); font: 500 13px/1.3 var(--landing-font); text-align: left; cursor: pointer; transition: scale .2s, background .2s; }
+    .fq-pin b { flex: none; width: 18px; height: 18px; border-radius: 50%; background: rgba(255,255,255,.22); display: grid; place-items: center; font-size: 11px; font-weight: 600; }
+    .fq-pin.fq-up-r { border-radius: 14px 14px 14px 0; } .fq-pin.fq-up-l { border-radius: 14px 14px 0 14px; } .fq-pin.fq-dn-r { border-radius: 0 14px 14px 14px; } .fq-pin.fq-dn-l { border-radius: 14px 0 14px 14px; }
+    .fq-pin .fq-q { display: block; min-width: 0; } .fq-pin .fq-q > span:first-child { display: block; white-space: nowrap; } .fq-pin .fq-a { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .5s cubic-bezier(.16,1,.3,1), opacity .35s ease; }
+    .fq-pin .fq-a > span { overflow: hidden; min-height: 0; } .fq-pin .fq-a p { width: 0; min-width: 100%; white-space: normal; margin: 8px 0 2px; font-weight: 400; font-size: 13px; line-height: 1.5; color: rgba(255,255,255,.88); }
+    .fq-pin:hover, .fq-pin:focus-visible { z-index: 4; outline: none; }
+    .fq-pin:hover .fq-a, .fq-pin:focus-visible .fq-a { grid-template-rows: 1fr; opacity: 1; }   /* hover: the bubble grows away from its pointed corner and the answer is in it */
+    @media (max-width: 860px) { .fq-cv { height: auto; width: auto; margin-left: 0; padding: 16px; display: grid; gap: 12px; } .fq-parts { display: none; } .fq-pin { position: static; white-space: normal; border-radius: 14px !important; } .fq-pin .fq-a { grid-template-rows: 1fr; opacity: 1; } }
+    @media (max-width: 860px) { .faq { grid-template-columns: 1fr; } }
+
+
+    /* Entrance: the same rise-from-below as "Build anything", played as each block scrolls in */
+    /* gentle, like the studio copy: a soft fade up out of a slight blur; cards, quotes and questions follow one after another */
+    .rise { opacity: 0; transform: translateY(16px); filter: blur(6px); transition: opacity 1.4s cubic-bezier(.22, .61, .36, 1), transform 1.7s cubic-bezier(.22, .61, .36, 1), filter 1.4s cubic-bezier(.22, .61, .36, 1); }
+    .rise.in { opacity: 1; transform: none; filter: none; }
+    .rise :is(.fs-card, .q, details) { opacity: 0; transform: translateY(12px); transition: opacity 1.2s cubic-bezier(.22, .61, .36, 1), transform 1.5s cubic-bezier(.22, .61, .36, 1); }
+    .rise.in :is(.fs-card, .q, details) { opacity: 1; transform: none; }
+    .rise.in :is(.fs-card, .q, details):nth-child(2) { transition-delay: .1s; } .rise.in :is(.fs-card, .q, details):nth-child(3) { transition-delay: .2s; }
+    .rise.in :is(.fs-card, .q, details):nth-child(4) { transition-delay: .3s; } .rise.in :is(.fs-card, .q, details):nth-child(5) { transition-delay: .4s; }
+    .rise.in :is(.fs-card, .q, details):nth-child(6) { transition-delay: .5s; } .rise.in :is(.fs-card, .q, details):nth-child(7) { transition-delay: .6s; }
+    .rise.in :is(.fs-card, .q, details):nth-child(8) { transition-delay: .7s; }
+    /* ───────── Grid system: 12 columns, fluid margins and gutters (press G to show it) ───────── */
+    :root { --margin: clamp(20px, 3vw, 40px); --gutter: clamp(12px, 1.6vw, 24px); --max: 1440px; }
+    .g12 { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); column-gap: var(--gutter);
+           width: 100%; max-width: var(--max); margin: 0 auto; padding: 0 var(--margin); }
+    @media (max-width: 860px) { .g12 { grid-template-columns: repeat(4, minmax(0, 1fr)); } .g12 > * { grid-column: 1 / -1 !important; } }
+    .grid-overlay { position: fixed; inset: 0; z-index: 100; pointer-events: none; display: none; }
+    .grid-overlay .g12 { height: 100%; }
+    .grid-overlay .g12 > div { background: rgba(255, 60, 120, .08); border-left: 1px solid rgba(255, 60, 120, .25); border-right: 1px solid rgba(255, 60, 120, .25); }
+    .show-grid .grid-overlay { display: block; }
+    @media (max-width: 860px) { .grid-overlay .g12 > div:nth-child(n+5) { display: none; } .grid-overlay .g12 > div { grid-column: auto !important; } }
+
+    /* ───────── Hand-back: the same gradient, mirrored, sinks to the top and returns the page to white ───────── */
+    .handback { position: relative; height: 245vh; margin-top: -500px; }   /* starts under the FAQ, cutting 500px of plain dark */
+    .faq-block { position: relative; z-index: 3; }                           /* FAQ stays on top while the dark stage slides in beneath */
+    .hb-stage { position: sticky; top: 0; height: 100vh; overflow: hidden; background: var(--paper); }
+    .hb-stage .hill { transform: scaleY(-1); }
+
+    /* ───────── Light ending: get started + footer ───────── */
+    /* Pulled up 600px so it overlaps the end of the hand-back, as in the reference (the light page shows while the dark sinks away).
+       The overlapping 600px is transparent, so the white stage behind shows through; white from there on. */
+    .light { position: relative; z-index: 2; margin-top: -600px; background: linear-gradient(transparent 600px, var(--paper) 600px); color: var(--ink); --mute-l: #6d7080; --rule: #e4e5ea; }
+    /* Get started ("Dot morph", picked from carbon/get-started-ideas): the page holds on the rippling halftone globe;
+       four lines sit either side of it; as you scroll they fade, the orb's dots spell "Get started", then bond into three carbon molecules, one over each option. */
+    .start { position: relative; height: 290vh; }   /* two beats (orb → "Get started" → molecules), then a hold to read the options */
+    /* the four lines sit either side of the orb (radius = .24 of the screen's shorter side), stacked, and fade away as it morphs */
+    .start-side { position: absolute; top: 50%; translate: 0 -50%; z-index: 2; display: flex; flex-direction: column; gap: .06em;
+                  font-weight: 500; font-size: clamp(26px, 3.2vw, 58px); line-height: 1; letter-spacing: -.04em; color: var(--ink); white-space: nowrap; will-change: opacity, transform; }
+    .start-side.left { right: calc(50% + min(100vw, 100vh) * .24 + clamp(20px, 3vw, 48px)); text-align: right; align-items: flex-end; }
+    .start-side.right { left: calc(50% + min(100vw, 100vh) * .24 + clamp(20px, 3vw, 48px)); }
+    @media (max-width: 860px) { .start-side { font-size: 22px; } .start-side.left { top: 18%; right: auto; left: var(--margin); align-items: flex-start; text-align: left; } .start-side.right { top: 82%; left: var(--margin); } }
+    .start-stage { position: sticky; top: 0; height: 100vh; overflow: hidden; }
+    .start .eyebrow-l { grid-column: 1 / 4; font-size: 13px; letter-spacing: .1em; text-transform: uppercase; color: var(--mute-l); }
+    .start-cv { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    /* the words are drawn by the dots; the heading stays in the page for screen readers only */
+    .start-lines { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; }
+    /* the options live in the held screen, under their molecules; they slide and fade up once the molecules have formed */
+    .ways { position: absolute; left: 0; right: 0; top: var(--ways-top0, calc(50% + 153px)); transition: top .9s cubic-bezier(.22, .8, .25, 1); row-gap: 24px; z-index: 3; }
+    .ways .way { min-height: 0; padding-top: 12px; opacity: 0; transform: translateY(28px); pointer-events: none;
+                 transition: opacity .7s cubic-bezier(.165, .84, .44, 1), transform .7s cubic-bezier(.165, .84, .44, 1); }
+    /* the three columns share rows (subgrid), so titles, text and buttons line up across them;
+       buttons start 80px below the bottom of the titles (6px gap + two lines of text + 29px) */
+    .ways { grid-template-rows: repeat(3, auto); align-content: start; }
+    .ways .way { grid-row: span 3; display: grid; grid-template-rows: subgrid; row-gap: 0; }
+    .ways .way h3 { margin: 0; align-self: end; }
+    /* centred under each molecule; 24px from the line to the title; light lines; a faint tint on hover */
+    .ways .way { text-align: center; justify-items: center; padding: 24px 16px 20px; border-top: 0; position: relative;
+                 visibility: hidden; transition: opacity .7s cubic-bezier(.165, .84, .44, 1), transform .7s cubic-bezier(.165, .84, .44, 1), background-color .3s, visibility 0s linear .7s; }
+    .ways.shown .way { visibility: visible; transition: opacity .7s cubic-bezier(.165, .84, .44, 1), transform .7s cubic-bezier(.165, .84, .44, 1), background-color .3s, visibility 0s; }
+    .ways .way::before { content: ""; position: absolute; top: 0; left: 50%; width: var(--rule-w, 200px); height: 1px; translate: -50% 0; background: #e4e5ea; }   /* a short centred line */
+    .ways .way p { margin-left: auto; margin-right: auto; }
+    .ways .way .hint { text-align: center; }
+    .ways .mail-row { justify-content: center; }
+    .ways .mail-row input { max-width: 260px; }
+    .ways .way p { margin: 6px 0 0; line-height: 1.4; min-height: 2.8em; }
+    .ways .way .act { margin-top: 29px; padding-top: 0; }
+    .ways.shown { top: var(--ways-top, calc(34% + 153px)); }   /* molecules + options glide up together, centred as one group (set in JS) */
+    .ways.shown .way { opacity: 1; transform: none; pointer-events: auto; transition-delay: .15s; }
+    .ways.shown .way:nth-child(2) { transition-delay: .25s; }
+    .ways.shown .way:nth-child(3) { transition-delay: .35s; }
+    .way { grid-column: span 4; border-top: 1px solid var(--ink); padding-top: 16px; display: flex; flex-direction: column; min-height: 280px; }
+    .way header { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--mute-l); }   /* "01 · On your Mac", read as one label */
+    .way header b { font-weight: 500; color: var(--ink); font-variant-numeric: tabular-nums; }
+    .way h3 { margin: 40px 0 10px; font-weight: 500; font-size: clamp(22px, 1.9vw, 28px); letter-spacing: -.025em; line-height: 1.1; }
+    /* 01 is the main action; 02 and 03 step back */
+    .way-primary h3 { font-size: clamp(30px, 2.9vw, 44px); letter-spacing: -.035em; line-height: 1.02; }
+    .ways .way p { color: var(--ink); opacity: .5; }   /* secondary options' descriptions at 50% */
+    .ways .way-primary p { opacity: .7; }              /* the main option's at 70% */
+    .ways .way:not(.way-primary) h3 { opacity: .75; }  /* secondary titles at 75% */
+    .ways .way h3, .ways .way p { transition: opacity .3s; }
+    .ways .way:hover h3 { opacity: 1; }                  /* hovered: same strength as option 01 */
+    .ways .way:hover p { opacity: .7; }
+    /* secondary buttons and the email field rest on the light field border, and go near-black while their column is hovered */
+    .ways .btn-outline { border-color: #d9dae0; transition: border-color .3s, background-color .2s, color .2s; }
+    .ways .mail-row input { transition: border-color .3s; }
+    .ways .way:hover .btn-outline, .ways .way:hover .mail-row input { border-color: var(--ink); }
+    .ways .way:not(.way-primary) .btn-outline { color: rgba(12, 12, 13, .75); }   /* button text fades with its title… */
+    .ways .way:not(.way-primary):hover .btn-outline { color: var(--ink); }        /* …and comes up with it on hover */
+    .ways .way:not(.way-primary) .btn-outline:hover { color: var(--paper); }
+    .way .hint { display: block; margin-top: 10px; font-size: 13px; color: var(--mute-l); }
+    .btn-lg { height: 48px; padding: 0 22px; font-size: 16px; }
+    /* secondary actions: one outlined style, same height as the main button */
+    .btn-outline { background: transparent; color: var(--ink); border: 1px solid var(--ink); }
+    .btn-outline:hover { background: var(--ink); color: var(--paper); }
+    .way .cmd { display: block; margin-top: 10px; font: 12px/1.4 ui-monospace, "SF Mono", Menlo, monospace; color: var(--mute-l); overflow-wrap: anywhere; }
+    .way .hint a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+    .way p { margin: 0; color: var(--mute-l); font-size: 16px; line-height: 1.45; max-width: 30ch; }
+    .way .act { margin-top: auto; padding-top: 32px; }
+    .light .btn-solid { background: var(--ink); color: var(--paper); }
+    .code-l { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 6px 6px 6px 16px; border-radius: 12px; background: #f3f4f8;
+              font: 13px/1 ui-monospace, "SF Mono", Menlo, monospace; color: var(--ink); white-space: nowrap; overflow: hidden; }
+    .code-l code { font: inherit; white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }   /* the whole command, wrapping if it must */
+    .code-l code i { font-style: normal; color: var(--mute-l); }
+    .code-l button { flex: none; height: 36px; padding: 0 14px; border: 0; border-radius: 9px; background: var(--paper); font: inherit; font-family: var(--landing-font); font-size: 14px; cursor: pointer; }
+    .mail label { display: block; font-size: 13px; color: var(--mute-l); margin-bottom: 4px; }
+    .mail-row { display: flex; align-items: center; gap: 10px; }
+    .mail-row input { height: 48px; padding: 0 16px; border: 1px solid #d9dae0; border-radius: 999px; }
+    .mail-row input:focus { border-color: var(--ink); }
+    .mail.sent .mail-row, .mail.sent label { display: none; }
+    .mail.sent + .hint { display: flex; align-items: center; height: 48px; font-size: 18px; }
+    .mail input { flex: 1; min-width: 0; outline: 0; background: transparent; font: inherit; font-size: 16px; color: var(--ink); }
+    .mail input::placeholder { color: #a5a7b2; }
+
+
+    /* Footer laid out like the reference: big follow links top-left, other links stacked mid-right,
+       full-width wordmark at the bottom, a three-part line under it; fills one screen */
+    .footer { min-height: 100vh; display: flex; flex-direction: column; padding-top: calc(clamp(120px, 14vw, 200px) + 25px); padding-bottom: 22px; }   /* +75px gap above, headline then raised 50px within the footer */
+    .footer .top { align-items: start; }
+    /* top-left, where the reference has its headline and buttons: "Keep up with Carbon" + the socials as pills */
+    .footer .big { grid-column: 1 / 8; }
+    .footer .big h2 { margin: 0; max-width: 9ch; font-weight: 500; font-size: clamp(44px, 5vw, 96px); line-height: .98; letter-spacing: -.045em; }
+    .pills { display: flex; flex-wrap: wrap; gap: 14px; margin-top: clamp(28px, 3vw, 44px); }
+    .pill-o { display: inline-flex; align-items: center; gap: 16px; height: 54px; padding: 0 26px; border: 1px solid var(--ink); border-radius: 999px;
+              color: var(--ink); font: 500 13px/1 var(--landing-font); letter-spacing: .1em; text-transform: uppercase; transition: background .25s, color .25s; }
+    .pill-o:hover { background: var(--ink); color: var(--paper); }
+    .pill-o span { font-size: 16px; letter-spacing: 0; }
+    /* sits 225px in from the right edge of the screen (text still left-aligned) */
+    .footer .links { grid-column: 9 / 13; justify-self: end; margin-right: calc(225px - var(--margin) - max(0px, (100vw - var(--max)) / 2));
+                     margin-top: calc(clamp(80px, 12vh, 160px) + 200px); display: flex; flex-direction: column;
+                     font-size: clamp(20px, 1.7vw, 32px); line-height: 1.25; letter-spacing: -.02em; }
+    .footer a { color: inherit; text-decoration: none; }
+    .footer .links a { width: fit-content; background: linear-gradient(currentColor, currentColor) 0 100% / 0 1px no-repeat; transition: background-size .3s; }
+    .footer .links a:hover { background-size: 100% 1px; }
+    .footer .mark { margin-top: auto; padding-top: clamp(60px, 8vh, 120px); width: 100%; }   /* full bleed: edge of screen to edge of screen */
+    .wordmark { grid-column: 1 / -1; display: block; width: 100%; }
+    /* Align the footer text with the visible artwork. */
+    .footer .bottom { display: grid; grid-template-columns: 1fr auto 1fr; gap: 16px; padding: 18px var(--wm-r, var(--margin)) 0 var(--wm-l, var(--margin));
+                      font-size: 14px; color: var(--ink); }
+    .footer .bottom > :nth-child(2) { justify-self: center; }
+    .footer .bottom > :nth-child(3) { justify-self: end; }
+    @media (max-width: 860px) { .footer .links { margin-top: 40px; margin-right: 0; justify-self: start; } .footer .bottom { grid-template-columns: 1fr; } .footer .bottom > * { justify-self: start !important; } }
+    /* Product demos copied from carbonhq.sh, each in its own shadow root with the dev site's stylesheet, so neither page's styles leak */
+    dev-demo { display: block; }
+    /* Lenis' recommended base styles */
+    html.lenis, html.lenis body { height: auto; }
+    .lenis.lenis-smooth { scroll-behavior: auto !important; }
+    .lenis.lenis-smooth [data-lenis-prevent] { overscroll-behavior: contain; }
+    .lenis.lenis-stopped { overflow: hidden; }
+    .q .who img { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; }
+    /* ───────── Crosshair pass over "Design with agents" (in the style of Crosshair Skeleton, velox-themes):
+       corners lock onto the headline + wheel, a grid maps it, a cursor drags a selection round the headline and then
+       round every orb (the wheel keeps turning, each box follows its orb), then the scene clears and the full product
+       demo is drawn into the same space by the real library. ───────── */
+    .stage-demo { position: absolute; top: 150px; left: 50%; width: calc(100vw - 300px); z-index: 3; will-change: transform;   /* starts at the middle of the screen and runs off the right edge; height from its width (pans up if taller than the screen) */
+                  opacity: 0; visibility: hidden; pointer-events: auto; transition: opacity .35s, visibility 0s linear .35s; }
+    /* the studio copy, centred in the left half, fades in once the agents have drawn the prototype */
+    .stage-copy { position: absolute; left: 0; top: 0; bottom: 0; width: 50%; z-index: 3; display: flex; align-items: center; justify-content: center; padding: 0 clamp(24px, 5vw, 88px);
+                  opacity: 0; transform: translateY(10px); filter: blur(6px); pointer-events: none;
+                  transition: opacity 1.4s cubic-bezier(.33, 0, .2, 1), transform 1.8s cubic-bezier(.22, .61, .36, 1), filter 1.4s cubic-bezier(.33, 0, .2, 1); }   /* a slow, soft fade-in */
+    .stage-copy .statement { margin: 0; }
+    .copy-on .stage-copy { opacity: 1; transform: none; filter: none; }
+    .demo-on .stage-demo { opacity: 1; visibility: visible; transition: opacity .35s, visibility 0s; }
+    .cleared .dark-scene .build, .cleared .dark-scene .orbit { opacity: 0 !important; pointer-events: none; transition: opacity .35s ease !important; }
+    .demo-on .stage-demo { transition: opacity .6s ease, visibility 0s; }
+    /* the prototype's wrapper stays in place after the prototype is dragged off; only the prototype itself takes clicks, so the board under it can be dragged */
+    .stage-demo { pointer-events: none; } .stage-demo dev-demo { pointer-events: auto; }
+    /* the copy sits above the board: screens dragged under it pass behind the text, and clicks go through to them */
+    .stage-copy { z-index: 4; pointer-events: none; }
+    .xh { position: absolute; inset: 0; z-index: 5; pointer-events: none; color: #f2f2ef; --sel: #8e909e; }
+    /* same lines as the middle section's grid, fixed to the screen, so the two line up as the pinned scene scrolls away */
+    .dark-scene .xgrid { position: absolute; inset: 0; z-index: 0; opacity: 0; background-image: linear-gradient(to right, rgba(242, 242, 239, .063) 1px, transparent 1px), linear-gradient(to bottom, rgba(242, 242, 239, .063) 1px, transparent 1px);
+                 background-size: 40px 40px; background-position: 0 0; background-attachment: fixed; }
+    .xh .sel { position: absolute; border: 1px solid var(--sel); }
+    .xh .sel i { position: absolute; width: 5px; height: 5px; background: #121212; border: 1px solid var(--sel); }
+    .xh .sel i:nth-child(1) { left: -4px; top: -4px; } .xh .sel i:nth-child(2) { right: -4px; top: -4px; }
+    .xh .sel i:nth-child(3) { left: -4px; bottom: -4px; } .xh .sel i:nth-child(4) { right: -4px; bottom: -4px; }
+    .xh .sel b { position: absolute; left: 50%; top: calc(100% + 6px); translate: -50% 0; padding: 0 4px; border-radius: 3px; background: var(--sel); color: #fff;
+                 font: 500 10px/16px ui-sans-serif, system-ui, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .xh .who { position: absolute; left: 0; top: 0; will-change: transform; }
+    .xh .who svg { position: absolute; left: -2px; top: -2px; width: 20px; height: 20px; overflow: visible; }
+    .xh .who path { fill: var(--c); stroke: #121212; stroke-width: 1.2; stroke-linejoin: round; }
+    .xh .who span { position: absolute; left: 14px; top: 16px; padding: 2px 7px; border-radius: 4px 10px 10px 10px; background: var(--c); color: #fff;
+                    font: 500 12px/16px var(--landing-font); white-space: nowrap; }
+    .xh .who[style*="#f2f2ef"] span, .xh .sel[style*="#f2f2ef"] b { color: #121212; }   /* white "You" tags take dark text */
+    /* Once the crosshair pass brings the grid in, it stays as the dark middle's background (same 40px cells, fixed to the
+       screen so it lines up with the pinned one), and fades out as the hand-back gradient arrives. Named "xgrid": the card
+       grids' .grid class has a fill, which is what was greying the screen. */
+    .page::before { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 0; opacity: 0; transition: opacity .6s ease;
+                    background-image: linear-gradient(to right, rgba(242, 242, 239, .063) 1px, transparent 1px), linear-gradient(to bottom, rgba(242, 242, 239, .063) 1px, transparent 1px);
+                    background-size: 40px 40px; background-position: 0 0; background-attachment: fixed; }
+    .grid-on .page::before { opacity: 1; }
+    /* the FAQ keeps the grid where the hand-back's stage sits under it (its last 500px), fading out just before the gradient comes up */
+    .page > .faq-block::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 500px; width: 100vw; left: calc(50% - 50vw); z-index: -1; pointer-events: none;
+        background-image: linear-gradient(rgba(242,242,239,.063) 1px, transparent 1px), linear-gradient(90deg, rgba(242,242,239,.063) 1px, transparent 1px); background-size: 40px 40px; background-attachment: fixed;
+        -webkit-mask: linear-gradient(#000 30%, transparent 100%); mask: linear-gradient(#000 30%, transparent 100%); }
+    .page > * { position: relative; z-index: 1; }
+    .page > .handback { z-index: 2; }
+    .page > .faq-block, .page > .dn-sec { z-index: 3; }   /* above the hand-back's stage, which starts 500px early and would cover their bottom edge */   /* the FAQ stays above the hand-back's stage, which starts 500px up beneath it */
+    .page > .light { z-index: 3; }   /* the light ending overlaps the hand-back's last 600px and must stay on top of its white stage */
+    /* ───────── Edit beat: three agents backspace and retype the copy, one drags the prototype away, one drags the next visual in ───────── */
+    .stage-visual { position: absolute; left: 45vw; top: calc(50% + 30px); translate: 0 -50%; width: calc(55vw - 40px); z-index: 3; visibility: hidden; will-change: transform; }
+    .stage-visual .board-box { position: relative; width: min(100%, (84vh - 30px) * 4200 / 3200); margin: 0 auto; aspect-ratio: 4200 / 3200; }   /* fills the height, never wider than the space right of the text */
+    .stage-visual .board-box dev-demo { position: absolute; inset: 0; }
+    .board-cursors { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
+    .stage-visual { pointer-events: auto; }   /* visitors can pick up and move the screens */
+    .board-cursors .bw { position: absolute; left: 0; top: 0; z-index: 2; will-change: transform; opacity: 0; }   /* cursors above the palettes and outlines */
+    .board-cursors .bw svg { position: absolute; left: -2px; top: -2px; width: 18px; height: 18px; overflow: visible; }
+    .board-cursors .bw path { fill: var(--c); stroke: #121212; stroke-width: 1.2; stroke-linejoin: round; }
+    .board-cursors .bw span { position: absolute; left: 12px; top: 14px; padding: 2px 7px; border-radius: 4px 10px 10px 10px; background: var(--c); color: #fff;
+                              font: 500 11px/15px var(--landing-font); white-space: nowrap; }
+    /* what an agent is working on: its selection outline, a typing indicator on its tag, and a fill palette for colour picks */
+    .board-cursors .bsel { position: absolute; left: 0; top: 0; border: 1.5px solid var(--c); border-radius: 2px; opacity: 0; will-change: transform; }
+    .board-cursors .bsel::after { content: ''; position: absolute; width: 5px; height: 5px; right: -3.5px; bottom: -3.5px; background: #fff; border: 1.5px solid var(--c); }
+    .board-cursors .bw .dots { display: none; margin-left: 5px; }
+    .board-cursors .bw.typing .dots { display: inline-flex; gap: 2px; vertical-align: 1px; }
+    .board-cursors .bw .dots b { width: 3px; height: 3px; border-radius: 50%; background: currentColor; animation: tdot 1s ease-in-out infinite; }
+    .board-cursors .bw .dots b:nth-child(2) { animation-delay: .15s; } .board-cursors .bw .dots b:nth-child(3) { animation-delay: .3s; }
+    @keyframes tdot { 0%, 60%, 100% { opacity: .35; transform: none; } 30% { opacity: 1; transform: translateY(-2px); } }
+    .board-cursors .bpal { position: absolute; left: 0; top: 0; display: flex; gap: 6px; padding: 7px; border-radius: 9px; background: #1d1d1c; border: 1px solid rgba(242,242,239,.12);
+                           box-shadow: 0 8px 24px rgba(0,0,0,.45); opacity: 0; transform-origin: 0 0; transition: opacity .14s; will-change: transform; }
+    .board-cursors .bpal i { width: 15px; height: 15px; border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.14); }
+    .board-cursors .bpal i.on { outline: 1.5px solid #f2f2ef; outline-offset: 2px; }
+    .stage-copy .ln .caret { display: inline-block; width: 2px; height: .9em; margin-left: 2px; vertical-align: -.08em; background: var(--c, #f2f2ef); animation: caret 1s steps(1) infinite; }
+    @keyframes caret { 50% { opacity: 0; } }
+    #stageDemo dev-demo { display: block; will-change: transform; }
+</style>
+<link rel="stylesheet" href="/design-proposals/carbon-for-designers/demos/dev-fonts.css">
+<script defer src="/webmcp.js"></script>
+<!-- Lenis smooth scroll for the whole page: wheel and trackpad input glides instead of stepping -->
+<script src="https://cdn.jsdelivr.net/npm/lenis@1.1.13/dist/lenis.min.js"></script>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+
+<div class="grid-overlay"><div class="g12"><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div></div></div>
+
+<header class="nav">
+    <a class="logo" href="/" aria-label="Carbon home"><img class="nav-wordmark" src="/design-proposals/carbon-for-designers/wordmark.svg" width="1320" height="240" alt=""></a>
+    <nav class="nav-links"><a href="/design-workspace">Workspace</a><a href="/docs">Docs</a><a href="/changelog">Changelog</a></nav>
+    <div class="nav-cta"><a class="btn btn-solid" href="/download">Download</a></div>
+</header>
+
+<div class="reveal" id="reveal">
+<div id="design-demo" tabindex="-1"></div>
+<section class="hero" id="hero">
+    <div class="hero-inner" id="heroInner">
+        <h1 class="headline" id="headline">
+            <span class="line">Carbon is <span class="swap" id="swap"><span class="w-life">life</span><span class="w-design">design</span></span></span>
+        </h1>
+        <canvas id="molecule"></canvas>
+        <div class="hero-foot">
+            <div class="tag">Free for designers <span class="beta">Beta</span></div>
+            <div>
+                <p>A design canvas built for AI's, designed by your prompts. Design and code in one place.</p>
+                <div class="actions"><a class="btn btn-solid" href="/download/macos">Download for macOS</a><a class="btn btn-line" href="#design-demo">See it in action</a></div>
+            </div>
+        </div>
+    </div>
+    <canvas class="hill" id="hill"></canvas>
+    <div class="dark-scene" id="darkScene">
+        <div class="xgrid" id="xgrid"></div>   <!-- the crosshair grid: under the headline, the orbs and the prototype -->
+        <h2 class="build"><span class="mask"><span class="line">Design <span class="swap2" id="swap2"><span class="w-a">anything</span><span class="w-b">with agents</span></span></span></span></h2>
+        <div class="orbit" id="orbit">
+            <div class="orb-stage" id="orbStage">
+                <canvas id="orbStrings"></canvas>
+                <svg class="orb-pulse" id="orbPulse"></svg>
+                <div class="orb-disc orb-hub" aria-hidden="true"></div>
+            </div>
+        </div>
+        <!-- The full product demo: the onboarding.canvas design workspace from carbonhq.sh/design-workspace's hero, drawn in after the crosshair pass -->
+        <div class="stage-copy" id="stageCopy"><h2 class="statement"><b class="ln" data-a="You're the director." data-b="Change a token,">You're the director.</b><br><b class="ln" data-a="Your agents, the designers." data-b="repaint the screen,">Your agents, the designers.</b><br><span class="ln" data-a="All in one studio." data-b="every linked layer follows.">All in one studio.</span></h2></div>
+        <!-- the next visual, dragged in by an agent: Carbon's launch board (every size, from carbonhq.sh/design-workspace) with agents
+             editing the headline, colours, background and button live while every size follows; loops -->
+        <div class="stage-visual" id="stageVisual"><div class="board-box"><dev-demo id="boardDemo" src="/design-proposals/carbon-for-designers/demos/board.html"></dev-demo><div class="board-cursors" id="boardCursors"></div></div></div>
+        <div class="stage-demo" id="stageDemo"><dev-demo mount="/design-proposals/carbon-for-designers/vendor/canvas-demo.js" style="width:100%"></dev-demo></div>
+        <div class="xh" id="xh" aria-hidden="true"></div>
+    </div>
+</section>
+</div>
+
+<main class="page">
+
+
+    <!-- Feature showcase: back to code, three canvas features (wording from carbonhq.sh/design-workspace's notes and FAQ), and talking to sessions from any app -->
+    <section class="block wrap">
+        <h2 class="statement rise"><b>Design to code in one click.</b><br>Developer notes and design canvas, <b>no more alt+tab.</b></h2>
+
+        <div class="fs-wide rise">
+            <dev-demo id="switchDemo" upscale src="/design-proposals/carbon-for-designers/demos/switch.html"></dev-demo>
+        </div>
+
+        <div class="fs-row rise">
+            <div class="fs-grid">
+                <div class="fs-card">
+                    <div class="fs-vis" data-run="pinLogo">
+                        <div class="fx-site"><span class="fx-flabel">Landing · Desktop</span>
+                            <header class="fx-head"><div class="fx-logo" data-el="logo"></div><nav><span data-el="link"></span><span>Shop</span><span>About</span></nav><b>Subscribe</b></header>
+                            <div class="fx-hero"><h4 data-el="head"></h4><div class="fx-art" data-el="art"></div></div>
+                        </div>
+                        <div class="fx-ov"></div>
+                    </div>
+                    <div class="fs-txt"><b>Point and say.</b>Drop a pin or highlight any element and prompt your changes direct to the canvas.</div>
+                </div>
+                <div class="fs-card">
+                    <div class="fs-vis" data-run="tokDrop"><dev-demo crop css="/design-proposals/carbon-for-designers/demos/dw.css" src="/design-proposals/carbon-for-designers/demos/tokens.html"></dev-demo><div class="fx-ov"></div></div>
+                    <div class="fs-txt"><b>Start from your DESIGN.md.</b>One drag-in and you're working with your design system.</div>
+                </div>
+                <div class="fs-card">
+                    <div class="fs-vis" data-run="sizeResize"><dev-demo crop src="/design-proposals/carbon-for-designers/demos/board.html"></dev-demo><div class="fx-ov"></div></div>
+                    <div class="fs-txt"><b>Every size, one board.</b>Dynamic resizing from a quick drag, so you never miss a frame.</div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Design notes from the canvas (copy and figures from carbonhq.sh/design-workspace; the site marks the three stories and the figures as illustrative).
+         Spread out on the page's grid: figures as circles (number inside, label beside), notes as comment rectangles (name and picture at the bottom) -->
+    <section class="block wrap dn-sec">
+        <h2 class="statement rise dn-head"><b>Design notes</b> from the canvas</h2>
+        <div class="dn-spread rise">
+            <div class="dn-note" data-n="Noah Bennett" data-a="sample-noah" data-c="#d97757" style="left:2.6%;top:102px"><p>I circled the checkout button and pinned a note about the spacing. My agent got the screenshot with the exact spot I meant.</p></div>
+            <div class="dn-fig" style="left:calc(50% - 92px);top:130px"><div class="dn-ring">2.4k</div><div class="dn-l">Monthly active users</div></div>
+            <div class="dn-note" data-n="Sam Rivera" data-a="sample-sam" data-c="#a259ff" style="left:30.48%;top:378px"><p>I pulled our colors in from DESIGN.md. When I changed the accent, I could see it on every checkout screen that used it.</p></div>
+            <div class="dn-note" data-n="Lucas Huang" data-a="lucas-huang" data-c="#8a9aff" style="left:43.56%;top:0px"><p>I can atest it’s a game changer</p></div>
+            <div class="dn-note" data-n="Theo Martin" data-a="sample-theo" data-c="#1f9d6a" style="left:73.56%;top:235px"><p>I put the phone and tablet layouts side by side. That’s how I spotted the headline wrapping to three lines on the phone.</p></div>
+            <div class="dn-row"><div class="dn-fig"><div class="dn-ring">220k</div><div class="dn-l">Pull requests merged</div></div><div class="dn-fig"><div class="dn-ring">86k</div><div class="dn-l">Agent sessions run</div></div><div class="dn-fig"><div class="dn-ring">6.8k</div><div class="dn-l">Total downloads</div></div></div>
+        </div>
+    </section>
+
+    <!-- FAQ (questions and answers from carbonhq.sh/design-workspace): pinned to a drawing of the Design workspace.
+         Each pin's bubble shows its question; clicking it opens the answer as a comment. -->
+    <section class="block wrap faq-block">
+        <div class="faq rise">
+            <h2>Frequently asked questions</h2>
+            <div class="fq-cv" id="faqCanvas">
+                <dev-demo class="fq-parts" src="/design-proposals/carbon-for-designers/demos/faq-parts.html"></dev-demo>
+            </div>
+        </div>
+    </section>
+
+    <!-- Hand-back: the gradient sinks back to the top and the page returns to white -->
+    <div class="handback" id="handback"><div class="hb-stage"><canvas class="hill" id="hill2"></canvas></div></div>
+
+    <div class="light">
+        <!-- Get started -->
+        <section class="start" id="startPin">
+            <div class="start-stage">
+                <h2 class="start-lines" id="startLines">Your agents. Your subscriptions. Mix and match freely. Get started.</h2>
+                <div class="start-side left" id="sideL" aria-hidden="true"><span>Your agents.</span><span>Your subscriptions.</span></div>
+                <div class="start-side right" id="sideR" aria-hidden="true"><span>Mix and</span><span>match freely.</span></div>
+                <canvas class="start-cv" id="startCv"></canvas>
+            <section class="ways g12" id="ways">
+                <div class="way way-primary">
+                    <h3>Download the app</h3>
+                    <p>Every agent, every project, one window.</p>
+                    <div class="act"><a class="btn btn-solid btn-lg" href="/download/macos">Download for macOS</a></div>
+                </div>
+                <div class="way">
+                    <h3>Install the CLI</h3>
+                    <p>Keep your agents running while you design</p>
+                    <div class="act">
+                        <button type="button" class="btn btn-outline btn-lg" id="copyCli">Copy install command</button>
+                    </div>
+                </div>
+                <div class="way">
+                    <h3>Get the newsletter</h3>
+                    <p>New releases, workflows, and sneak peeks</p>
+                    <div class="act">
+                        <input id="mailWebsite" name="website" type="text" autocomplete="off" hidden>
+                        <form class="mail" id="mailForm" action="/api/newsletter" method="post" toolname="subscribe_carbon_newsletter" tooldescription="Fill in the Carbon newsletter signup for the user to review and submit.">
+                            <div class="mail-row"><input id="mailIn" name="email" type="email" autocomplete="email" maxlength="254" placeholder="you@studio.com" aria-label="Email address" aria-describedby="mailHint" toolparamdescription="Email address to receive Carbon product updates." required><button type="submit" class="btn btn-outline btn-lg">Subscribe</button></div>
+                        </form>
+                        <small class="hint" id="mailHint" role="status"></small>
+                    </div>
+                </div>
+            </section>
+            </div>
+        </section>
+
+
+        <!-- Footer -->
+        <footer class="footer">
+            <div class="top g12">
+                <div class="big">
+                    <h2>Keep up with Carbon</h2>
+                    <nav class="pills"><a class="pill-o" href="https://www.linkedin.com/company/carbonhq-global/">LinkedIn <span>↗</span></a><a class="pill-o" href="/#newsletter">Newsletter <span>@</span></a><a class="pill-o" href="https://x.com/carbonhq_">X <span>↗</span></a></nav>
+                </div>
+                <nav class="links"><a href="/docs">Docs</a><a href="/llms.txt">llms.txt</a><a href="https://github.com/carbonhq-labs/ade">GitHub</a></nav>
+            </div>
+            <div class="mark"><canvas class="wordmark" id="wordmark" width="1320" height="240" role="img" aria-label="Carbon"></canvas></div>
+            <div class="bottom" id="footBottom"><span>©2026 — Carbon</span><span>Design and code in one place</span><span>Free and open source</span></div>
+        </footer>
+    </div>
+</main>
+
+<script>
+    // ── Smooth scroll (Lenis): it moves the real page scroll, so sticky sections and scroll listeners keep working ──
+    const lenis = window.Lenis ? new Lenis({ lerp: .1, smoothWheel: true, wheelMultiplier: 1 }) : null;
+    window.lenis = lenis;                                       // the crosshair sequence (a module script) pauses it while reversing
+    if (lenis) (function raf(time) { lenis.raf(time); requestAnimationFrame(raf); })(performance.now());
+
+    // ── Word swap on first scroll (swaps back at the very top) ──
+    const swap = document.getElementById('swap');
+    const hero = document.getElementById('hero');
+    const words = { life: swap.querySelector('.w-life'), design: swap.querySelector('.w-design') };
+    function sizeSwap() { swap.style.width = (hero.classList.contains('swapped') ? words.design : words.life).offsetWidth + 'px'; }
+    document.fonts.ready.then(sizeSwap); sizeSwap();
+    addEventListener('resize', sizeSwap);
+
+    // ── Gradient reveal + slight parallax on the pinned hero ──
+    const inner = document.getElementById('heroInner');
+    const reveal = document.getElementById('reveal');
+    const hill = document.getElementById('hill');
+    const hill2 = document.getElementById('hill2');
+    const handback = document.getElementById('handback');
+    const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+    const lerp = (a, b, k) => a + (b - a) * k;
+    // Values measured from the reference demo (annnimate "Gradient Reveal"), 1512 × 686 screen:
+    //  • 58 bands, each the same hill drawn shorter; the dark core is 42% of the outer band's height
+    //  • at rest the outer band peaks at 64% of the screen height; it grows as 0.636 + 3.66·p^1.7 screens (p = scroll / screen height)
+    //  • hill width (sigma) 0.307 of the screen width at rest, widening with scroll; profile exp(-(d/sigma)^n), n from 1.75
+    //  • CSS blur on the whole canvas: 28px at rest, growing to ~38px as it fills
+    // Colour ramp, outer band to core (first stop is our page white so it blends)
+    // Earth's horizon seen from orbit: pale haze, a luminous band of #8a9aff at full strength,
+    // then saturated deep blue that drops through navy into the black of space
+    const RAMP = [[255, 255, 255], [236, 241, 255], [205, 216, 255], [160, 178, 255], [138, 154, 255], [92, 112, 240],
+                  [52, 70, 190], [28, 40, 120], [18, 24, 64], [16, 17, 34], [18, 18, 18]];
+    function rampAt(t) {
+        const f = clamp(t) * (RAMP.length - 1), i = Math.min(RAMP.length - 2, f | 0), k = f - i;
+        return RAMP[i].map((v, j) => Math.round(lerp(v, RAMP[i + 1][j], k)));
+    }
+    const BANDS = 58, CORE = .42, OVER = 140, RES = .5;   // canvas drawn at half resolution; the blur hides it
+    let p = 0, p2 = 1.35;
+
+    // Draws the hill at progress p onto a canvas (used for the reveal and, mirrored, for the hand-back)
+    function drawHill(hill, p) {
+        const hctx = hill.getContext('2d');
+        const cw = hill.clientWidth, ch = hill.clientHeight;          // CSS px, includes the 140px overhang
+        const W = Math.round(cw * RES), H = Math.round(ch * RES);
+        if (hill.width !== W || hill.height !== H) { hill.width = W; hill.height = H; }
+        const vw = cw - OVER * 2, vh = ch - OVER * 2;
+        // blur capped at ~40px (the most measured in the reference), so it never spreads past the
+        // 140px overhang and lets the white page glow through at the edges; none once fully dark
+        const qb = Math.min(.6, Math.max(0, p - .2));
+        hill.style.filter = p >= 1.3 ? 'none' : `blur(${(28 + 33 * qb * qb).toFixed(1)}px)`;
+        hctx.setTransform(RES, 0, 0, RES, 0, 0);
+        hctx.clearRect(0, 0, cw, ch);
+        // Starts hidden: same growth curve as the reference, minus its resting height,
+        // so the hill begins just below the screen and rises from the first scroll
+        const peakH = vh * (-.12 + 3.66 * Math.pow(p, 1.7));
+        const q = Math.max(0, p - .2);                    // where the reference would be for width, profile and blur
+        const sigma = vw * (.307 + .36 * q);
+        const n = 1.75 + 1.2 * Math.min(q, 1);
+        const base = OVER + vh, cx = cw / 2;
+        for (let k = 0; k < BANDS; k++) {
+            const t = k / (BANDS - 1), hk = peakH * (1 - (1 - CORE) * t);
+            const [r, g, b] = rampAt(t);
+            hctx.fillStyle = `rgb(${r},${g},${b})`;
+            hctx.beginPath(); hctx.moveTo(0, ch);
+            for (let x = 0; x <= cw + 8; x += 8) hctx.lineTo(x, base - hk * Math.exp(-Math.pow(Math.abs(x - cx) / sigma, n)));
+            hctx.lineTo(cw, ch); hctx.closePath(); hctx.fill();
+        }
+        // the last stretch goes fully solid, so the hand-over to the next section has no seam
+        const solid = clamp((p - 1.15) / .15);
+        if (solid > 0) { hctx.fillStyle = `rgba(18,18,18,${solid})`; hctx.fillRect(0, 0, cw, ch); }
+    }
+
+    const swap2 = document.getElementById('swap2');
+    function sizeSwap2() { swap2.style.width = swap2.querySelector(hero.classList.contains('agents-on') ? '.w-b' : '.w-a').offsetWidth + 'px'; }
+    document.fonts.ready.then(sizeSwap2); addEventListener('resize', sizeSwap2);
+
+    let ticking = false;
+    function onScroll() {
+        const y = scrollY, vh = innerHeight;
+        const on = y > 4;
+        if (on !== hero.classList.contains('swapped')) { hero.classList.toggle('swapped', on); sizeSwap(); }
+        // the hill starts rising after 0.4 screens of scroll; fully dark 1.3 screens after that
+        const span = reveal.offsetHeight - vh;
+        const lead = vh * .4;               // a short hold first, so the life → design swap is seen clearly
+        p = clamp((y - lead) / vh, 0, 1.35);
+        inner.style.transform = `translateY(${-Math.min(y, span) * .05}px) scale(${1 - Math.min(p, 1) * .05})`;
+        if (reveal.getBoundingClientRect().bottom > 0) drawHill(hill, p);
+        // hand-back: starts fully dark when its stage reaches the top, sinks back over 1.35 screens
+        const hb = handback.getBoundingClientRect();
+        p2 = 1.35 - clamp(-hb.top / vh, 0, 1.35);
+        if (hb.top < vh && hb.bottom > 0) drawHill(hill2, p2);
+        // trigger the text right as the screen is fully dark (reference: just after full dark)
+        hero.classList.toggle('dark-on', y >= lead + vh * 1.3);
+        // a further 0.6 screens on: "anything" → "with agents" and the orbit animates in
+        const agents = y >= lead + vh * 1.9;
+        hero.classList.toggle('mark-on', y >= lead + vh * 2.55);            // a further scroll: the crosshair pass, then the product demo
+        hero.classList.toggle('edit-on', y >= lead + vh * 4.3);             // further still: the agents retype the copy and swap the visual
+        const sd = document.getElementById('stageDemo');
+        if (sd) { const over = Math.max(0, sd.offsetHeight + 150 + 40 - vh), k = clamp((y - (lead + vh * 3.25)) / (vh * .9));
+                  sd.style.transform = `translateY(${(-over * k).toFixed(1)}px)`; }   // the rest of the window comes into view
+        if (agents !== hero.classList.contains('agents-on')) { hero.classList.toggle('agents-on', agents); sizeSwap2(); }
+        ticking = false;
+    }
+    const queue = () => { if (!ticking) { ticking = true; requestAnimationFrame(onScroll); } };
+    addEventListener('scroll', queue, { passive: true });
+    addEventListener('resize', queue);
+    onScroll();
+</script>
+
+<script>
+    // ── Nav turns light once the page is dark ──
+    function navTone() {
+        const vh = innerHeight;
+        const hb = handback.getBoundingClientRect();
+        const pastReveal = scrollY >= vh * .4 + vh * .85;
+        const backToLight = hb.top <= 0 && (1.35 - clamp(-hb.top / vh, 0, 1.35)) < .35;
+        const onLight = hb.bottom <= 68;
+        document.body.classList.toggle('nav-dark', pastReveal && !backToLight && !onLight);
+        document.body.classList.toggle('grid-on', scrollY >= vh * .4 + vh * 2.55 && hb.top > 0);   // grid background: from the crosshair pass until the hand-back's stage reaches the top (the FAQ keeps its grid, fading out over the stage)
+    }
+    addEventListener('scroll', navTone, { passive: true }); navTone();
+
+
+    // ── Orbit under "Build anything" (1:1 with Velox "Orbiting Icons", measured) ──
+    //  • stage 720 × 400, hub 104px at its centre; satellites 84px on an ellipse centred (360, 216), radii 196 × 114
+    //  • satellite scale 0.74 at the back → 1.08 at the front (0.909 + 0.168·sin a); turns clockwise at 0.29 rad/s
+    //  • every 4.5s the satellite coming round the lower right (~55°) becomes active: its name fades in beside it and a
+    //    comet (24 dashes, 6.85px long, 6.25px apart, red → #d9d9d9) runs from the hub's edge down the string and round the disc at 280px/s
+    (() => {
+        const orbit = document.getElementById('orbit'), stage = document.getElementById('orbStage');
+        const strings = document.getElementById('orbStrings'), pulse = document.getElementById('orbPulse');
+        const NS = 'http://www.w3.org/2000/svg';
+        const CX = 360, CY = 216, RX = 196, RY = 114, HUB = { x: 360, y: 200, r: 52 }, BASE = 84;
+        const ICON = {   // stand-in marks, to be swapped for real logos
+            Claude: '<g stroke="#e7815f" stroke-width="2.2" stroke-linecap="round">' + [0, 30, 60, 90, 120, 150].map(a => `<line x1="12" y1="2.5" x2="12" y2="21.5" transform="rotate(${a} 12 12)"/>`).join('') + '</g>',
+            Codex: '<rect x="2" y="4" width="20" height="16" rx="5" fill="#6b7cff"/><path d="M7 9.5l3 2.5-3 2.5M12 15h5" stroke="#fff" stroke-width="1.8" fill="none" stroke-linecap="round"/>',
+            Mistral: '<rect x="1.0" y="1.0" width="4.4" height="4.4" fill="#ffd800"/><rect x="18.6" y="1.0" width="4.4" height="4.4" fill="#ffd800"/><rect x="1.0" y="5.4" width="4.4" height="4.4" fill="#ffaf00"/><rect x="5.4" y="5.4" width="4.4" height="4.4" fill="#ffaf00"/><rect x="14.2" y="5.4" width="4.4" height="4.4" fill="#ffaf00"/><rect x="18.6" y="5.4" width="4.4" height="4.4" fill="#ffaf00"/><rect x="1.0" y="9.8" width="4.4" height="4.4" fill="#ff8205"/><rect x="5.4" y="9.8" width="4.4" height="4.4" fill="#ff8205"/><rect x="9.8" y="9.8" width="4.4" height="4.4" fill="#ff8205"/><rect x="14.2" y="9.8" width="4.4" height="4.4" fill="#ff8205"/><rect x="18.6" y="9.8" width="4.4" height="4.4" fill="#ff8205"/><rect x="1.0" y="14.2" width="4.4" height="4.4" fill="#fa500f"/><rect x="9.8" y="14.2" width="4.4" height="4.4" fill="#fa500f"/><rect x="18.6" y="14.2" width="4.4" height="4.4" fill="#fa500f"/><rect x="1.0" y="18.6" width="4.4" height="4.4" fill="#e10500"/><rect x="18.6" y="18.6" width="4.4" height="4.4" fill="#e10500"/>',
+            Pi: '<g transform="scale(.03)" fill="#7c3aed"><path fill-rule="evenodd" d="M165.29 165.29H517.36V400H400V517.36H282.65V634.72H165.29ZM282.65 282.65V400H400V282.65Z"/><path d="M517.36 400H634.72V634.72H517.36Z"/></g>',
+            Gemini: '<path d="M12 1C12.6 7 17 11.4 23 12C17 12.6 12.6 17 12 23C11.4 17 7 12.6 1 12C7 11.4 11.4 7 12 1Z" fill="#4f8dff"/>',
+        };
+        const sats = Object.keys(ICON).map((name, i) => {
+            const el = document.createElement('button'); el.type = 'button'; el.className = 'orb-disc'; el.setAttribute('aria-label', name);
+            el.style.width = el.style.height = BASE + 'px';
+            el.innerHTML = `<svg viewBox="0 0 24 24">${ICON[name]}</svg>`;
+            const lab = document.createElement('div'); lab.className = 'orb-name'; lab.textContent = name;
+            stage.append(el, lab);
+            const s = { name, el, lab, a0: -Math.PI / 2 + i / 5 * Math.PI * 2 };
+            el.addEventListener('pointerenter', () => { hovered = s; setActive(s); });
+            el.addEventListener('pointerleave', () => { if (hovered === s) hovered = null; since = performance.now(); });
+            return s;
+        });
+        const dashes = Array.from({ length: 24 }, (_, i) => {
+            const p = document.createElementNS(NS, 'path'), k = i / 23;
+            // horizon blue #8a9aff at the head, fading into the dark (#121212) at the tail
+            p.style.stroke = `rgb(${Math.round(138 + (18 - 138) * k)},${Math.round(154 + (18 - 154) * k)},${Math.round(255 + (18 - 255) * k)})`;
+            pulse.append(p); return p;
+        });
+        // Halftone globes in the style of the Peri "Halftone globe" icon (peri-app/menu-bar-styles):
+        // dots sit on the ball's surface (Fibonacci points) and turn with it in true 3D, the far side is hidden,
+        // and each dot swells where the light hits: r ∝ (0.01 + 0.034·max(0, n·LIGHT)) · (0.45 + 0.55·z), tilt 0.5, light (-.45, .6, .66).
+        // The logo is a decal facing the viewer: dots passing through it take the logo's ink, so it reads while the ball turns.
+        const GN = 420, GLOBE = Array.from({ length: GN }, (_, i) => { const y = 1 - (i + .5) / (GN / 2), r = Math.sqrt(Math.max(0, 1 - y * y)), a = i * 2.39996; return [Math.cos(a) * r, y, Math.sin(a) * r]; });
+        const TILT = .5, cT = Math.cos(TILT), sT = Math.sin(TILT), LIGHT = [-.45, .6, .66], DOTK = Math.sqrt(170 / GN);
+        const turn = (p, ang) => { const ca = Math.cos(ang), sa = Math.sin(ang), x = p[0] * ca + p[2] * sa, z = -p[0] * sa + p[2] * ca; return [x, p[1] * cT - z * sT, p[1] * sT + z * cT]; };
+        function logoMask(src) {
+            return new Promise(resolve => {
+                const N = 96, cv = document.createElement('canvas'); cv.width = cv.height = N; const img = new Image();
+                img.onload = () => { const g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0, N, N); resolve({ N, d: g.getImageData(0, 0, N, N).data }); };
+                img.onerror = () => resolve(null);
+                img.src = src;
+            });
+        }
+        function drawGlobe(g, S, ang, mask, ink) {
+            const c = S / 2, R = S * .47;
+            g.clearRect(0, 0, S, S);
+            for (const v of GLOBE) {
+                const p = turn(v, ang); if (p[2] <= .02) continue;                             // far side hidden
+                const lit = Math.max(0, p[0] * LIGHT[0] + p[1] * LIGHT[1] + p[2] * LIGHT[2]);
+                const x = c + p[0] * R, y = c - p[1] * R;
+                let r = S * (.01 + .034 * lit) * (.45 + .55 * p[2]) * DOTK * 1.45, col = ink;
+                if (mask) {                                                                     // logo decal, wrapped onto the front of the ball
+                    const u = Math.asin(p[0]) / (Math.PI / 2), w = Math.asin(-p[1]) / (Math.PI / 2), Sx = .46;
+                    if (Math.abs(u) < Sx && Math.abs(w) < Sx) {
+                        const ix = Math.min(mask.N - 1, ((u + Sx) / (2 * Sx) * mask.N) | 0), iy = Math.min(mask.N - 1, ((w + Sx) / (2 * Sx) * mask.N) | 0), o = (iy * mask.N + ix) * 4;
+                        if (mask.d[o + 3] > 90) { const sh = .55 + .45 * lit; col = `rgb(${mask.d[o] * sh | 0},${mask.d[o + 1] * sh | 0},${mask.d[o + 2] * sh | 0})`; r = Math.max(r, S * .03 * DOTK * 1.45 * (.6 + .4 * p[2])); }
+                    }
+                }
+                g.fillStyle = col; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+            }
+        }
+        const globes = [];
+        function addGlobe(el, src, size, phase) {
+            const cv = document.createElement('canvas'), px = Math.round(size * 2.2); cv.width = cv.height = px;
+            cv.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;';
+            el.replaceChildren(cv);
+            const G = { g: cv.getContext('2d'), S: px, phase, mask: null }; globes.push(G);
+            logoMask(src).then(m => G.mask = m);
+        }
+        const hubEl = stage.querySelector('.orb-hub');
+        addGlobe(hubEl, '/icon.svg', 104, 0);
+        sats.forEach((s, i) => {
+            const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="96" height="96">${ICON[s.name]}</svg>`;
+            addGlobe(s.el, 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg), BASE * 1.08, i * 1.3);
+        });
+        let spin = 0, last = performance.now(), active = null, since = 0, hovered = null, intro = 0;
+        const DWELL = 4500, SPEED = .29 / 1000, PULSE = 280 / 1000, PERIOD = 6.85 + 482.1;
+        function setActive(s) { if (active === s) return; active = s; since = performance.now(); }
+        function place(s) {
+            const a = s.a0 + spin, sc = .815 + .265 * Math.sin(a);   // back 0.55 (smaller than the reference's 0.74) → front 1.08
+            return { a, sc, x: CX + Math.cos(a) * RX, y: CY + Math.sin(a) * RY, r: BASE / 2 * sc };
+        }
+        function frame(now) {
+            const dt = Math.min(50, now - last); last = now;
+            const heroEl = document.getElementById('hero');
+            // intro 0 → 1 when "with agents" arrives (back to 0 on scrolling up): satellites fly out from the hub one after another
+            intro = Math.max(0, Math.min(1, intro + (heroEl.classList.contains('agents-on') ? 1 : -1.6) * dt / 1300));
+            if (heroEl.classList.contains('dark-on')) {
+                stage.style.transform = `scale(${orbit.clientWidth / 720})`;
+                spin += dt * SPEED;
+                const P = new Map(sats.map(s => [s, place(s)]));
+                if (!hovered && (!active || now - since > DWELL)) {
+                    let best = null, bd = 9;
+                    sats.forEach(s => { if (s === active) return;
+                        const d = Math.abs(Math.atan2(Math.sin(P.get(s).a - .96), Math.cos(P.get(s).a - .96)));   // ~55°, lower right
+                        if (d < bd) { bd = d; best = s; } });
+                    setActive(best);
+                }
+                const easeOutBack = k => 1 + 2.2 * Math.pow(k - 1, 3) + 1.2 * Math.pow(k - 1, 2);
+                sats.forEach((s, i) => {
+                    const p0 = P.get(s);
+                    const ki = Math.max(0, Math.min(1, (intro - .2 - i * .1) / .4)), e = ki ? easeOutBack(ki) : 0, ep = 1 - Math.pow(1 - ki, 3);
+                    const p = { ...p0, x: HUB.x + (p0.x - HUB.x) * ep, y: HUB.y + (p0.y - HUB.y) * ep, sc: p0.sc * e };
+                    s.el.style.opacity = ki ? 1 : 0;
+                    s.el.style.transform = `translate(${p.x - BASE / 2}px, ${p.y - BASE / 2}px) scale(${p.sc})`;
+                    s.el.style.zIndex = Math.round(p.sc * 100);
+                    s.el.classList.toggle('front', s === active || p.sc > 1);
+                    s.pt = p; s.k = ki;
+                    const left = p.x < CX; s.lab.classList.toggle('left', left); s.lab.classList.toggle('on', s === active && intro >= 1);
+                    const lw = s.lab.offsetWidth;
+                    s.lab.style.left = (left ? p.x - p.r - 9 - lw : p.x + p.r + 9) + 'px'; s.lab.style.top = (p.y - 9) + 'px';
+                });
+                // comet: hub edge → down the string → round the active disc (clockwise)
+                // strings in halftone: dots from the hub's edge to the disc's edge, shrinking with distance (the disc's depth)
+                const sc = orbit.clientWidth / 720, dpr = Math.min(2, devicePixelRatio || 1), cw = Math.round(720 * sc * dpr);
+                if (strings.width !== cw) { strings.width = cw; strings.height = Math.round(400 * sc * dpr); }
+                const sg = strings.getContext('2d'); sg.setTransform(sc * dpr, 0, 0, sc * dpr, 0, 0); sg.clearRect(0, 0, 720, 400);
+                sg.fillStyle = '#8b8e9c'; sg.beginPath();
+                sats.forEach(s => { if (!s.k) return;
+                    const p = s.pt, dx = p.x - HUB.x, dy = p.y - HUB.y, L = Math.hypot(dx, dy); if (L < 1) return;
+                    const a0 = HUB.r + 4, a1 = L - p.r - 4;
+                    for (let d = a0; d <= a1; d += 6.5) {
+                        const t = (d - a0) / Math.max(1, a1 - a0), r = 1.25 * (1 + (p.sc / Math.max(.01, s.k) - 1) * t) * s.k;
+                        const x = HUB.x + dx / L * d, y = HUB.y + dy / L * d;
+                        if (r > .25) { sg.moveTo(x + r, y); sg.arc(x, y, r, 0, Math.PI * 2); }
+                    }
+                });
+                sg.fill();
+                globes.forEach(G => drawGlobe(G.g, G.S, now / 18000 * Math.PI * 2 + G.phase, G.mask, '#f1f1f4'));
+                pulse.style.opacity = intro >= 1 ? 1 : 0;
+                if (active && intro >= 1) {
+                    const p = P.get(active), dx = p.x - HUB.x, dy = p.y - HUB.y, L = Math.hypot(dx, dy), ux = dx / L, uy = dy / L;
+                    const sx = HUB.x + ux * HUB.r, sy = HUB.y + uy * HUB.r, rr = p.r + .5, ex = p.x - ux * rr, ey = p.y - uy * rr;
+                    const ang = Math.atan2(ey - p.y, ex - p.x), pt = k => `${(p.x + Math.cos(ang + k * Math.PI / 2) * rr).toFixed(2)} ${(p.y + Math.sin(ang + k * Math.PI / 2) * rr).toFixed(2)}`;
+                    const d = `M${sx.toFixed(2)} ${sy.toFixed(2)}L${ex.toFixed(2)} ${ey.toFixed(2)}` + [1, 2, 3, 4].map(k => `A${rr.toFixed(2)} ${rr.toFixed(2)} 0 0 1 ${pt(k)}`).join('');
+                    const head = ((now - since) * PULSE) % PERIOD;
+                    dashes.forEach((el, i) => { el.setAttribute('d', d); el.style.strokeDashoffset = (-(head - i * 6.25)).toFixed(2) + 'px'; el.style.opacity = 1; });
+                }
+            }
+            requestAnimationFrame(frame);
+        }
+        requestAnimationFrame(frame);
+    })();
+
+    // ── Dev-site demos: <dev-demo src="/design-proposals/carbon-for-designers/demos/x.html"> loads the copied markup into a shadow root with the dev site's CSS ──
+    customElements.define('dev-demo', class extends HTMLElement {
+        async connectedCallback() {
+            if (this.shadowRoot) return;
+            const root = this.attachShadow({ mode: 'open' });
+            // mount="…js": Carbon's real React component, bundled from the repo, rendered here on demand (mountNow)
+            if (this.hasAttribute('mount')) {
+                root.innerHTML = `<link rel="stylesheet" href="/design-proposals/carbon-for-designers/demos/dev.css"><style>[data-app-window]{background-color:#121212}</style><div class="T19VSG_variable _8Li5zG_variable _7p42bW_variable font-sans" data-theme="dark" style="color:#fff; -webkit-font-smoothing:antialiased"><div class="mount"></div></div>`;   // solid window: on the live site a backdrop sits behind it
+                this._mod = import(this.getAttribute('mount'));
+                return;
+            }
+            const html = await fetch(this.getAttribute('src')).then(r => r.text());
+            root.innerHTML = `<link rel="stylesheet" href="/design-proposals/carbon-for-designers/demos/dev.css">${this.getAttribute('css') ? `<link rel="stylesheet" href="${this.getAttribute('css')}">` : ''}<div class="T19VSG_variable _8Li5zG_variable _7p42bW_variable font-sans" data-theme="dark" style="color:#fff; -webkit-font-smoothing:antialiased">${html}</div>`;
+            if (!this.hasAttribute('crop')) { this.fit(); new ResizeObserver(() => this.fit()).observe(this); }
+            this.wireSwitch();
+            this.dispatchEvent(new CustomEvent('demo-ready', { bubbles: true }));
+        }
+        async mountNow() {
+            if (!this._mounted) { const { mount } = await this._mod; mount(this.shadowRoot.querySelector('.mount')); this._mounted = true; }
+            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));   // let React paint before measuring
+        }
+        // Their "Fit" boxes are drawn at a fixed size (e.g. 1120 × 700) and scaled down to the width available
+        fit() {
+            const w = this.clientWidth; if (!w) return;
+            // found once: once restyled, the browser rewrites the style text and the selector would stop matching
+            this._fits ??= [...this.shadowRoot.querySelectorAll('div[style*="transform-origin:top left"]')].map(el => ({ el, W: parseFloat(el.style.width), H: parseFloat(el.style.height) }));
+            this._fits.forEach(({ el: inner, W, H }) => {
+                const outer = inner.parentElement; if (!W || !H) return;
+                const k = this.hasAttribute('upscale') ? w / W : Math.min(1, w / W); outer.style.width = W * k + 'px'; outer.style.height = H * k + 'px'; inner.style.transform = `scale(${k})`;
+            });
+        }
+        // The Coding | Design switch: the radios swap which drawing shows (each grid holds Coding first, then Design)
+        wireSwitch() {
+            const root = this.shadowRoot, radios = [...root.querySelectorAll('input[type=radio][aria-label$="workspace"]')]; if (!radios.length) return;
+            const ON = ['bg-foreground/10', 'text-foreground', 'ring-1', 'ring-inset', 'ring-foreground/15'];
+            const show = design => {
+                radios.forEach(r => { const on = (r.getAttribute('aria-label') === 'Design workspace') === design; r.checked = on; ON.forEach(c => r.parentElement.classList.toggle(c, on)); });
+                root.querySelectorAll('.grid').forEach(g => { const layers = [...g.children].filter(c => /_swap/.test(c.className)); if (layers.length !== 2) return;
+                    layers.forEach((l, i) => { const vis = (i === 1) === design; vis ? l.removeAttribute('data-hidden') : l.setAttribute('data-hidden', 'true'); l.setAttribute('aria-hidden', String(!vis)); }); });
+            };
+            radios.forEach(r => r.addEventListener('change', () => show(r.getAttribute('aria-label') === 'Design workspace')));
+        }
+    });
+
+
+    // ── Feature showcase ──
+    // The Coding | Design switch: below the full-width canvas, solid, pinned 25px from the bottom of the screen while the canvas
+    // is in view, and settling 50px under it at the end (position: sticky inside the demo's own column)
+    document.addEventListener('demo-ready', e => {
+        const host = e.target, sr = host.shadowRoot, style = css => { const st = document.createElement('style'); st.textContent = css; sr.appendChild(st); };
+        if (host.id === 'switchDemo') style(`.flex.flex-col.items-center.gap-8{gap:50px!important}
+            [role=radiogroup]{order:2;position:sticky;bottom:25px;z-index:5;padding:3px;border-radius:9px;background:#232325!important;box-shadow:0 0 0 1px rgba(255,255,255,.12),0 10px 30px rgba(0,0,0,.55)}
+            [role=radiogroup] label > span{top:auto!important;bottom:100%;margin:0 0 6px!important}`);
+    });
+
+    // ── Grid overlay: press G ──
+    addEventListener('keydown', e => { if (e.key.toLowerCase() === 'g' && !/input|textarea/i.test(e.target.tagName)) document.body.classList.toggle('show-grid'); });
+
+    // ── Halftone drawings (the molecule's dot language): dot size follows a shading function ──
+    // Colour runs from the horizon blue at the top to ink at the bottom.
+    const SKY = [138, 154, 255], INK = [12, 12, 13];
+    function halftone(cv, { cell = 6, shade, intro = 1, aspect, top = SKY, bottom = INK }) {
+        const w = cv.clientWidth; if (!w) return;
+        const h = aspect ? Math.round(w / aspect) : cv.clientHeight;
+        const dpr = Math.min(2, devicePixelRatio || 1);
+        cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); if (aspect) cv.style.height = h + 'px';
+        const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h);
+        const cols = Math.ceil(w / cell), rows = Math.ceil(h / cell);
+        for (let j = 0; j < rows; j++) {
+            const v = (j + .5) / rows;
+            const col = top.map((s, k) => Math.round(s + (bottom[k] - s) * Math.min(1, v * 1.25)));
+            c.fillStyle = `rgb(${col})`; c.beginPath();
+            for (let i = 0; i < cols; i++) {
+                const off = (j & 1) * cell * .5, x = i * cell + cell / 2 + off, y = j * cell + cell / 2;
+                const k = shade(x / w, y / h, x, y);
+                // intro: dots grow in as a wave from the bottom
+                const g = Math.min(1, Math.max(0, intro * 1.6 - (1 - v) * .6));
+                const r = cell * .56 * Math.sqrt(Math.max(0, k)) * g;
+                if (r > .3) { c.moveTo(x + r, y); c.arc(x, y, r, 0, Math.PI * 2); }
+            }
+            c.fill();
+        }
+    }
+
+    const wordmarkImage = document.querySelector('.nav-wordmark');
+    const wm = document.getElementById('wordmark');
+    const mask = document.createElement('canvas'), mctx = mask.getContext('2d', { willReadFrequently: true });
+    let maskData = null, mw = 0, mh = 0;
+    function buildMask() {
+        const w = wm.clientWidth; if (!w || !wordmarkImage.naturalWidth) return;
+        mw = Math.ceil(w);
+        mh = Math.ceil(w * wordmarkImage.naturalHeight / wordmarkImage.naturalWidth);
+        mask.width = mw; mask.height = mh;
+        mctx.drawImage(wordmarkImage, 0, 0, mw, mh);
+        maskData = mctx.getImageData(0, 0, mw, mh).data;
+        // The SVG viewBox includes side bearings that the footer should skip.
+        let minX = mw, maxX = 0;
+        for (let x = 0; x < mw; x++) for (let y = 0; y < mh; y += 2) if (maskData[(y * mw + x) * 4 + 3] > 40) { if (x < minX) minX = x; if (x > maxX) maxX = x; break; }
+        const fb = document.getElementById('footBottom');
+        fb.style.setProperty('--wm-l', Math.max(0, minX) + 'px'); fb.style.setProperty('--wm-r', Math.max(0, mw - 1 - maxX) + 'px');
+    }
+    function drawWordmark(intro) {
+        if (!maskData) return;
+        halftone(wm, { cell: Math.max(5, wm.clientWidth / 210), aspect: mw / mh, intro, shade: (u, v, x, y) => {
+            const a = maskData[((Math.min(mh - 1, y | 0)) * mw + Math.min(mw - 1, x | 0)) * 4 + 3] / 255;
+            return a * (.18 + .9 * v);
+        } });
+    }
+
+
+
+    // Play the dot intro when each comes into view
+    function playIntro(el, draw) {
+        let done = false;
+        new IntersectionObserver(([e]) => {
+            if (!e.isIntersecting || done) return; done = true;
+            const t0 = performance.now();
+            (function step(now) { const k = Math.min(1, (now - t0) / 1400); draw(1 - Math.pow(1 - k, 3)); if (k < 1) requestAnimationFrame(step); })(t0);
+        }, { threshold: .25 }).observe(el);
+    }
+    function initWordmark() {
+        buildMask(); drawWordmark(0);
+        playIntro(wm, drawWordmark);
+    }
+    if (wordmarkImage.complete) initWordmark();
+    else wordmarkImage.addEventListener('load', initWordmark, { once: true });
+    let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { buildMask(); drawWordmark(1); }, 120); });
+
+    // ── Get started: dot morph, driven by the scroll ──
+    // The rippling halftone globe (surface dots turning in 3D, tilt 0.5, one turn per 12s, swelling with the light and a
+    // travelling wave: 0.45 + (½ + ½·sin((x − y)·2.6 − 5t))²). Scrolling through the held screen runs:
+    // ball (with the four lines either side) → "Get started" → three molecules (180°, 120°, 109.5°).
+    (() => {
+        const pin = document.getElementById('startPin'), cv = document.getElementById('startCv');
+        const landingFont = getComputedStyle(document.body).fontFamily;
+        const LINES = [{ t: 'Get started', c: [12, 12, 13] }];
+        const N = 1600, G = Array.from({ length: N }, (_, i) => { const y = 1 - (i + .5) / (N / 2), r = Math.sqrt(Math.max(0, 1 - y * y)), a = i * 2.39996; return [Math.cos(a) * r, y, Math.sin(a) * r]; });
+        const cT = Math.cos(.5), sT = Math.sin(.5), LT = [-.45, .6, .66], DK = Math.sqrt(170 / N) * 1.25;
+        const ease = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2, clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+        let targets = null, tw = 0, th = 0, last = performance.now();
+        // How the best scroll stories do it (Apple, GSAP "scrub" + "snap to labels", Lenis):
+        //  • scrubbed: the morph's position comes straight from the scroll (ball → line 1 → line 2 → line 3 → ball)
+        //  • a short catch-up: it trails the scroll by ~0.6s and eases in, so flicks become one smooth glide
+        //  • snap on stop: once scrolling rests, the page eases to the nearest word (or the ball), never mid-change
+        // The last beat: the dots bond into carbon's three shapes from the original reference image, one above each option:
+        // 01 linear (180°), 02 trigonal planar (120°), 03 tetrahedral (109.5°, the hero's molecule).
+        const SEQ = [-1, 0, 'mol'], STEPS = SEQ.length - 1, CATCH = .1;     // orb → "Get started" → the three molecules
+        const sideL = document.getElementById('sideL'), sideR = document.getElementById('sideR'), waysEl = document.getElementById('ways');
+        // the lines above the columns are as wide as the "Download the app" title
+        const ruleW = () => waysEl.style.setProperty('--rule-w', waysEl.querySelector('.way-primary h3').offsetWidth + 'px');
+        document.fonts.ready.then(ruleW); addEventListener('resize', ruleW);
+        const BEATS = .7; let lift = 0, molY = 0;                                                   // share of the held scroll the beats use
+        const fib = n => Array.from({ length: n }, (_, i) => { const y = 1 - (i + .5) / (n / 2), r = Math.sqrt(Math.max(0, 1 - y * y)), a = i * 2.39996; return [Math.cos(a) * r, y, Math.sin(a) * r]; });
+        const nrm = v => { const l = Math.hypot(...v); return v.map(x => x / l); };
+        const MOLS = [
+            [[1, 0, 0], [-1, 0, 0]],                                                                                   // 180°
+            [[0, 1, 0], [Math.cos(Math.PI / 6 * 7), Math.sin(Math.PI / 6 * 7), 0], [Math.cos(-Math.PI / 6), Math.sin(-Math.PI / 6), 0]],   // 120°
+            [[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]].map(nrm),                                               // 109.5°
+        ];
+        // Each molecule is the hero's molecule scaled down, re-bonded: carbon r 1 (magenta), outer atoms r .72 at 2.6 out,
+        // bonds r .3 split half magenta / half white, lit like the hero's scene, then printed in the hero's halftone:
+        // one dot per cell on offset rows, sized by darkness, magenta on carbon parts, ink on the white parts.
+        // Rendered here by tracing each cell straight into the scene (spheres and cylinders), so it's cheap enough per frame.
+        // Literally the hero scaled down, dots included: the hero prints its molecule with 7px dots at about
+        // .31 × screen height per 3.3 units, so here the dot spacing shrinks by the same factor as the molecule.
+        const UNIT = 34, REACH = 3.4;                            // CSS px per unit here, molecule radius in units
+        const MAG = [212, 19, 111], DOTINK = [12, 12, 13];
+        const KEYL = nrm([-5, 6, 6]), RIML = nrm([5, -2, -4]);
+        let CELLS = [], CELL = 2, POOL_LEN = 0, cellsFor = 0;
+        function buildCells() {
+            const heroUnit = Math.min(innerHeight * .31, innerWidth * .31 / 1.3) / 3.3;      // hero px per unit (its camera fit)
+            CELL = 7 * UNIT / heroUnit; cellsFor = innerWidth * 10000 + innerHeight;
+            const out = [], R = REACH * UNIT;
+            for (let y = -R, row = 0; y <= R; y += CELL * .866, row++) for (let x = -R + (row & 1) * CELL / 2; x <= R; x += CELL) if (x * x + y * y <= R * R) out.push([x, y]);
+            CELLS = out; POOL_LEN = CELLS.length * MOLS.length;
+        }
+        function shade(n, albedo) {                              // hemisphere + key + rim, roughly the hero's three.js lights
+            const hemi = .55 + .45 * n[1], key = Math.max(0, n[0] * KEYL[0] + n[1] * KEYL[1] + n[2] * KEYL[2]), rim = Math.max(0, n[0] * RIML[0] + n[1] * RIML[1] + n[2] * RIML[2]);
+            return clamp(albedo * (.32 * hemi + .62 * key + .12 * rim) + .04);
+        }
+        const molSpin = [0, 0, 0], molDim = [0, 0, 0]; let molHover = -1, molLast = 0, molDt = 0;
+        document.querySelectorAll('.ways .way').forEach((el, i) => {
+            el.addEventListener('pointerenter', () => molHover = i); el.addEventListener('pointerleave', () => { if (molHover === i) molHover = -1; });
+        });
+        function molPool(W, H, t) {
+            molDt = molLast ? Math.min(.05, t - molLast) : 0; molLast = t;
+            // centres over the three option columns (thirds of the 12-column grid), low in the held screen
+            const dpr = W / innerWidth, vw = innerWidth, mg = Math.min(40, Math.max(20, vw * .03)), cw = Math.min(vw, 1440) - 2 * mg, x0 = (vw - Math.min(vw, 1440)) / 2 + mg;
+            if (cellsFor !== innerWidth * 10000 + innerHeight) buildCells();
+            const cy = H / 2 + ((molY || innerHeight / 2) * dpr - H / 2) * lift, pool = [];   // forms level with "Get started", then glides to the group's centred spot
+            MOLS.forEach((dirs, mi) => {
+                const cx = (x0 + cw * (mi * 2 + 1) / 6) * dpr;
+                // the hero's tilt (holder rotated .55 / -.7) and a slow spin of its own
+                molSpin[mi] += molDt * (.28 + mi * .05) * (molHover === mi ? 3.2 : 1);     // hovered option: its molecule spins up
+                const dim = molHover >= 0 && molHover !== mi ? 1 : 0;                         // the others step back
+                molDim[mi] += (dim - molDim[mi]) * Math.min(1, molDt * 8);
+                const ang = molSpin[mi] + mi * 1.7, ca = Math.cos(ang), sa = Math.sin(ang), fade = 1 - .55 * molDim[mi];
+                const T = v => { let x = v[0] * ca + v[2] * sa, z = -v[0] * sa + v[2] * ca, y = v[1];
+                    const y1 = y * Math.cos(.55) - z * Math.sin(.55), z1 = y * Math.sin(.55) + z * Math.cos(.55);
+                    return [x * Math.cos(-.7) - y1 * Math.sin(-.7), x * Math.sin(-.7) + y1 * Math.cos(-.7), z1]; };
+                const spheres = [{ c: T([0, 0, 0]), r: 1, mag: true }], cyls = [];
+                dirs.forEach(d => { const o = T(d.map(v => v * 2.6)), u = T(d); spheres.push({ c: o, r: .72, mag: false }); cyls.push({ a: spheres[0].c, u, L: 2.6, r: .3 }); });
+                CELLS.forEach(([px, py]) => {
+                    const x = px / UNIT, y = -py / UNIT;                  // unit space, y up
+                    let best = -1e9, n = null, mag = false;
+                    for (const sp of spheres) { const dx = x - sp.c[0], dy = y - sp.c[1], d2 = dx * dx + dy * dy; if (d2 < sp.r * sp.r) { const dz = Math.sqrt(sp.r * sp.r - d2), z = sp.c[2] + dz; if (z > best) { best = z; n = [dx / sp.r, dy / sp.r, dz / sp.r]; mag = sp.mag; } } }
+                    for (const cy0 of cyls) {                               // ray along z against a capped-off cylinder
+                        const w0 = [x - cy0.a[0], y - cy0.a[1], 0], u = cy0.u, wu = w0[0] * u[0] + w0[1] * u[1];
+                        const A = 1 - u[2] * u[2], B = -2 * wu * u[2], C = w0[0] * w0[0] + w0[1] * w0[1] - wu * wu - cy0.r * cy0.r, disc = B * B - 4 * A * C;
+                        if (A < 1e-6 || disc < 0) continue;
+                        const sz = (-B + Math.sqrt(disc)) / (2 * A), h = wu + sz * u[2];
+                        if (h < 0 || h > cy0.L) continue;
+                        const z = cy0.a[2] + sz; if (z <= best) continue;
+                        const pnt = [w0[0] - h * u[0], w0[1] - h * u[1], sz - h * u[2]]; best = z; n = pnt.map(v => v / cy0.r); mag = h < cy0.L / 2;
+                    }
+                    const X0 = cx + px * dpr, Y0 = cy + py * dpr;
+                    if (!n) { pool.push({ x: X0, y: Y0, z: -9, r: 0, c: DOTINK }); return; }
+                    const lum = shade(n, mag ? .55 : .97);
+                    const dark = mag ? 1 - lum * .9 : 1 - lum, k = Math.min(1, .1 + dark * 1.15);
+                    const base = mag ? MAG : DOTINK, c = base.map(v => v + (226 - v) * (1 - fade));
+                    pool.push({ x: X0, y: Y0, z: best, r: CELL * dpr * .56 * Math.sqrt(k) * (.75 + .25 * fade), c });
+                });
+            });
+            return pool;
+        }   // CATCH: time constant; kept short since Lenis already smooths the scroll
+        let P = 0, idleTimer = 0;
+        function buildTargets(W, H) {
+            tw = W; th = H;
+            targets = LINES.map(L => {
+                const c = document.createElement('canvas'); c.width = W; c.height = H; const o = c.getContext('2d', { willReadFrequently: true });
+                let fs = Math.min(W * .1, H * .16); o.font = `500 ${fs}px ${landingFont}`;
+                const w = o.measureText(L.t).width; if (w > W * .86) fs *= W * .86 / w;
+                o.font = `500 ${fs}px ${landingFont}`; if ('letterSpacing' in o) o.letterSpacing = (-.04 * fs) + 'px';
+                o.textAlign = 'center'; o.textBaseline = 'middle'; o.fillText(L.t, W / 2, H / 2);   // centred, like the orb; the molecules form on the same line
+                const d = o.getImageData(0, 0, W, H).data, step = Math.max(3, Math.round(fs / 22)), pts = [];
+                for (let y = 0; y < H; y += step) for (let x = 0; x < W; x += step) if (d[(y * W + x) * 4 + 3] > 128) pts.push([x, y]);
+                return { pts: Array.from({ length: N }, (_, i) => pts[Math.floor(i / N * pts.length)] || [W / 2, H / 2]), col: L.c, step };
+            });
+        }
+        function frame(now) {
+            const r = pin.getBoundingClientRect(), vh = innerHeight;
+            if (r.bottom > 0 && r.top < vh) {
+                const w = cv.clientWidth, h = cv.clientHeight, dpr = Math.min(2, devicePixelRatio || 1), W = Math.round(w * dpr), H = Math.round(h * dpr);
+                if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+                if (!targets || tw !== W || th !== H) buildTargets(W, H);
+                const q = clamp(-r.top / (r.height - vh)), qb = clamp(q / BEATS);   // beats play over the first part, then it holds
+                const dt = Math.min(.05, (now - last) / 1000);
+                P += (qb * STEPS - P) * (1 - Math.exp(-dt / CATCH));             // catch up with the scroll
+                const formed = P > STEPS - .06;
+                // centre molecules + options as one group: molecule radius (3.32 units) + 40px + the options' height
+                const molR = 3.32 * UNIT, oh = waysEl.offsetHeight, groupH = 2 * molR + 40 + oh;
+                molY = Math.max(molR + 84, (vh - groupH) / 2 + molR);
+                waysEl.style.setProperty('--ways-top0', (vh / 2 + molR + 40) + 'px');
+                waysEl.style.setProperty('--ways-top', (molY + molR + 40) + 'px');
+                waysEl.classList.toggle('shown', formed);                          // molecules formed → their text slides up
+                lift += ((formed ? 1 : 0) - lift) * (1 - Math.exp(-dt / .3));      // …and the molecules glide up, in step with the options
+                const seg = Math.min(STEPS - 1, Math.floor(P)), m = P - seg, from = SEQ[seg], to = SEQ[seg + 1];
+                // the side lines fade and drift outward as the orb starts to turn into "Get started"
+                const sideK = ease(clamp(P / .45));
+                sideL.style.opacity = sideR.style.opacity = (1 - sideK).toFixed(3);
+                sideL.style.transform = `translateX(${-sideK * 40}px)`; sideR.style.transform = `translateX(${sideK * 40}px)`;
+                const t = now / 1000;
+                const g = cv.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, W, H);
+                const R = Math.min(W, H) * .24, cx = W / 2, cy = H / 2, ang = t / 12 * Math.PI * 2, ca = Math.cos(ang), sa = Math.sin(ang);
+                const pool = (from === 'mol' || to === 'mol') ? molPool(W, H, t) : null, list = pool ? [] : null;
+                // the molecules need more dots than the ball has: the extra ones start hidden on top of existing dots and grow in
+                const count = pool ? Math.max(N, POOL_LEN) : N;
+                for (let i = 0; i < count; i++) {
+                    const j = i % N, extra = i >= N, v = G[j], x0 = v[0] * ca + v[2] * sa, z0 = -v[0] * sa + v[2] * ca, p = [x0, v[1] * cT - z0 * sT, v[1] * sT + z0 * cT];
+                    const wave = .45 + Math.pow(.5 + .5 * Math.sin((p[0] - p[1]) * 2.6 - t * 5), 2);
+                    // where this dot is on the ball, and on each line
+                    const lit = Math.max(0, p[0] * LT[0] + p[1] * LT[1] + p[2] * LT[2]);
+                    const gk = clamp((1 - p[1]) / 1.6);
+                    const ball = { x: cx + p[0] * R, y: cy - p[1] * R, r: p[2] > .02 ? R * 2 * (.01 + .034 * lit) * (.45 + .55 * p[2]) * DK * wave : 0,
+                                   c: SKY.map((s0, j) => s0 + (INK[j] - s0) * gk) };
+                    const at = s0 => {
+                        if (s0 === -1) return extra ? { ...ball, r: 0 } : ball;
+                        if (s0 === 'mol') return pool[POOL_LEN >= N ? i : Math.floor(i * POOL_LEN / N)];
+                        const T = targets[s0]; return { x: T.pts[j][0], y: T.pts[j][1], r: extra ? 0 : T.step * .48 * (.85 + .15 * wave), c: T.col };
+                    };
+                    const A = at(from), B = at(to);
+                    const e = ease(clamp(m * 1.4 - (i % 97) / 97 * .4));        // dots set off a little out of step
+                    const x = A.x + (B.x - A.x) * e, y = A.y + (B.y - A.y) * e, rad = A.r + (B.r - A.r) * e;
+                    const col = A.c.map((c0, j) => c0 + (B.c[j] - c0) * e);
+                    if (rad < .2) continue;
+                    if (list) { list.push([x, y, rad, col, (A.z || 0) + ((B.z || 0) - (A.z || 0)) * e]); continue; }   // molecules: draw back to front
+                    g.fillStyle = `rgb(${col.map(Math.round)})`; g.beginPath(); g.arc(x, y, rad, 0, Math.PI * 2); g.fill();
+                }
+                if (list) list.sort((a, b) => a[4] - b[4]).forEach(([x, y, rad, col]) => { g.fillStyle = `rgb(${col.map(Math.round)})`; g.beginPath(); g.arc(x, y, rad, 0, Math.PI * 2); g.fill(); });
+            }
+            last = now;
+            requestAnimationFrame(frame);
+        }
+        document.fonts.ready.then(() => requestAnimationFrame(frame));
+        // snap on stop: 160ms after the last scroll, ease to the nearest state if we're inside the held stretch
+        addEventListener('scroll', () => {
+            clearTimeout(idleTimer);
+            idleTimer = setTimeout(() => {
+                const r = pin.getBoundingClientRect(), span = r.height - innerHeight, q = -r.top / span;
+                if (q <= 0 || q >= BEATS) return;                       // no snapping during the final hold
+                const n = Math.round(q / BEATS * STEPS), top = scrollY + r.top + n / STEPS * BEATS * span;
+                if (Math.abs(top - scrollY) > 4) lenis ? lenis.scrollTo(top, { duration: .9 }) : scrollTo({ top, behavior: 'smooth' });
+            }, 160);
+        }, { passive: true });
+    })();
+
+    // ── Blocks rise in as they scroll into view ──
+    const io = new IntersectionObserver(es => es.forEach(e => { if (e.target.classList.contains('dn-spread')) { if (e.isIntersecting) e.target.classList.add('in'); }   // the design notes arrive once and stay
+        else e.target.classList.toggle('in', e.isIntersecting); }), { rootMargin: '0px 0px -12% 0px' });
+    document.querySelectorAll('.rise').forEach(el => io.observe(el));
+
+
+</script>
+
+<script type="module">
+    // Crosshair pass over "Design with agents" (scroll-triggered, then time-based), in the style of Crosshair Skeleton:
+    //  1. a grid comes in across the whole screen
+    //  2. one cursor per target (You, Carbon and each agent, Figma-style name tags) selects the headline and every orb at once;
+    //     the boxes follow the orbs as the wheel keeps turning
+    //  3. the selected elements are removed; the cursors stay
+    //  4. the cursors draw the interactive prototype, full screen: each drags out a part of the app window
+    //  5. the real prototype (Carbon's own component) appears in those boxes and the cursors leave
+    const hero = document.getElementById('hero'), xh = document.getElementById('xh'), xgrid = document.getElementById('xgrid'), stage = hero;
+    const build = hero.querySelector('.dark-scene .build'), demoHost = document.querySelector('#stageDemo dev-demo');
+    const ease = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2, clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+    let t0 = 0, raf = 0, phase = 'idle', mounted = false, lastT = 0, revAt = 0;
+    const rel = r => { const s = stage.getBoundingClientRect(); return { x: r.left - s.left, y: r.top - s.top, w: r.width, h: r.height }; };
+    const unionR = rs => { const x = Math.min(...rs.map(r => r.x)), y = Math.min(...rs.map(r => r.y)); return { x, y, w: Math.max(...rs.map(r => r.x + r.w)) - x, h: Math.max(...rs.map(r => r.y + r.h)) - y }; };
+    const AGENT = { You: '#f2f2ef', Carbon: '#8a9aff', Claude: '#d97757', Codex: '#6b7cff', Mistral: '#fa500f', Pi: '#7c3aed', Gemini: '#4f8dff' };
+    const who = () => ['You', ...[...document.querySelectorAll('.orb-disc')].map(el => el.getAttribute('aria-label') || 'Carbon')];
+    // the headline's visible text only: "Design" plus the word now showing (the other word is parked above, out of view)
+    function headRect() {
+        const line = build.querySelector('.line'), r = document.createRange(); r.selectNodeContents(line.firstChild); r.setEnd(line.firstChild, line.firstChild.textContent.length);
+        const word = build.querySelector(hero.classList.contains('agents-on') ? '.w-b' : '.w-a');
+        const wr = document.createRange(); wr.selectNodeContents(word);
+        return unionR([rel(r.getBoundingClientRect()), rel(wr.getBoundingClientRect())]);
+    }
+    // parts of the app window each cursor draws, as fractions of the prototype's box (titlebar, sidebar, canvas, phone frame, inspector…)
+    const PARTS = [[0, 0, 1, 1], [0, 0, 1, .05], [0, .05, .17, .95], [.17, .05, .66, .95], [.4, .12, .2, .8], [.83, .05, .17, .5], [.83, .55, .17, .45]];
+    function setup(keep) {
+        const names = who();
+        xh.innerHTML = ``
+            + names.map(n => `<div class="sel" style="--sel:${AGENT[n] || '#8e909e'}"><i></i><i></i><i></i><i></i><b></b></div>`).join('')
+            + names.map(n => `<div class="who" style="--c:${AGENT[n] || '#8e909e'}"><svg viewBox="0 0 20 20"><path d="M3 2l13 7.5-6 1.4-2.6 5.6z"/></svg><span>${n}</span></div>`).join('');
+        if (!keep) xh._pos = names.map(() => null);
+    }
+    const SEL_AT = .3, REMOVE_AT = 2.2, DRAW_AT = 2.65, REVEAL_AT = 3.9, END = 4.8;
+    const curPos = [];                                         // where each cursor is now (the reverse starts from here)
+    const targetsNow = () => [headRect(), ...[...document.querySelectorAll('.orb-disc')].map(el => rel(el.getBoundingClientRect()))];
+    const box1 = tr => ({ x: tr.x - 6, y: tr.y - 6, w: tr.w + 12, h: tr.h + 12 });
+    const box2 = i => { const D = rel(demoHost.getBoundingClientRect()), p = PARTS[i % PARTS.length]; return { x: D.x + p[0] * D.w + 6, y: D.y + p[1] * D.h + 6, w: p[2] * D.w - 12, h: p[3] * D.h - 12 }; };
+    const edge = (i, n, S) => { const a = i / n * Math.PI * 2 + .6; return [S.w / 2 + Math.cos(a) * S.w * .62, S.h / 2 + Math.sin(a) * S.h * .62]; };
+    const lerpP = (a, b, k) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k];
+    function drawBox(el, R, k, alpha) {                         // k: how far the drag has opened the box (0–1)
+        el.style.display = k > 0 && alpha > 0 ? 'block' : 'none'; if (k <= 0) return;
+        const e = ease(k); el.style.left = R.x + 'px'; el.style.top = R.y + 'px'; el.style.width = Math.max(1, R.w * e) + 'px'; el.style.height = Math.max(1, R.h * e) + 'px'; el.style.opacity = alpha;
+        const b = el.querySelector('b'); b.textContent = `${Math.round(R.w)} × ${Math.round(R.h)}`; b.style.opacity = k >= 1 ? 1 : 0;
+    }
+    // ── Forward: select, remove, draw the prototype. Scrolling is locked until the prototype is in. ──
+    function frame(now) {
+        const t = (now - t0) / 1000, S = { w: stage.clientWidth, h: stage.clientHeight }; lastT = t;
+        xgrid.style.opacity = clamp(t / .4);                                // stays: it becomes the middle's background (sits under the prototype)
+        const targets = targetsNow(), sels = xh.querySelectorAll('.sel'), curs = xh.querySelectorAll('.who');
+        hero.classList.toggle('cleared', t >= REMOVE_AT);
+        if (t >= REMOVE_AT && !mounted) { mounted = true; demoHost.mountNow(); }
+        targets.forEach((tr, i) => {
+            const el = sels[i], c = curs[i]; if (!el || !c) return;
+            const R1 = box1(tr), R2 = box2(i), st1 = SEL_AT + i * .09, st2 = DRAW_AT + i * .08, mv = .45, dr = .5;
+            let p;
+            if (t < DRAW_AT) {                                   // select the headline / orb
+                const from = edge(i, targets.length, S), m = clamp((t - st1) / mv), k = clamp((t - st1 - mv) / dr);
+                p = m < 1 ? lerpP(from, [R1.x, R1.y], ease(m)) : [R1.x + R1.w * ease(k), R1.y + R1.h * ease(k)];
+                xh._pos[i] = p; drawBox(el, R1, k, 1 - clamp((t - REMOVE_AT) / .35));
+            } else {                                             // draw a part of the prototype
+                const from = (xh._from || (xh._from = xh._pos.map(q => q && q.slice())))[i] || [S.w / 2, S.h / 2];
+                const m = clamp((t - st2) / mv), k = clamp((t - st2 - mv) / .6);
+                p = m < 1 ? lerpP(from, [R2.x, R2.y], ease(m)) : [R2.x + R2.w * ease(k), R2.y + R2.h * ease(k)];
+                drawBox(el, R2, k, 1 - clamp((t - REVEAL_AT) / .4));
+            }
+            curPos[i] = p; c.style.transform = `translate(${p[0]}px, ${p[1]}px)`;
+            c.style.opacity = clamp((t - st1) / .15) * (1 - clamp((t - REVEAL_AT - .2) / .4));
+        });
+        hero.classList.toggle('demo-on', t >= REVEAL_AT);
+        hero.classList.toggle('copy-on', t >= REVEAL_AT + .5);
+        if (t >= REVEAL_AT && locked) { locked = false; window.lenis && lenis.start(); }   // the moment the prototype appears, scrolling is back on
+        if (t < END) raf = requestAnimationFrame(frame);
+    }
+    // ── Reverse: the agents un-draw the prototype, then draw boxes back over the empty spots, and the headline and orbs return in them ──
+    const R_OUT = .85, R_IN = .95, R_BACK = 2.05, R_LEAVE = 2.5, R_END = 3.1;
+    function rframe(now) {
+        const r = (now - revAt) / 1000, S = { w: stage.clientWidth, h: stage.clientHeight };
+        const targets = targetsNow(), sels = xh.querySelectorAll('.sel'), curs = xh.querySelectorAll('.who');
+        hero.classList.toggle('copy-on', r < .05);
+        hero.classList.toggle('demo-on', r < .35);                 // the prototype fades as they pull it apart
+        hero.classList.toggle('cleared', r < R_BACK);              // then the headline and orbs come back inside the new boxes
+        targets.forEach((tr, i) => {
+            const el = sels[i], c = curs[i]; if (!el || !c) return;
+            const R1 = box1(tr), R2 = box2(i), st = i * .05;
+            const start = revStart[i] || [R2.x + R2.w, R2.y + R2.h];
+            let p, alpha = 1;
+            if (r < R_IN) {                                        // draw out: grab the part's corner, collapse the box back to its top-left
+                const m = clamp((r - st) / .3), k = 1 - clamp((r - st - .3) / .45);
+                p = m < 1 ? lerpP(start, [R2.x + R2.w, R2.y + R2.h], ease(m)) : [R2.x + R2.w * ease(k), R2.y + R2.h * ease(k)];
+                drawBox(el, R2, m < 1 ? 1 : k, 1);
+            } else {                                               // draw in: move to the empty spot and drag a fresh box out
+                const st2 = R_IN + i * .06, m = clamp((r - st2) / .4), k = clamp((r - st2 - .4) / .45);
+                const from = [R2.x, R2.y];
+                p = m < 1 ? lerpP(from, [R1.x, R1.y], ease(m)) : [R1.x + R1.w * ease(k), R1.y + R1.h * ease(k)];
+                alpha = 1 - clamp((r - R_LEAVE) / .35);
+                drawBox(el, R1, k, alpha);
+                if (r > R_LEAVE) p = lerpP(p, edge(i, targets.length, S), ease(clamp((r - R_LEAVE) / .5)));   // and leave
+            }
+            c.style.transform = `translate(${p[0]}px, ${p[1]}px)`;
+            c.style.opacity = clamp(r / .15) * (1 - clamp((r - R_LEAVE - .2) / .4));
+        });
+        xgrid.style.opacity = 1 - clamp((r - R_LEAVE - .1) / .45);
+        if (r < R_END) raf = requestAnimationFrame(rframe); else finish();
+    }
+    let locked = false, revStart = [];
+    function finish() {
+        cancelAnimationFrame(raf); xh.innerHTML = ''; xgrid.style.opacity = 0; phase = 'idle'; xh._from = null;
+        ['demo-on', 'cleared', 'copy-on'].forEach(c => { if (hero.classList.contains(c)) hero.classList.remove(c); });
+        locked = false; if (window.lenis) lenis.start();          // back to plain "Design with agents": carry on scrolling
+        if (hero.classList.contains('mark-on')) start();
+    }
+    function start() {
+        if (phase !== 'idle') return;
+        cancelAnimationFrame(raf); phase = 'run'; setup(); xh._from = null; t0 = performance.now();
+        locked = true; if (window.lenis) lenis.stop();            // hold the page while the agents work
+        raf = requestAnimationFrame(frame);
+    }
+    function reset() {
+        if (phase === 'idle') return;
+        cancelAnimationFrame(raf); phase = 'reverse';
+        // hold the page on the scene while they work, however fast it was scrolled: back to just above the trigger, scrolling paused
+        if (window.lenis) { const vh = innerHeight; lenis.scrollTo(vh * .4 + vh * 2.5, { immediate: true, force: true }); lenis.stop(); }
+        if (!xh.querySelector('.who')) setup(true);
+        revStart = curPos.map(q => q && q.slice()); revAt = performance.now(); raf = requestAnimationFrame(rframe);
+    }
+    // act only when mark-on actually flips: reset() itself edits the class list, which would otherwise re-trigger this forever
+    let marked = false;
+    new MutationObserver(() => {
+        const on = hero.classList.contains('mark-on'); if (on === marked) return; marked = on;
+        on ? start() : reset();
+    }).observe(hero, { attributes: true, attributeFilter: ['class'] });
+    if (hero.classList.contains('mark-on')) { marked = true; start(); }   // page reloaded already scrolled past the trigger
+</script>
+
+<script type="module">
+    // Edit beat (scroll-triggered, time-based, scroll locked while they work), after "You're the director":
+    //  Claude, Codex and Gemini each put a caret at the end of a line, backspace it one character at a time and type the next line;
+    //  Mistral selects the prototype and drags it off the right edge; Pi drags the next visual in from the right.
+    //  Scrolling back plays it the other way (retype the old lines, drag the visual out, drag the prototype back).
+    const hero = document.getElementById('hero'), xh = document.getElementById('xh'), stage = hero;
+    const lines = [...document.querySelectorAll('#stageCopy .ln')], protoHost = document.querySelector('#stageDemo dev-demo'), visual = document.getElementById('stageVisual');
+    const ease = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2, clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), L = (a, b, k) => a + (b - a) * k;
+    const rel = r => { const s = stage.getBoundingClientRect(); return { x: r.left - s.left, y: r.top - s.top, w: r.width, h: r.height }; };
+    const AG = [['Claude', '#d97757'], ['Codex', '#6b7cff'], ['Gemini', '#4f8dff'], ['Mistral', '#fa500f'], ['Pi', '#7c3aed']];
+    // the box an agent selects: the prototype's own window (inside its shadow root), the board's frames; never clipped to the screen
+    const rectOf = el => {
+        const w = el === protoHost && el.shadowRoot && el.shadowRoot.querySelector('[data-app-window]');
+        if (w) return rel(w.getBoundingClientRect());
+        const fr = el.querySelector && el.querySelector('dev-demo') && el.querySelector('dev-demo').shadowRoot && [...el.querySelector('dev-demo').shadowRoot.querySelectorAll('.bOGMFq_frame')];
+        if (fr && fr.length) { const rs = fr.map(f => rel(f.getBoundingClientRect())); const x = Math.min(...rs.map(r => r.x)), y = Math.min(...rs.map(r => r.y)); return { x, y, w: Math.max(...rs.map(r => r.x + r.w)) - x, h: Math.max(...rs.map(r => r.y + r.h)) - y }; }
+        return rel(el.getBoundingClientRect());
+    };
+    let layer = null, raf = 0, state = 'a', busy = false;
+    function build() {
+        layer = document.createElement('div'); layer.className = 'edit-layer'; layer.style.cssText = 'position:absolute;inset:0;z-index:6;pointer-events:none';
+        layer.innerHTML = AG.map(([n, c]) => `<div class="who" style="--c:${c}"><svg viewBox="0 0 20 20"><path d="M3 2l13 7.5-6 1.4-2.6 5.6z"/></svg><span>${n}</span></div>`).join('')
+            + AG.slice(3).map(([n, c]) => `<div class="sel" style="--sel:${c}"><i></i><i></i><i></i><i></i><b></b></div>`).join('');
+        xh.appendChild(layer);
+    }
+    const CHAR_DEL = .032, CHAR_TYPE = .06;
+    // line colours per state: studio copy = bright, bright, grey; token copy = grey, grey, bright (each line takes its new colour as its new text starts)
+    const COL = { a: ['var(--text)', 'var(--text)', 'var(--mute)'], b: ['var(--mute)', 'var(--mute)', 'var(--text)'] };
+    function play(toB) {
+        if (busy) return; busy = true; cancelAnimationFrame(raf); if (layer) layer.remove(); build();
+        if (window.lenis) lenis.stop();
+        const S = { w: stage.clientWidth, h: stage.clientHeight };
+        const curs = [...layer.querySelectorAll('.who')], sels = [...layer.querySelectorAll('.sel')];
+        const from = lines.map(l => l.dataset[toB ? 'a' : 'b']), to = lines.map(l => l.dataset[toB ? 'b' : 'a']);
+        const edgeP = i => { const a = i / 5 * Math.PI * 2 + .3; return [S.w * .5 + Math.cos(a) * S.w * .6, S.h * .5 + Math.sin(a) * S.h * .6]; };
+        // text plan per line: start, delete time, type time
+        const plan = lines.map((l, i) => { const st = .55 + i * .18, dd = from[i].length * CHAR_DEL, tt = to[i].length * CHAR_TYPE; return { st, dd, tt, end: st + dd + .15 + tt }; });
+        const textEnd = Math.max(...plan.map(p => p.end));
+        const OUT_AT = .6, IN_AT = 1.7, DONE = Math.max(textEnd, IN_AT + 1.4) + .35;
+        lines.forEach((l, i) => { l.innerHTML = ''; l.textContent = from[i]; });
+        const t0 = performance.now();
+        // where the prototype / visual rest
+        const protoRest = 0, offRight = S.w * .65;
+        if (toB) { visual.style.visibility = 'visible'; visual.style.transform = `translateX(${offRight}px)`; }
+        function frame(now) {
+            const t = (now - t0) / 1000;
+            // 1–3: the three text agents
+            lines.forEach((l, i) => {
+                const p = plan[i], c = curs[i];
+                let txt;
+                if (t < p.st) txt = from[i];
+                else if (t < p.st + p.dd) txt = from[i].slice(0, Math.max(0, from[i].length - Math.floor((t - p.st) / CHAR_DEL)));
+                else if (t < p.st + p.dd + .15) txt = '';
+                else txt = to[i].slice(0, Math.min(to[i].length, Math.floor((t - p.st - p.dd - .15) / CHAR_TYPE)));
+                const typing = t >= p.st - .1 && t < p.end + .25;
+                l.style.color = COL[t >= p.st + p.dd ? (toB ? 'b' : 'a') : (toB ? 'a' : 'b')][i];
+                l.innerHTML = ''; l.append(document.createTextNode(txt || '​'));
+                if (typing) { const k = document.createElement('i'); k.className = 'caret'; k.style.setProperty('--c', AG[i][1]); l.append(k); }
+                // the cursor sits just right of the caret, or flies in from its edge before starting
+                const r = document.createRange(); r.selectNodeContents(l); const lr = rel(r.getBoundingClientRect());
+                const at = [lr.x + lr.w + 6, lr.y + lr.h * .55], e = edgeP(i), m = ease(clamp(t / .5));
+                const leave = ease(clamp((t - p.end - .3) / .45));
+                const pos = t < .5 ? [e[0] + (at[0] - e[0]) * m, e[1] + (at[1] - e[1]) * m] : [at[0] + (e[0] - at[0]) * leave, at[1] + (e[1] - at[1]) * leave];
+                c.style.transform = `translate(${pos[0]}px, ${pos[1]}px)`; c.style.opacity = clamp(t / .15) * (1 - leave);
+            });
+            // 4: the outgoing visual is selected, then dragged off the right edge
+            const outEl = toB ? protoHost : visual, inEl = toB ? visual : protoHost;
+            {
+                const c = curs[3], sel = sels[0], R = rectOf(outEl);
+                const vis = R;                                        // the whole thing, edges and all
+                const e = edgeP(3), mv = ease(clamp((t - .1) / .45)), sk = ease(clamp((t - OUT_AT) / .4)), dk = ease(clamp((t - OUT_AT - .5) / .75));
+                const grab = [Math.min(vis.x + vis.w * .3, S.w - 60), clamp(vis.y + vis.h * .3, 100, S.h - 60)];   // a visible spot on it
+                const v0 = [clamp(vis.x, 8, S.w - 40), clamp(vis.y, 90, S.h - 40)], v1 = [clamp(vis.x + vis.w, 8, S.w - 20), clamp(vis.y + vis.h, 90, S.h - 20)];
+                let pos = sk < 1 ? [L(v0[0], v1[0], sk), L(v0[1], v1[1], sk)] : grab;
+                if (t < .55) pos = [e[0] + (v0[0] - e[0]) * mv, e[1] + (v0[1] - e[1]) * mv];
+                const dx = offRight * dk; outEl.style.transform = `translateX(${dx}px)`;
+                if (dk > 0) pos = [grab[0] + dx * (1 - .35 * dk), grab[1]];
+                sel.style.display = t > OUT_AT && dk < 1 ? 'block' : 'none';
+                sel.style.left = vis.x + 'px'; sel.style.top = vis.y + 'px'; sel.style.width = vis.w * (dk > 0 ? 1 : sk) + 'px'; sel.style.height = vis.h * (dk > 0 ? 1 : sk) + 'px';   // rect already includes the drag
+                sel.querySelector('b').textContent = `${Math.round(R.w)} × ${Math.round(R.h)}`;
+                c.style.transform = `translate(${pos[0]}px, ${pos[1]}px)`; c.style.opacity = clamp(t / .15) * (1 - clamp((t - OUT_AT - 1.3) / .3));
+            }
+            // 5: the incoming visual is dragged in from the right and let go
+            {
+                const c = curs[4], sel = sels[1];
+                inEl.style.visibility = 'visible';
+                if (inEl === visual) {                                // the board: eight agents bring its screens in (see the board script)
+                    if (t >= IN_AT) inEl.style.transform = 'none'; else inEl.style.visibility = 'hidden';
+                    c.style.opacity = 0; sel.style.display = 'none';
+                } else {
+                const k = ease(clamp((t - IN_AT) / .9)), dx = offRight * (1 - k);
+                inEl.style.transform = `translateX(${dx}px)`;
+                const R = rectOf(inEl), vis = R;
+                // the cursor already holds it off screen, rides in with it (a little hand shake), lets go, then heads back out the right
+                const grab = [vis.x + Math.min(160, vis.w * .2), clamp(vis.y + vis.h * .3, 100, S.h - 60)];
+                const shake = (1 - k) * (k > 0 ? 1 : 0);
+                let pos = [grab[0] + Math.sin(t * 13) * 2 * shake, grab[1] + Math.sin(t * 17 + 1) * 3 * shake];
+                const leave = ease(clamp((t - IN_AT - 1.1) / .6)), e = [S.w + 60, grab[1] + 50];
+                pos = [pos[0] + (e[0] - pos[0]) * leave, pos[1] + (e[1] - pos[1]) * leave];
+                sel.style.display = t > IN_AT - .05 && leave < .3 ? 'block' : 'none';
+                sel.style.left = vis.x + 'px'; sel.style.top = vis.y + 'px'; sel.style.width = vis.w + 'px'; sel.style.height = vis.h + 'px';
+                sel.querySelector('b').textContent = `${Math.round(R.w)} × ${Math.round(R.h)}`;
+                c.style.transform = `translate(${pos[0]}px, ${pos[1]}px)`; c.style.opacity = leave < 1 ? 1 : 0;
+                }
+            }
+            if (t < DONE) raf = requestAnimationFrame(frame);
+            else {
+                lines.forEach((l, i) => { l.textContent = to[i] || ''; l.style.color = COL[toB ? 'b' : 'a'][i]; });
+                outEl.style.visibility = 'hidden'; layer.remove(); layer = null;
+                state = toB ? 'b' : 'a'; busy = false; if (window.lenis) lenis.start();
+                // the scroll may have moved on (or back) while they worked
+                const want = hero.classList.contains('edit-on') ? 'b' : 'a'; if (want !== state) play(want === 'b');
+            }
+        }
+        raf = requestAnimationFrame(frame);
+    }
+    let was = false;
+    new MutationObserver(() => {
+        const on = hero.classList.contains('edit-on'); if (on === was) return; was = on;
+        if (busy) return;                                         // finishing up; the end of play() picks up the new direction
+        if (on && state === 'a') play(true);
+        else if (!on && state === 'b') {
+            if (window.lenis) { const vh = innerHeight; lenis.scrollTo(vh * .4 + vh * 4.25, { immediate: true, force: true }); }   // hold on the scene while they undo it
+            play(false);
+        }
+    }).observe(hero, { attributes: true, attributeFilter: ['class'] });
+</script>
+
+<script type="module">
+    // The launch board: Carbon's eight screen sizes (from carbonhq.sh/design-workspace's board), just the frames and their labels.
+    // When the board arrives, eight agents each drag one screen in from the right. Three stay and edit it live, every size following as they type:
+    // Claude retypes the headline (in the Keynote frame), Pi turns the accent colour (on the Story), Gemini changes the background
+    // (on the Landing). Then they put it back, and the edits loop.
+    const host = document.getElementById('boardDemo'), box = host.parentElement, curLayer = document.getElementById('boardCursors'), visual = document.getElementById('stageVisual');
+    const ease = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2, clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), L = (a, b, k) => a + (b - a) * k;
+    // one agent per screen, in the board's order: Landing, Keynote, Story, iPhone, Watch, iPad, Poster, Post
+    const BRING = [['Gemini', '#4f8dff'], ['Claude', '#d97757'], ['Pi', '#7c3aed'], ['Codex', '#6b7cff'], ['Mistral', '#fa500f'], ['Carbon', '#8a9aff'], ['Kimi', '#1783ff'], ['Grok', '#e7e7e4']];
+    const EDITORS = { Claude: 1, Codex: 3 };              // two stay and take turns: one rewrites the text and the background, the other the accent; between jobs they look around the board
+    const H0 = 'Ship the screen you sketched.', H1 = 'Design every size at once.';
+    const BG0 = [251, 250, 247], BG1 = [16, 22, 42], INK0 = [33, 25, 20], INK1 = [242, 242, 239];
+    const W0 = 4200;                                         // the board's width in its own pixels (frames rearranged to span 4148 × 3150, taller to fill the height)
+    let ready = false, root, world, frames, heads, curs = [], introAt = null, wasVisible = false, selC, selF, palHue, palBg;
+    // the fill palettes: accent hues (turning the brand orange) and backgrounds with the ink that reads on each
+    const HUES = [0, 35, 150, 205, 265, 320];
+    const BGS = [[[251, 250, 247], [33, 25, 20]], [[255, 255, 255], [33, 25, 20]], [[236, 229, 216], [33, 25, 20]], [[16, 22, 42], [242, 242, 239]], [[18, 18, 18], [242, 242, 239]], [[24, 44, 36], [242, 242, 239]]];
+    function init() {
+        root = host.shadowRoot; if (!root || !root.querySelector('.bOGMFq_world')) return false;
+        const st = document.createElement('style');
+        st.textContent = `.bOGMFq_stage{height:100%!important;background:transparent!important;overflow:visible!important}
+            .bOGMFq_stage > :not(.bOGMFq_world){display:none!important}   /* just the frames and their labels: no toolbar */
+            .bOGMFq_design{background:var(--bg)!important;color:var(--ink)}
+            .bOGMFq_design[data-format=Watch]{background:#291813!important}
+            .bOGMFq_art,.bOGMFq_cta{filter:hue-rotate(var(--hue))}
+            .bOGMFq_label{color:rgba(242,242,239,.7)}
+            .bOGMFq_frame{cursor:grab;touch-action:none}
+            .bOGMFq_frame.dragging{cursor:grabbing}
+            .bcaret{display:inline-block;width:.06em;height:.85em;vertical-align:-.05em;margin-left:.04em;background:var(--c)}`;
+        root.appendChild(st);
+        world = root.querySelector('.bOGMFq_world'); frames = [...root.querySelectorAll('.bOGMFq_frame')]; heads = [...root.querySelectorAll('.bOGMFq_headline')];
+        curLayer.innerHTML = BRING.map(([n, c]) => `<div class="bw" style="--c:${c}"><svg viewBox="0 0 20 20"><path d="M3 2l13 7.5-6 1.4-2.6 5.6z"/></svg><span${c === '#e7e7e4' ? ' style="color:#121212"' : ''}>${n}<i class="dots"><b></b><b></b><b></b></i></span></div>`).join('')
+            + `<div class="bsel" style="--c:#d97757"></div><div class="bsel" style="--c:#6b7cff"></div>`
+            + `<div class="bpal">${HUES.map(h => `<i style="background:#ef5a3c;filter:hue-rotate(${h}deg)"></i>`).join('')}</div>`
+            + `<div class="bpal">${BGS.map(([c]) => `<i style="background:rgb(${c})"></i>`).join('')}</div>`;
+        curs = [...curLayer.querySelectorAll('.bw')];
+        [selC, selF] = curLayer.querySelectorAll('.bsel'); [palHue, palBg] = curLayer.querySelectorAll('.bpal');
+        // visitors can select a screen (the board's own blue selection) and drag it anywhere; nothing else changes
+        frames.forEach(f => {
+            f._ux = 0; f._uy = 0;
+            f.addEventListener('pointerdown', e => {
+                e.preventDefault(); f.setPointerCapture(e.pointerId);
+                frames.forEach(o => o.setAttribute('aria-pressed', String(o === f)));
+                const sx = e.clientX, sy = e.clientY, ux = f._ux, uy = f._uy; f.classList.add('dragging');
+                const move = ev => { f._ux = ux + (ev.clientX - sx) / k; f._uy = uy + (ev.clientY - sy) / k; };
+                const up = () => { f.classList.remove('dragging'); f.removeEventListener('pointermove', move); f.removeEventListener('pointerup', up); };
+                f.addEventListener('pointermove', move); f.addEventListener('pointerup', up);
+            });
+            f.addEventListener('click', e => e.preventDefault());
+        });
+        ready = true; return true;
+    }
+    let k = 1;
+    function fit() { const w = box.clientWidth; k = w / W0; world.style.transform = `translate(${w * .004}px, 22px) scale(${k})`; frames.forEach(f => f.style.setProperty('--inverse', String(.9 / k))); }
+    const rel = el => { const r = el.getBoundingClientRect(), b = box.getBoundingClientRect(); return { x: r.left - b.left, y: r.top - b.top, w: r.width, h: r.height }; };
+    const byFmt = f => root.querySelector(`.bOGMFq_design[data-format="${f}"]`);
+    // a person typing: rests on the text, presses backspace, holds it (the key repeats unevenly), pauses, then types
+    // with uneven gaps, longer after a space, a hesitation now and then, no mistakes
+    function humanType(from, to, seed) {
+        const r = (n => () => (n = (n * 16807) % 2147483647) / 2147483647)(seed);
+        const ev = []; let t = .45, cur = from;
+        ev.push([t, cur = cur.slice(0, -1)]); t += .42 + r() * .15;
+        while (cur.length) { t += .05 + r() * .035; ev.push([t, cur = cur.slice(0, -1)]); }
+        t += .45 + r() * .2;
+        for (let i = 0; i < to.length; i++) {
+            t += .065 + r() * .06 + (to[i - 1] === ' ' ? .06 + r() * .07 : 0) + (r() < .05 ? .18 + r() * .17 : 0);
+            ev.push([t, cur += to[i]]);
+        }
+        return { from, ev, end: t };
+    }
+    const textAt = (sch, u) => { let out = sch.from, last = -9; for (const [t, x] of sch.ev) { if (t > u) break; out = x; last = t; } return [out, last]; };
+    const SCH = [humanType(H0, H1, 7), humanType(H1, H0, 23)];
+    // one pass: Claude rewrites the headline, then Pi picks a new accent, then Claude a new background. The next pass puts it all back.
+    const HS = .8, HE = HS + Math.max(...SCH.map(x => x.end)), CS = HE + 1.6, CC = CS + 2.6, BS = CC + 1.8, BC = BS + 2.6, PASS = BC + 2.2;
+    // per-screen drag character (fixed seed, so it plays the same each time): delay, duration, approach angle (start height), arc, shake, tilt
+    const rnd = (n => () => (n = (n * 16807) % 2147483647) / 2147483647)(42);
+    const DRAG = Array.from({ length: 8 }, (_, i) => ({ delay: i * .17 + rnd() * .22, dur: .7 + rnd() * .65, dy: (rnd() - .5) * 420, arc: (rnd() - .5) * 140,
+        a: 1.5 + rnd() * 2.5, f1: 9 + rnd() * 7, f2: 15 + rnd() * 9, ph: rnd() * 6.28, tilt: (rnd() - .5) * 7, surge: .05 + rnd() * .06, surgeF: 1 + rnd() * 1.5, over: .02 + rnd() * .04 }));
+    const INTRO = 3.2;                                       // bring-in, then a slow edit pass and a slow undo pass
+    function frame(now) {
+        requestAnimationFrame(frame);
+        if (!ready && !init()) return;
+        const visible = getComputedStyle(visual).visibility !== 'hidden';
+        if (!visible) { wasVisible = false; introAt = null; frames.forEach(f => { f.style.translate = '0 0'; f.style.rotate = '0deg'; f._ux = 0; f._uy = 0; f.setAttribute('aria-pressed', 'false'); }); curs.forEach(c => c.style.opacity = 0); return; }
+        if (!wasVisible) { wasVisible = true; introAt = now; }
+        fit();
+        const t = (now - introAt) / 1000, W = box.clientWidth, Hh = box.clientHeight;
+        // 1. each agent drags its screen in from the nearest side
+        frames.forEach((f, i) => {
+            // a human drag: each agent has its own timing, speed, angle of approach, arc, hand shake and a small overshoot as it lets go
+            const g = DRAG[i], s = g.delay, side = 1;
+            const u = clamp((t - s - .3) / g.dur);
+            const uneven = clamp(u + g.surge * Math.sin(Math.PI * u) * Math.sin(Math.PI * 2 * u * g.surgeF + g.ph));   // speeds up and slows down
+            const kx = u >= 1 ? 1 : (1 - Math.pow(1 - uneven, 3)) * (1 + g.over * Math.sin(Math.PI * uneven) * uneven);   // eased, a touch past the spot, then settles
+            // start just past the right edge of the window: (window width − where the frame rests) in board units
+            const restX = box.getBoundingClientRect().left + parseFloat(f.style.left) * k + W * .004;
+            const far = (innerWidth - restX + 60) / k;
+            const left = 1 - kx, shake = left > 0 ? left : 0;
+            const ox = side * far * left + (Math.sin(t * g.f1 + g.ph) * g.a + Math.sin(t * g.f2) * g.a * .5) * shake / k;
+            const oy = (g.dy * left + g.arc * Math.sin(Math.PI * kx)) / k + (Math.sin(t * g.f2 + 1.3 * g.ph) * g.a + Math.sin(t * g.f1 * 1.7) * g.a * .4) * shake / k;
+            f.style.translate = `${ox + f._ux}px ${oy + f._uy}px`;   // the agent's drag-in, plus wherever the visitor has moved it
+            f.style.rotate = `${(g.tilt * left + Math.sin(t * g.f1 * .8 + g.ph) * .6 * shake).toFixed(2)}deg`;
+            const r = rel(f), grab = [r.x + Math.min(r.w * .3, 40), r.y + Math.min(r.h * .25, 30)];
+            const start = [side < 0 ? -40 : W + 40, grab[1]];
+            const arrive = ease(clamp((t - s) / .3));
+            let p = t < s + .3 ? [L(start[0], grab[0], arrive), grab[1]] : grab;
+            const editor = BRING[i][0] in EDITORS;
+            const leave = editor ? 0 : ease(clamp((t - s - .4 - g.dur) / .45));
+            const c = curs[i];
+            if (!editor || t < INTRO) {
+                const out = [side < 0 ? -60 : W + 60, p[1] + 30 * (i % 2 ? 1 : -1)];
+                p = [L(p[0], out[0], leave), L(p[1], out[1], leave)];
+                c.style.transform = `translate(${p[0]}px, ${p[1]}px)`; c.style.opacity = String(clamp((t - s) / .12) * (1 - leave));
+                c._rest = grab;
+            }
+        });
+        // 2. the editors stay and edit, every size following. Each pass they swap jobs and pick different screens to work on.
+        const TT = Math.max(0, t - INTRO), P = Math.floor(TT / PASS), u = TT - P * PASS, A = P % 2, live = t >= INTRO;
+        const typer = P % 2 ? 'Codex' : 'Claude', picker = typer === 'Claude' ? 'Codex' : 'Claude';
+        const COLOR = { Claude: '#d97757', Codex: '#6b7cff' }, SEL = { Claude: selC, Codex: selF };
+        const pickFmt = (list, off) => byFmt(list[(P + off) % list.length]);
+        const tFrame = pickFmt(['Slide', 'Square', 'Desktop', 'A4', 'Story', 'iPad'], 0), sh = tFrame.querySelector('.bOGMFq_headline');
+        const art = pickFmt(['Story', 'Slide', 'Square', 'iPad', 'A4', 'Desktop'], 0).querySelector('.bOGMFq_art');
+        const dk = pickFmt(['Desktop', 'A4', 'Square', 'Slide', 'iPad', 'Story'], 0);
+        // the text: the human schedule for this pass
+        const [ht, lastKey] = live ? textAt(SCH[A], u - HS) : [H0, -9];
+        const editing = live && u >= HS - .15 && u < HE + .9;
+        heads.forEach(h => h.textContent = ht || '\u200b');
+        if (editing) {                                         // caret: solid while keys go down, blinking while they pause
+            const c = document.createElement('i'); c.className = 'bcaret'; c.style.setProperty('--c', COLOR[typer]);
+            if (u - HS - lastKey > .5 && Math.floor((u - HS - lastKey) * 1.9) % 2) c.style.opacity = '0';
+            sh.append(c);
+        }
+        curs[EDITORS[typer]].classList.toggle('typing', live && u >= HS + .3 && u < HE + .2); curs[EDITORS[picker]].classList.remove('typing');
+        // the colours: whatever was last clicked in the palette, applied at once
+        const hueI = !live ? 0 : (u >= CC ? (A ? 0 : 3) : (A ? 3 : 0)), bgI = !live ? 0 : (u >= BC ? (A ? 0 : 3) : (A ? 3 : 0));
+        world.style.setProperty('--hue', HUES[hueI] + 'deg'); world.style.setProperty('--bg', `rgb(${BGS[bgI][0]})`); world.style.setProperty('--ink', `rgb(${BGS[bgI][1]})`);
+        const outline = (el, r, on, pad = 3) => { el.style.opacity = on ? '1' : '0'; if (on) Object.assign(el.style, { transform: `translate(${r.x - pad}px, ${r.y - pad}px)`, width: r.w + pad * 2 + 'px', height: r.h + pad * 2 + 'px' }); };
+        const sr = rel(sh), tr = rel(tFrame), ar = rel(art), dr = rel(dk);
+        outline(SEL[typer], editing ? sr : dr, editing || (live && u >= BS && u < BC + 1));
+        outline(SEL[picker], ar, live && u >= CS && u < CC + 1);
+        // a palette opens beside the layer: right of it, or left if there is no room
+        const palette = (el, r, on, picked) => {
+            el.style.opacity = on ? '1' : '0';
+            const pw = el.offsetWidth, ph = el.offsetHeight;
+            let px = r.x + r.w + 12; if (px + pw > W - 4) px = r.x - pw - 12;
+            px = Math.max(4, Math.min(px, W - pw - 4)); const py = Math.max(4, Math.min(r.y + 6, Hh - ph - 4));
+            el.style.transform = `translate(${px}px, ${py}px)`;
+            [...el.children].forEach((s, i) => s.classList.toggle('on', i === picked));
+            return i => { const q = el.children[i].getBoundingClientRect(), b = box.getBoundingClientRect(); return [q.left - b.left + q.width * .55, q.top - b.top + q.height * .6]; };
+        };
+        const swHue = palette(palHue, ar, live && u >= CS + .55 && u < CC + .35, hueI), swBg = palette(palBg, dr, live && u >= BS + .55 && u < BC + .35, bgI);
+        if (live) {
+            // between jobs each one looks around: drifts to a spot on some screen, lingers, moves on (its own rhythm, fixed seed)
+            const hash = x => { x = Math.sin(x * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+            const wander = (n, seed) => {
+                const seg = 2.1 + seed * .7, i = Math.floor(TT / seg), k = ease(clamp((TT - i * seg) / .95));
+                const spot = j => { if (j <= 0) return curs[n]._rest; const f = frames[Math.floor(hash(j * 7.3 + seed) * frames.length)], r = rel(f);
+                    return [r.x + r.w * (.2 + .6 * hash(j * 3.1 + seed)), r.y + r.h * (.2 + .6 * hash(j * 5.7 + seed))]; };
+                const a = spot(i - 1), b = spot(i), bend = Math.sin(Math.PI * k) * .12;
+                return [L(a[0], b[0], k) - (b[1] - a[1]) * bend, L(a[1], b[1], k) + (b[0] - a[0]) * bend];
+            };
+            // cursor routes: [time, point]. Eased between points along a slight arc
+            const route = (pts, rest) => {
+                if (u <= pts[0][0]) return rest;
+                for (let i = 1; i < pts.length; i++) {
+                    const [a, pa] = pts[i - 1], [b, pb] = pts[i];
+                    if (u < b) { const kk = ease(clamp((u - a) / (b - a))), bend = Math.sin(Math.PI * kk) * .12; const dx = pb[0] - pa[0], dy = pb[1] - pa[1];
+                        return [L(pa[0], pb[0], kk) - dy * bend, L(pa[1], pb[1], kk) + dx * bend]; }
+                }
+                return rest;
+            };
+            const drift = (n, a = 1.2) => [Math.sin(t * .9 + n) * a + Math.sin(t * 2.3 + n * 2) * a * .4, Math.cos(t * .7 + n) * a + Math.sin(t * 1.9 + n) * a * .4];
+            const rt = wander(EDITORS[typer], typer === 'Claude' ? .3 : 1.1), rp = wander(EDITORS[picker], picker === 'Claude' ? .3 : 1.1);
+            const tap = [tr.x + tr.w * .62, sr.y + sr.h * .8];        // where the typer clicked into the text, then leaves the mouse while typing
+            const fromA = A ? 3 : 0, toA = A ? 0 : 3, near = i => i + (i ? -1 : 1);
+            const pt = route([[HS - 1, rt], [HS - .2, tap], [HE + .4, [tap[0] + 6, tap[1] + 4]], [HE + 1.4, rt],
+                              [BS - .9, rt], [BS, [dr.x + dr.w * .5, dr.y + dr.h * .55]], [BS + 1.1, swBg(near(fromA))], [BC - .4, swBg(near(fromA))], [BC, swBg(toA)], [BC + .5, swBg(toA)], [BC + 1.5, rt]], rt);
+            const pp = route([[CS - .9, rp], [CS, [ar.x + ar.w * .45, ar.y + ar.h * .5]], [CS + 1.1, swHue(near(fromA))], [CC - .45, swHue(near(fromA) + 1)], [CC, swHue(toA)], [CC + .5, swHue(toA)], [CC + 1.5, rp]], rp);
+            const click = (...at) => Math.max(0, ...at.map(a => 1 - Math.abs(u - a) / .09));
+            [[EDITORS[typer], pt, 0, click(HS - .2, BS, BC)], [EDITORS[picker], pp, 2, click(CS, CC)]].forEach(([i, p, n, cl]) => {
+                const c = curs[i], d = drift(n);
+                c.style.transform = `translate(${p[0] + d[0]}px, ${p[1] + d[1]}px)`; c.style.opacity = '1';
+                c.firstChild.style.transform = `scale(${1 - .18 * cl})`;
+            });
+        } else curs.forEach(c => c.classList.remove('typing'));
+    }
+    requestAnimationFrame(frame);
+</script>
+
+<script type="module">
+    import * as THREE from 'three';
+
+    // The 3D molecule is rendered small and off screen, then redrawn as halftone dots:
+    // one dot per grid cell, sized by how dark that spot is, magenta on carbon, ink on the white atoms.
+    const out = document.getElementById('molecule');
+    const ctx = out.getContext('2d');
+    const CELL = 7;            // CSS px between dot centres
+
+    const gl = document.createElement('canvas');
+    const renderer = new THREE.WebGLRenderer({ canvas: gl, antialias: true, alpha: true, preserveDrawingBuffer: true });
+    renderer.setPixelRatio(1);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    const sample = document.createElement('canvas');
+    const sctx = sample.getContext('2d', { willReadFrequently: true });
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(30, 1, .1, 100);
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8a92, 1.1));
+    const key = new THREE.DirectionalLight(0xffffff, 2.6); key.position.set(-5, 6, 6); scene.add(key);
+    const rim = new THREE.DirectionalLight(0xffffff, .5); rim.position.set(5, -2, -4); scene.add(rim);
+
+    const magenta = new THREE.MeshStandardMaterial({ color: 0xd4136f, roughness: .45 });
+    const white = new THREE.MeshStandardMaterial({ color: 0xf2f2f4, roughness: .5 });
+
+    // Carbon at the centre, four bonds at 109.5° (tetrahedral)
+    const mol = new THREE.Group();
+    mol.add(new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), magenta));
+    const dirs = [[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]].map(v => new THREE.Vector3(...v).normalize());
+    const bondLen = 2.35, bondR = .3, up = new THREE.Vector3(0, 1, 0);
+    const half = new THREE.CylinderGeometry(bondR, bondR, bondLen / 2, 32);
+    const atomGeo = new THREE.SphereGeometry(.72, 48, 32);
+    for (const d of dirs) {
+        const q = new THREE.Quaternion().setFromUnitVectors(up, d);
+        const a = new THREE.Mesh(half, magenta); a.quaternion.copy(q); a.position.copy(d).multiplyScalar(bondLen * .25); mol.add(a);
+        const b = new THREE.Mesh(half, white);   b.quaternion.copy(q); b.position.copy(d).multiplyScalar(bondLen * .75); mol.add(b);
+        const h = new THREE.Mesh(atomGeo, white); h.position.copy(d).multiplyScalar(bondLen + .25); mol.add(h);
+    }
+    // Tilted, so no bond stands straight up; it spins around a slanted axis
+    const holder = new THREE.Group();
+    holder.rotation.set(.55, 0, -.7);
+    holder.add(mol); scene.add(holder);
+    mol.rotation.set(.9, .3, .2);
+
+    let W = 0, H = 0, gw = 0, gh = 0, dpr = 1;
+    function resize() {
+        const w = out.clientWidth, h = out.clientHeight; if (!w || !h) return;
+        dpr = Math.min(2, devicePixelRatio || 1);
+        W = Math.round(w * dpr); H = Math.round(h * dpr); out.width = W; out.height = H;
+        gw = Math.ceil(w / CELL); gh = Math.ceil(h / CELL);
+        renderer.setSize(gw, gh, false); sample.width = gw; sample.height = gh;
+        camera.aspect = w / h;
+        const R = 3.3, frac = .62, vfov = THREE.MathUtils.degToRad(camera.fov);
+        const fitV = R / Math.tan(vfov / 2) / frac;
+        const fitH = R / (Math.tan(vfov / 2) * camera.aspect) / (frac * 1.3);
+        camera.position.set(0, 0, Math.max(fitV, fitH));
+        camera.updateProjectionMatrix();
+    }
+    new ResizeObserver(resize).observe(out); resize();
+
+    const MAG = '#d4136f', INK = '#0c0c0d';
+    const clock = new THREE.Clock();
+    renderer.setAnimationLoop(() => {
+        if (!gw) return;
+        const t = clock.getElapsedTime();
+        mol.rotation.y = .3 + t * .28;
+        holder.position.y = Math.sin(t * .8) * .06;
+        renderer.render(scene, camera);
+
+        sctx.clearRect(0, 0, gw, gh);
+        sctx.drawImage(gl, 0, 0, gw, gh);
+        const px = sctx.getImageData(0, 0, gw, gh).data;
+        ctx.clearRect(0, 0, W, H);
+        const cell = CELL * dpr, maxR = cell * .56;
+        for (const [col, wantMag] of [[INK, false], [MAG, true]]) {
+            ctx.fillStyle = col; ctx.beginPath();
+            for (let y = 0; y < gh; y++) {
+                const off = (y & 1) * cell * .5;          // offset rows, like print halftone
+                for (let x = 0; x < gw; x++) {
+                    const i = (y * gw + x) * 4, a = px[i + 3] / 255;
+                    if (a < .05) continue;
+                    const r = px[i] / 255, g = px[i + 1] / 255, b = px[i + 2] / 255;
+                    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+                    const isMag = mx > 0 && (mx - mn) / mx > .35;
+                    if (isMag !== wantMag) continue;
+                    const lum = .299 * r + .587 * g + .114 * b;
+                    const dark = isMag ? 1 - lum * .9 : 1 - lum;
+                    const k = a * Math.min(1, .1 + dark * 1.15);
+                    const rad = maxR * Math.sqrt(k);
+                    if (rad < .35) continue;
+                    const cx = x * cell + cell / 2 + off, cy = y * cell + cell / 2;
+                    ctx.moveTo(cx + rad, cy); ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+                }
+            }
+            ctx.fill();
+        }
+    });
+</script>
+<script type="module">
+    // ── The three highlight frames: Carbon's own UI (or a canvas design), animated from a looping clock ──
+    const ease = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2, clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), L = (a, b, k) => a + (b - a) * k;
+    const seg = (t, a, b) => clamp((t - a) / (b - a));
+    // a dev-demo is ready once its markup is in and its stylesheets have loaded
+    const ready = host => new Promise(res => {
+        const go = () => Promise.all([...host.shadowRoot.querySelectorAll('link')].map(l => l.sheet ? 0 : new Promise(r => { l.onload = l.onerror = r; }))).then(res);
+        host.shadowRoot && host.shadowRoot.querySelector('[data-theme]') ? go() : host.addEventListener('demo-ready', go, { once: true });
+    });
+    // frame one part of Carbon's UI to fill the host. Measured, applied, then measured again and corrected,
+    // so it lands exactly whatever transforms or offsets the copied markup brings with it
+    function crop(host, root, parts, pad) {
+        const W = host.clientWidth, H = host.clientHeight; if (!W || !H) return 0;
+        const hb = host.getBoundingClientRect();
+        const union = () => { const rs = parts.map(p => p.getBoundingClientRect()); const x = Math.min(...rs.map(r => r.left)), y = Math.min(...rs.map(r => r.top));
+            return { x: x - hb.left, y: y - hb.top, w: Math.max(...rs.map(r => r.right)) - x, h: Math.max(...rs.map(r => r.bottom)) - y }; };
+        Object.assign(root.style, { position: 'absolute', left: '0', top: '0', transformOrigin: '0 0', transform: 'none' });
+        let k = 1, tx = 0, ty = 0; const set = () => root.style.transform = `translate(${tx}px, ${ty}px) scale(${k})`;
+        let r = union(); k = Math.min((W - pad * 2) / r.w, (H - pad * 2) / r.h); set();
+        r = union(); k *= Math.min((W - pad * 2) / r.w, (H - pad * 2) / r.h); set();      // in case the copied markup scales on its own
+        r = union(); tx += (W - r.w) / 2 - r.x; ty += (H - r.h) / 2 - r.y; set();
+        return k;
+    }
+    const relTo = vis => el => { const r = el.getBoundingClientRect(), v = vis.getBoundingClientRect(); return { x: r.left - v.left - vis.clientLeft, y: r.top - v.top - vis.clientTop, w: r.width, h: r.height }; };   // inside the frame's border, where the overlay starts
+    const add = (ov, html) => { const d = document.createElement('div'); d.innerHTML = html.trim(); const el = d.firstChild; ov.appendChild(el); return el; };
+    const place = (el, x, y, o = 1, extra = '') => { el.style.transform = `translate(${x}px, ${y}px) ${extra}`; el.style.opacity = o; };
+    const you = ov => add(ov, `<div class="fx-cur"><svg viewBox="0 0 24 24"><path d="M4 3l15 7.2-6.4 1.6L9.6 18z" fill="#000" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg></div>`);
+    const agent = (ov, n, c) => add(ov, `<div class="fx-cur" style="--c:${c}"><svg viewBox="0 0 20 20"><path d="M3 2l13 7.5-6 1.4-2.6 5.6z" fill="${c}" stroke="#121212" stroke-width="1.2" stroke-linejoin="round"/></svg><span>${n}</span></div>`);
+    const route = (t, pts) => {                           // [[time, [x, y]], ...], eased along a slight arc
+        if (t <= pts[0][0]) return pts[0][1];
+        for (let i = 1; i < pts.length; i++) { const [a, pa] = pts[i - 1], [b, pb] = pts[i];
+            if (t < b) { const k = ease(seg(t, a, b)), bend = Math.sin(Math.PI * k) * .1; return [L(pa[0], pb[0], k) - (pb[1] - pa[1]) * bend, L(pa[1], pb[1], k) + (pb[0] - pa[0]) * bend]; } }
+        return pts[pts.length - 1][1];
+    };
+    const typed = (text, t, a, cps = 16) => text.slice(0, Math.floor(clamp((t - a) * cps, 0, text.length)));
+    const leaf = (sr, text) => { const w = document.createTreeWalker(sr, NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode())) if (n.data.includes(text)) return n.parentElement; };
+    const appRoot = sr => sr.querySelector('[data-app-window]').closest('.origin-top-left');
+    const FILE_ICON = `<svg viewBox="0 0 16 16" fill="none" stroke="#a1a1aa" stroke-width="1.4"><path d="M4 1.5h5.5L13 5v9.5H4z"/><path d="M9.5 1.5V5H13"/></svg>`;
+
+    // each frame: set up once (after its markup loads), re-framed whenever its size changes, drawn every frame while on screen
+    function run(vis, D, setup, tick) {
+        const host = vis.querySelector('dev-demo'), ov = vis.querySelector('.fx-ov');
+        (host ? ready(host) : Promise.resolve()).then(() => {
+            const S = setup(host && host.shadowRoot, host, ov, relTo(vis), vis);
+            const reframe = () => { if (S.frame) S.k = S.frame(); };
+            new ResizeObserver(reframe).observe(host || vis); reframe();
+            let onScreen = false; new IntersectionObserver(es => { onScreen = es[0].isIntersecting; }).observe(vis);
+            const t0 = performance.now();
+            const loop = now => { requestAnimationFrame(loop); if (!onScreen || !vis.clientWidth) return; tick(((now - t0) / 1000) % D, S, vis); };
+            requestAnimationFrame(loop);
+        });
+    }
+
+    const RUNS = {
+        // Point at it: you circle the site's logo with Carbon's pen, types a prompt with the snapshot attached, and the logo changes
+        pinLogo(vis) {
+            // the site's editable parts: each has looks it can take, and the prompt that asks for each look
+            const LOOKS = {
+                logo: { n: 4, ask: ['Swap back to the serif wordmark, it had more character.', "Try a monogram lockup, orange 'f' mark plus the name.", 'Set the wordmark in caps, open up the tracking.', 'Knock it out of a dark pill, see if it holds up small.'],
+                        draw: (el, i) => { el.dataset.v = i; el.innerHTML = ['fieldnotes', '<i>f</i>Fieldnotes', 'FIELDNOTES', 'fieldnotes'][i]; } },
+                link: { n: 5, ask: ['Label it Journal again.', "'Journal' feels heavy. Try 'Read'.", 'Read in the serif italic, so it echoes the logo.', 'Mono caps on Read, a bit more tracking.', "Let's call it Issues instead."],
+                        draw: (el, i) => { const [txt, font] = [['Journal', 0], ['Read', 0], ['Read', 1], ['Read', 2], ['Issues', 0]][i]; el.textContent = txt;
+                            el.style.font = ['', 'italic 400 16px/1 Georgia, serif', '500 11px/1 "Geist Mono", ui-monospace, monospace'][font]; el.style.letterSpacing = font === 2 ? '.12em' : ''; el.style.textTransform = font === 2 ? 'uppercase' : ''; el.style.color = font ? '#211914' : ''; } },
+                head: { n: 3, ask: ['Bring back the original headline.', "Tighten the headline, it's too long for one glance.", 'Reframe the headline around slow reading.'],
+                        draw: (el, i) => { el.textContent = ['Notes from the field, every Sunday.', 'Field notes, every Sunday.', 'Slow reads for busy weeks.'][i]; } },
+                art:  { n: 6, ask: ['Drop the stroke, back to the plain orange.', 'Add a heavy dark stroke to the art.', 'Swap the stroke to horizon blue.', 'Thicker cream border, more like a print mat.', 'Push the art cooler, try a blue gradient.', 'Try a green gradient on the art.'],
+                        draw: (el, i) => { const [bg, edge] = [[0, ''], [0, '6px solid #211914'], [0, '6px solid #8a9aff'], [0, '10px solid #fff3dc'], [1, ''], [2, '']][i];
+                            el.style.background = ['linear-gradient(135deg,#ef5a3c,#ffb199)', 'linear-gradient(135deg,#4f5bff,#a8b4ff)', 'linear-gradient(135deg,#1f9d6a,#a6e3c4)'][bg]; el.style.border = edge; el.style.boxSizing = 'border-box'; } },
+            };
+            const UNDO = ['Revert that.', "Hmm, let's go back.", 'I liked the old one better.', 'Undo, the first one was stronger.', 'Not feeling it, go back.'];
+            const pick = a => a[Math.floor(Math.random() * a.length)];
+            run(vis, 1e6, (sr, host, ov, rel) => {
+                const site = vis.querySelector('.fx-site');
+                const S = { rel, site, flabel: site.querySelector('.fx-flabel'), els: {}, state: {}, hist: {}, edit: null, pos: null,
+                    ink: add(ov, `<svg style="overflow:visible" width="1" height="1"><path pathLength="1" fill="none" stroke="#ff453a" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="1"/></svg>`),
+                    pen: add(ov, `<div style="width:11px;height:11px;margin:-5.5px 0 0 -5.5px;border-radius:50%;border:2px solid #fff;background:#ff453a"></div>`),
+                    pin: add(ov, `<div class="fx-pin"></div>`), flash: add(ov, `<div style="background:#fff;border-radius:6px"></div>`),
+                    load: add(ov, `<div class="fx-load"><b></b><b></b><b></b></div>`), comp: add(ov, `<div class="fx-composer"></div>`) };
+                S.cur = you(ov);
+                for (const k in LOOKS) { S.els[k] = site.querySelector(`[data-el="${k}"]`); S.state[k] = 0; S.hist[k] = []; LOOKS[k].draw(S.els[k], 0); }
+                S.frame = () => {                                // the site's header starts 30% down; the page runs off the right and the bottom
+                    const W = vis.clientWidth, H = vis.clientHeight, k = W / 420;
+                    site.style.transform = `translate(16px, ${H * .3}px) scale(${k})`; S.flabel.style.scale = String(1 / k); return k;
+                };
+                return S;
+            }, (t, S, vis) => {
+                const W = vis.clientWidth, H = vis.clientHeight;
+                // the next edit: a random part that's on screen, circled or pinned; a new look, or (if it was changed before) sometimes asked back
+                // the exact box of a part: text by its glyphs (a Range), the art by its own edges; clipped to what shows in the frame
+                const boxOf = key => { const el = S.els[key], vr = vis.getBoundingClientRect(), v = { left: vr.left + vis.clientLeft, top: vr.top + vis.clientTop };
+                    let r; if (key === 'head' || key === 'link') { const rg = document.createRange(); rg.selectNodeContents(el); r = rg.getBoundingClientRect(); } else r = el.getBoundingClientRect();
+                    const x0 = Math.max(r.left - v.left, 6), y0 = Math.max(r.top - v.top, 6), x1 = Math.min(r.right - v.left, W - 6), y1 = Math.min(r.bottom - v.top, H - 6);
+                    return { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) }; };
+                const plan = t0 => {
+                    const recent = S.recent || [], tired = recent.length >= 2 && recent[0] === recent[1] ? recent[0] : null;   // never the same part three times running
+                    const keys = Object.keys(LOOKS).filter(k => { const b = boxOf(k); return k !== tired && b.w > 14 && b.h > 8; });
+                    const key = pick(keys), L_ = LOOKS[key], cur = S.state[key], back = S.hist[key].length && Math.random() < .4;
+                    S.recent = [key, ...recent].slice(0, 2);
+                    let to; if (back) to = S.hist[key][S.hist[key].length - 1]; else { do to = Math.floor(Math.random() * L_.n); while (to === cur); }
+                    const prompt = back ? pick(UNDO) : L_.ask[to], circle = Math.random() < .65;
+                    const r = boxOf(key), vw = r.w;
+                    const cx = r.x + vw / 2, cy = r.y + r.h / 2, rx = vw / 2 + 10, ry = r.h / 2 + 8, pts = [];
+                    for (let i = 0; i <= 60; i++) { const a = -.5 - i / 60 * (Math.PI * 2 + .7), w = 1 + .05 * Math.sin(i * .35 + t0); pts.push([cx + Math.cos(a) * rx * w, cy + Math.sin(a) * ry * w * (1 + i / 600)]); }
+                    const spot = [r.x + vw * (.35 + Math.random() * .4), r.y + r.h * (.4 + Math.random() * .25)];   // inside the part, so the pin's point lands on it
+                    const mark = circle ? 2.1 : 1.15, type0 = mark + .6, sent = type0 + prompt.length / 15 + .35, load = sent + .3, done = load + 1.1 + Math.random() * .6;
+                    S.ink.querySelector('path').setAttribute('d', 'M' + pts.map(p => p.map(v => v.toFixed(1)).join(' ')).join('L'));
+                    return { key, back, to, prompt, circle, pts, spot, r: { x: r.x, y: r.y, w: vw, h: r.h }, t0, mark, type0, sent, load, done, end: done + .9 + Math.random() * .9, from: S.pos || [W + 30, H * .2], applied: false };
+                };
+                if (!S.edit || t > S.edit.t0 + S.edit.end) S.edit = plan(t);
+                const E = S.edit, u = t - E.t0;
+                // marking it: the circle drawn by your cursor (pen at its tip), or a pin clicked in
+                const draw = E.circle ? ease(seg(u, .95, 2.05)) : 0, fade = 1 - seg(u, E.done + .15, E.done + .5);
+                S.ink.querySelector('path').style.strokeDashoffset = String(1 - draw); S.ink.style.opacity = String(E.circle && draw > 0 ? fade : 0);
+                const pp = E.pts[Math.min(60, Math.round(draw * 60))]; place(S.pen, pp[0], pp[1], E.circle && draw > 0 && draw < 1 ? 1 : 0);
+                const pk = E.circle ? 0 : clamp(seg(u, 1, 1.25) * 1.15); place(S.pin, E.spot[0], E.spot[1], pk > 0 ? fade : 0, `scale(${Math.min(1, pk)})`);
+                const start = E.circle ? E.pts[0] : E.spot, rest = [Math.min(W - 30, (E.circle ? E.pts[60][0] : E.spot[0]) + 46), Math.min(H - 20, (E.circle ? E.pts[60][1] : E.spot[1]) + 34)];
+                const c = E.circle && draw > 0 && draw < 1 ? pp : route(u, [[0, E.from], [.9, start], [E.circle ? 2.05 : 1.2, E.circle ? E.pts[60] : E.spot], [E.mark + .5, rest]]);
+                const click = E.circle ? 0 : Math.max(0, 1 - Math.abs(u - 1) / .09);
+                place(S.cur, c[0], c[1], 1, `scale(${1 - .18 * click})`); S.pos = c;
+                // the snapshot, then your prompt typed and sent
+                const fl = E.circle ? seg(u, 2.1, 2.45) : 0;
+                Object.assign(S.flash.style, { width: E.r.w + 24 + 'px', height: E.r.h + 18 + 'px' }); place(S.flash, E.r.x - 12, E.r.y - 9, fl > 0 && fl < 1 ? .5 * (1 - fl) : 0);
+                const on = seg(u, E.mark + .1, E.mark + .45), gone = seg(u, E.sent, E.sent + .4);
+                S.comp.innerHTML = `<div class="row"><span class="fx-chip"><u></u>${E.circle ? 'Snapshot' : 'Pin'} · ${({ logo: 'Logo', link: 'Nav link', head: 'Headline', art: 'Hero art' })[E.key]}</span></div>
+                    <div class="row" style="margin-top:8px">${u < E.type0 ? '<span class="ph">Message…</span>' : typed(E.prompt, u, E.type0, 15) + (u < E.sent ? '<i class="fx-caret"></i>' : '')}<span class="send">↑</span></div>`;
+                S.comp.style.transform = `translateY(${(1 - ease(on)) * -14 - ease(gone) * 10}px)`; S.comp.style.opacity = String(on * (1 - gone));
+                // working on it: the loading dots beside the element, then the change lands at once
+                const loading = u >= E.load && u < E.done;
+                place(S.load, Math.min(W - 44, E.r.x + E.r.w + 6), Math.max(4, E.r.y - 20), loading ? 1 : 0);
+                if (u >= E.done && !E.applied) {
+                    E.applied = true; const h = S.hist[E.key];
+                    if (E.back) h.pop(); else h.push(S.state[E.key]);
+                    S.state[E.key] = E.to; const el = S.els[E.key]; LOOKS[E.key].draw(el, E.to);
+                    el.classList.remove('fx-pop'); void el.offsetWidth; el.classList.add('fx-pop');
+                }
+            });
+        },
+        // a design file is dragged onto Carbon's Theme tab and its tokens fill in; each cycle the file has a different name
+        tokDrop(vis) {
+            const NAMES = ['DESIGN.md', 'styles.md', 'brand-colours.md', 'tokens.md', 'theme.md', 'design-system.md'], D = 7.5;
+            run(vis, 1e6, (sr, host, ov, rel) => {
+                const list = leaf(sr, 'imported from DESIGN.md').parentElement.parentElement;
+                const S = { rel, list, rows: [...list.children].slice(1), drop: add(ov, `<div class="fx-drop"></div>`), file: add(ov, `<div class="fx-file"></div>`), cycle: -1 };
+                S.cur = you(ov);                                 // added last, so it draws in front of the file
+                S.frame = () => crop(host, appRoot(sr), [list], 14);
+                return S;
+            }, (T, S, vis) => {
+                const n = Math.floor(T / D), t = T - n * D;
+                if (n !== S.cycle) { S.cycle = n; S.file.innerHTML = FILE_ICON + NAMES[n % NAMES.length]; }
+                const H = vis.clientHeight, r = S.rel(S.list);
+                const g = route(t, [[0, [-170, H - 40]], [.4, [-170, H - 40]], [1.9, [r.x + r.w * .42, r.y + r.h * .55]]]);
+                const shake = t > .4 && t < 1.9 ? Math.sin(t * 19) * 1.5 : 0, held = t < 2.05;
+                place(S.file, g[0] - 14, g[1] - 14 + shake, held ? 1 : 1 - seg(t, 2.05, 2.3), held ? '' : `scale(${1 - .3 * seg(t, 2.05, 2.3)})`);
+                const grip = [g[0] - 4, g[1] + 12 + shake];                  // holding the file by its lower edge, clear of the name
+                const cp = t < 2.05 ? grip : route(t, [[2.05, grip], [2.3, grip], [3.2, [vis.clientWidth + 40, grip[1] + 30]]]);
+                place(S.cur, cp[0], cp[1]);
+                Object.assign(S.drop.style, { width: r.w + 8 + 'px', height: r.h + 8 + 'px' }); place(S.drop, r.x - 4, r.y - 4, t > 1.4 && t < 2.2 ? 1 : 0);
+                S.rows.forEach((row, i) => { const k = ease(seg(t, 2.25 + i * .16, 2.6 + i * .16)) * (1 - ease(seg(t, 5.9 + i * .16, 6.25 + i * .16))); row.style.opacity = String(k); row.style.transform = `translateY(${(1 - k) * 6}px)`; });
+            });
+        },
+        // one of the board's frames dragged from tablet to phone and back, its layout and size label following
+        sizeResize(vis) {
+            const A = [744, 1133], B = [393, 852];
+            run(vis, 8, (sr, host, ov, rel) => {
+                const st = document.createElement('style');
+                st.textContent = `.bOGMFq_stage{background:transparent!important;overflow:visible!important}.bOGMFq_stage > :not(.bOGMFq_world){display:none!important}.bOGMFq_frame{transition:none!important}`;
+                sr.appendChild(st);
+                const f = sr.querySelector('.bOGMFq_design[data-format="iPad"]').closest('.bOGMFq_frame');
+                [...sr.querySelectorAll('.bOGMFq_frame')].forEach(o => { if (o !== f) o.remove(); });
+                Object.assign(f.style, { left: '0px', top: '0px', translate: 'none', rotate: 'none' }); f.setAttribute('aria-pressed', 'true');
+                const texts = []; { const w = document.createTreeWalker(f.querySelector('.bOGMFq_label'), NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode())) texts.push([n, n.data]); }
+                const S = { rel, f, cur: you(ov), handle: add(ov, `<div style="width:9px;height:9px;margin:-4.5px 0 0 -4.5px;background:#fff;border:1.5px solid #4b93ff"></div>`) };
+                S.size = (w, h) => { f.style.width = w + 'px'; f.style.height = h + 'px';
+                    texts.forEach(([n, d]) => { n.data = d.replace(/\d+\s*×\s*\d+/, `${Math.round(w)} × ${Math.round(h)}`).replace(/iPad|iPhone/, w < 560 ? 'iPhone' : 'iPad'); }); };
+                S.frame = () => { S.size(...A); const k = crop(host, sr.querySelector('.bOGMFq_world'), [f], 40); f.style.setProperty('--inverse', String(.9 / k)); return k; };
+                return S;
+            }, (t, S, vis) => {
+                const k = ease(seg(t, 1, 3)) - ease(seg(t, 4.6, 6.6));
+                S.size(L(A[0], B[0], k), L(A[1], B[1], k));
+                const r = S.rel(S.f), corner = [r.x + r.w, r.y + r.h];
+                place(S.handle, corner[0], corner[1]);
+                const c = route(t, [[0, [vis.clientWidth + 30, corner[1] + 40]], [.8, corner]]);
+                place(S.cur, t < .8 ? c[0] : corner[0], t < .8 ? c[1] : corner[1]);
+            });
+        },
+    };
+    document.querySelectorAll('.fs-vis[data-run]').forEach(vis => RUNS[vis.dataset.run](vis));
+</script>
+<script>
+    // Design notes: each writer's cursor stays with their comment and now and then works on it, the way people fiddle with a note:
+    // selects a word and types a synonym over it, or picks the card up and nudges it a little. Otherwise the hand rests, drifting.
+    (() => {
+        const box = document.querySelector('.dn-spread'); if (!box) return;
+        const SWAPS = {
+            'Noah Bennett': [['circled', 'marked'], ['spacing', 'padding'], ['screenshot', 'snapshot'], ['exact', 'precise']],
+            'Sam Rivera': [['pulled', 'brought'], ['changed', 'tweaked'], ['every', 'each'], ['could see', 'saw']],
+            'Theo Martin': [['spotted', 'caught'], ['layouts', 'screens'], ['wrapping', 'breaking']],
+            'Lucas Huang': [['game changer', 'breakthrough']],
+        };
+        const ease = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2, clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), L = (a, b, k) => a + (b - a) * k;
+        const esc = x => x.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+        const W = [...box.querySelectorAll('.dn-note')].map((n, i) => {
+            const c = document.createElement('div'); c.className = 'dn-cur'; c.style.setProperty('--c', n.dataset.c);
+            c.innerHTML = `<svg viewBox="0 0 20 20"><path d="M3 2l13 7.5-6 1.4-2.6 5.6z" fill="${n.dataset.c}" stroke="#121212" stroke-width="1.2" stroke-linejoin="round"/></svg><span><img src="/avatars/${n.dataset.a}.jpg" alt="">${n.dataset.n}</span>`;
+            box.appendChild(c);
+            const p = n.querySelector('p');
+            return { n, p, c, i, text: p.textContent, swaps: SWAPS[n.dataset.n] || [], dx: 0, dy: 0, act: null, next: 2 + i * 1.7 + Math.random() * 3, pos: null };
+        });
+        const draw = (w, sel, typed, caret) => {          // the comment's text, with the selection or the word being typed
+            if (!sel) { w.p.textContent = w.text; return; }
+            const [a, b] = sel, mid = typed == null ? `<mark style="background:${w.n.dataset.c}55;color:inherit;border-radius:2px">${esc(w.text.slice(a, b))}</mark>` : esc(typed) + (caret ? `<i style="display:inline-block;width:1.5px;height:1em;vertical-align:-.15em;background:${w.n.dataset.c}"></i>` : '');
+            w.p.innerHTML = esc(w.text.slice(0, a)) + mid + esc(w.text.slice(b));
+        };
+        let on = false; new IntersectionObserver(es => { on = es[0].isIntersecting; }).observe(box);
+        const t0 = performance.now();
+        const loop = now => {
+            requestAnimationFrame(loop); if (!on) return; const t = (now - t0) / 1000;
+            W.forEach(w => {
+                const n = w.n, rest = [n.offsetLeft + w.dx + n.offsetWidth - 34 + Math.sin(t * .6 + w.i) * 7 + Math.sin(t * 1.7 + w.i * 3) * 1.2, n.offsetTop + w.dy + n.offsetHeight - 10 + Math.cos(t * .5 + w.i * 1.3) * 4];   // a hand at rest: a slow, small drift
+                // start something new now and then
+                if (!w.act && t > w.next) {
+                    const options = []; w.swaps.forEach(sw => { const from = w.text.includes(sw[0]) ? sw[0] : w.text.includes(sw[1]) ? sw[1] : null; if (from) options.push(['word', from, from === sw[0] ? sw[1] : sw[0]]); });
+                    const moveHome = Math.hypot(w.dx, w.dy) > 30;
+                    if (options.length && !moveHome && Math.random() < .6) { const [, from, to] = options[Math.floor(Math.random() * options.length)]; const a = w.text.indexOf(from); draw(w);
+                        const rg = document.createRange(), tn = w.p.firstChild; rg.setStart(tn, a); rg.setEnd(tn, a); const r0 = rg.getClientRects()[0] || rg.getBoundingClientRect(), br = box.getBoundingClientRect();
+                        w.act = { kind: 'word', a, b: a + from.length, to, t: t, from: w.pos || rest, start: [r0.left - br.left, r0.bottom - br.top - 3], sel: .9 + from.length * .055 }; }
+                    else { const ang = moveHome ? Math.atan2(-w.dy, -w.dx) : Math.random() * Math.PI * 2, d = 14 + Math.random() * 18;
+                        w.act = { kind: 'drag', t: t, from: w.pos || rest, dx0: w.dx, dy0: w.dy, dx1: w.dx + Math.cos(ang) * d, dy1: w.dy + Math.sin(ang) * d * .7, gx: 30 + Math.random() * 120 }; }
+                }
+                let pos = rest; const A = w.act;
+                if (A && A.kind === 'word') {
+                    // to the word, select it (a beat), type the new word over it at a person's pace, then the hand goes back to rest
+                    // 0–.85 s: to the start of the word; then press and drag across it, the highlight growing under the cursor; a beat; then type
+                    const u = t - A.t, len = A.b - A.a, type0 = A.sel + .35, dur = type0 + A.to.length * .09 + .5;
+                    const kSel = clamp((u - .9) / (A.sel - .9)), n2 = Math.round(len * (kSel < 1 ? kSel * (2 - kSel) : 1));   // drag eases out as it nears the end of the word
+                    if (u < .9 || n2 === 0) draw(w); else if (u < type0) draw(w, [A.a, A.a + n2]); else { const k = Math.floor((u - type0) / .09); draw(w, [A.a, A.b], A.to.slice(0, k), k < A.to.length || Math.floor(u * 2) % 2 === 0); }
+                    const m = w.p.querySelector('mark, i'), br = box.getBoundingClientRect();
+                    let at = u >= type0 && w.pos ? w.pos : A.start; if (m) {   // while the caret blinks off, the hand stays where it was
+                     const rs = m.getClientRects(), r = rs[rs.length - 1]; at = [r.right - br.left + (m.tagName === 'I' ? 3 : 0), r.bottom - br.top - 3]; }
+                    pos = u < .85 ? [L(A.from[0], A.start[0], ease(u / .85)), L(A.from[1], A.start[1], ease(u / .85))] : at;
+                    if (u > dur) { w.text = w.text.slice(0, A.a) + A.to + w.text.slice(A.b); draw(w); w.act = null; w.next = t + 4 + Math.random() * 6; w.backFrom = at; w.backAt = t; }
+                } else if (A && A.kind === 'drag') {
+                    // to the top of the card, press, nudge it a little, let go
+                    const u = t - A.t, grip = [n.offsetLeft + w.dx + A.gx, n.offsetTop + w.dy + 14];
+                    const k = ease(clamp((u - .9) / .7)); w.dx = L(A.dx0, A.dx1, k); w.dy = L(A.dy0, A.dy1, k);
+                    pos = u < .8 ? [L(A.from[0], grip[0], ease(u / .8)), L(A.from[1], grip[1], ease(u / .8))] : grip;
+                    n.style.boxShadow = u > .85 && u < 1.7 ? '0 22px 50px rgba(0,0,0,.6)' : '';
+                    if (u > 1.9) { w.act = null; w.next = t + 4 + Math.random() * 6; w.backFrom = grip; w.backAt = t; }
+                }
+                if (!w.act && w.backFrom) { const k = ease(clamp((t - w.backAt) / .7)); pos = [L(w.backFrom[0], rest[0], k), L(w.backFrom[1], rest[1], k)]; if (k >= 1) w.backFrom = null; }
+                n.style.translate = `${w.dx}px ${w.dy}px`;
+                w.c.style.transform = `translate(${pos[0]}px, ${pos[1]}px)`; w.pos = pos;
+                w.c.style.opacity = getComputedStyle(n).opacity;     // they arrive with their comment
+            });
+        };
+        requestAnimationFrame(loop);
+    })();
+</script>
+<script>
+    // Design notes figures: halftone fill, counting up the first time each comes into view, then staying.
+    (() => {
+        const FIGS = [['2.4k', .42, 'Monthly active users'], ['86k', .7, 'Agent sessions run'], ['220k', .9, 'Pull requests merged'], ['6.8k', .55, 'Total downloads']];   // levels are illustrative, like the figures
+        const fmt = v => (v < 10 ? v.toFixed(1) : Math.round(v)) + 'k';
+        const make = ring => {
+            const label = ring.textContent.trim(), f = FIGS.find(x => x[0] === label) || [label, .6];
+            ring.innerHTML = `<canvas></canvas><b>0k</b>`; const cv = ring.firstChild, num = ring.lastChild, ctx = cv.getContext('2d');
+            const draw = fill => {
+                const d = devicePixelRatio || 1, S = ring.clientWidth; if (!S) return; cv.width = S * d; cv.height = S * d; ctx.setTransform(d, 0, 0, d, 0, 0);
+                const CELL = 7, level = S * (1 - fill);                                     // the surface: dots fill the circle below it
+                for (let y = CELL / 2; y < S; y += CELL) for (let x = CELL / 2; x < S; x += CELL) {
+                    const dx = x - S / 2, dy = y - S / 2; if (dx * dx + dy * dy > (S / 2 - 3) ** 2) continue;
+                    const depth = (y - level) / 22; if (depth < -.2) continue;              // dots grow from nothing just under the surface to full size below
+                    const r = Math.max(0, Math.min(1, depth)) * CELL * .42; if (r < .3) continue;
+                    ctx.fillStyle = `rgba(138,154,255,${.35 + .45 * Math.min(1, depth / 3)})`; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+                }
+            };
+            const R = { ring, num, draw, to: parseFloat(f[0]), lvl: f[1], done: false, set(v, fill) { num.textContent = fmt(v); draw(fill); } };
+            R.set(0, 0);
+            const run = () => { const t0 = performance.now(); const step = now => { const k = Math.min(1, (now - t0) / 1800), e = 1 - Math.pow(1 - k, 3);
+                if (!R.held) R.set(R.to * e, R.lvl * e); if (k < 1) requestAnimationFrame(step); else R.done = true; }; requestAnimationFrame(step); };
+            const once = new IntersectionObserver(es => { if (es[0].isIntersecting) { once.disconnect(); run(); } }, { threshold: .6 }); once.observe(ring);
+            return R;
+        };
+        document.querySelectorAll('.dn-ring').forEach(make);
+    })();
+</script>
+<script>
+    // Design notes spacing: the figures row sits 225px below the lowest comment, and 225px above the FAQ (45px here plus the FAQ's own 180px top padding). Measured, so it holds whatever the comments' heights.
+    (() => {
+        const box = document.querySelector('.dn-spread'), row = box && box.querySelector('.dn-row'), fine = box && box.querySelector('.dn-fine'); if (!row) return;
+        const lay = () => {
+            if (innerWidth <= 860) { box.style.height = ''; return; }
+            const low = Math.max(...[...box.querySelectorAll('.dn-note')].map(n => n.offsetTop + n.offsetHeight));
+            row.style.top = low + 225 + 'px'; box.style.height = low + 225 + row.offsetHeight + 45 + 'px';   // 225 above; the FAQ's 180px padding + 45 below
+
+        };
+        lay(); addEventListener('resize', lay); document.fonts && document.fonts.ready.then(lay);
+    })();
+</script>
+<script>
+    // FAQ pins: each bubble shows its question and sits on the part of the workspace it's about; hovering grows it to hold the answer
+    (() => {
+        const cv = document.getElementById('faqCanvas'); if (!cv) return;
+        const FAQ = [
+            ['Do I have to leave my coding sessions to design?', 'No. The Design workspace is a switch in Carbon’s titlebar, beside your coding sessions. They keep running, and the canvas chat is a session too.', 'up-r'],
+            ['Where does a canvas go when I make one?', 'Into the project you picked, as a .canvas.json file under canvases/. It is a normal file in your repo.', 'dn-r'],
+            ['Does the agent edit the canvas?', 'The agent works in your code. It receives your comment, a snapshot of the board and the canvas’s path, which it can open and read like any other file.', 'dn-l'],
+            ['Can I start from my existing design system?', 'If your tokens live in a Markdown file, yes. Point the Theme tab at it and they come in with references resolved.', 'dn-r'],
+            ['Is the Design workspace free?', 'Yes. It is part of Carbon, which is free and open source. Your agents run on the subscriptions you already have.', 'up-l'],
+        ];
+        const items = FAQ.map(([q, a, dir], i) => {
+            const pin = document.createElement('button'); pin.className = 'fq-pin fq-' + dir;   // fq- prefix: a bare dn-l would pick up the design notes' label style
+            pin.innerHTML = `<b>${i + 1}</b><span class="fq-q"><span>${q}</span><span class="fq-a"><span><p>${a}</p></span></span></span>`; cv.appendChild(pin);
+            return { pin, dir, i };
+        });
+        const host = cv.querySelector('.fq-parts');
+        // hovering a question: everything it isn't about fades back a little (the other questions, and the workspace parts it doesn't point at)
+        const focus = i => {
+            const sr = host.shadowRoot, root = sr && sr.querySelector('.fqp'); if (!root) return;
+            const target = i == null ? null : sr.querySelector(`[data-at="${i}"]`);
+            const dim = (el, off) => { el.style.transition = 'opacity .3s ease'; el.style.opacity = off ? '.28' : ''; };
+            [...root.children].forEach(g => {
+                const has = !target || g.contains(target); dim(g, !has);
+                [...g.children].forEach(c => dim(c, !!target && has && g !== target && !c.contains(target)));   // inside its group, the neighbours fade too (e.g. the tabs beside the token list)
+            });
+            items.forEach(x => { x.pin.style.transition = 'opacity .3s ease, background .2s, box-shadow .2s'; x.pin.style.opacity = i == null || x.i === i ? '' : '.35'; });
+        };
+        items.forEach(x => { x.pin.addEventListener('mouseenter', () => focus(x.i)); x.pin.addEventListener('mouseleave', () => focus(null));
+            x.pin.addEventListener('focus', () => focus(x.i)); x.pin.addEventListener('blur', () => focus(null)); });
+        // pinned by the pointed corner: up = the bubble above its spot (grows upward), dn = below (grows down); r = to the right (grows right), l = to the left
+        const place = () => {
+            if (!host.shadowRoot || !host.shadowRoot.querySelector('[data-at]')) return;
+            if (innerWidth > 860) { const k = Math.min(1.3, cv.clientWidth / 1100); host.style.transform = `scale(${k})`; host.style.left = (cv.clientWidth - 1100 * k) / 2 + 'px'; cv.style.height = 90 + 600 * k + 40 + 'px'; }   // Carbon's own parts, a little larger, centred in the row
+            else { cv.style.height = ''; items.forEach(x => Object.assign(x.pin.style, { left: '', right: '', top: '', bottom: '' })); return; }
+            const c = cv.getBoundingClientRect();
+            items.forEach(x => {   // each bubble is exactly as wide as its question on one line; the answer wraps inside that width
+                const q = x.pin.querySelector('.fq-q > span'); x.pin.style.width = Math.ceil(q.scrollWidth) + 18 + 8 + 7 + 12 + 'px';
+                const at = host.shadowRoot.querySelector(`[data-at="${x.i}"]`), r = at.getBoundingClientRect(), up = x.dir.startsWith('up'), sx = r.left - c.left + r.width * .5, sy = r.top - c.top + r.height * (up ? .2 : .8);
+                Object.assign(x.pin.style, x.dir.endsWith('r') ? { left: sx + 'px', right: '' } : { right: cv.clientWidth - sx + 'px', left: '' });
+                Object.assign(x.pin.style, up ? { bottom: cv.clientHeight - sy + 'px', top: '' } : { top: sy + 'px', bottom: '' });
+            });
+        };
+        place(); addEventListener('resize', place); document.fonts && document.fonts.ready.then(place);
+        new ResizeObserver(place).observe(cv); host.addEventListener('demo-ready', () => { place(); setTimeout(place, 300); });
+        // a slight magnetic pull: a question leans toward the mouse when it comes near (within 150px), easing back when it leaves
+        let mx = null, my = null, raf = 0;
+        items.forEach(x => { x.ox = 0; x.oy = 0; });
+        const pull = () => {
+            let moving = false;
+            items.forEach(x => {
+                const r = x.pin.getBoundingClientRect(), cx = r.left + r.width / 2 - x.ox, cy = r.top + Math.min(r.height, 34) / 2 - x.oy;
+                let tx = 0, ty = 0;
+                if (mx != null) { const dx = mx - cx, dy = my - cy, d = Math.hypot(dx, dy), R = 150 + r.width / 2;
+                    if (d < R) { const k = .14 * (1 - d / R); tx = dx * k; ty = dy * k; } }
+                x.ox += (tx - x.ox) * .14; x.oy += (ty - x.oy) * .14;              // eased, so it glides rather than snaps
+                if (Math.abs(tx - x.ox) > .05 || Math.abs(ty - x.oy) > .05) moving = true;
+                x.pin.style.translate = `${x.ox.toFixed(2)}px ${x.oy.toFixed(2)}px`;
+            });
+            raf = moving || mx != null ? requestAnimationFrame(pull) : 0;
+        };
+        cv.addEventListener('pointermove', e => { mx = e.clientX; my = e.clientY; if (!raf) raf = requestAnimationFrame(pull); });
+        cv.addEventListener('pointerleave', () => { mx = my = null; if (!raf) raf = requestAnimationFrame(pull); });
+    })();
+</script>
+<script src="/design-proposals/carbon-for-designers/actions.js"></script>
+</body>
+</html>

@@ -1,0 +1,36 @@
+{
+  "specVersion": "1.0",
+  "host": {
+    "displayName": "Carbon",
+    "identifier": "carbonhq.sh",
+    "documentationUrl": "https://carbonhq.sh/docs"
+  },
+  "entries": [
+    {
+      "identifier": "urn:air:carbonhq.sh:skill:carbon-cli",
+      "displayName": "Carbon CLI Agent Skill",
+      "type": "text/markdown; profile=\"urn:air:agent-skills\"",
+      "url": "https://carbonhq.sh/.well-known/agent-skills/carbon/SKILL.md",
+      "description": "Use the Carbon CLI to coordinate coding-agent sessions and work with project issues, Pages, and canvases.",
+      "representativeQueries": [
+        "Start a Carbon coding-agent session in its own Git worktree.",
+        "Send a follow-up instruction to an existing Carbon session.",
+        "Link the current Carbon session to a Linear issue.",
+        "Inspect the layers of a Carbon design canvas."
+      ]
+    },
+    {
+      "identifier": "urn:air:carbonhq.sh:mcp:docs",
+      "displayName": "Carbon Docs MCP Server",
+      "type": "application/mcp-server-card+json",
+      "url": "https://carbonhq.sh/mcp/server-card",
+      "description": "Search and read the public Carbon documentation.",
+      "representativeQueries": [
+        "How do I install Carbon and start a first session?",
+        "How do I run a Carbon server on a remote machine?",
+        "Which commands does the Carbon CLI offer?",
+        "Where does Carbon store its data?"
+      ]
+    }
+  ]
+}

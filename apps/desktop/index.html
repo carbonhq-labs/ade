@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en" data-theme="default" data-mode="light" data-transparency>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Carbon</title>
+    <script>
+      // Runs before first paint so a stored theme never shows as a flash of the
+      // default one. Kept in sync with src/lib/theme.ts by hand — it can't import.
+      try {
+        // A dev build opens on Catppuccin so it never reads as the release app;
+        // every dev run is a fresh origin, so this is every dev launch.
+        var t =
+          localStorage.getItem("ade.theme") ||
+          ("%DEV%" === "true" ? "catppuccin" : "default");
+        var m = localStorage.getItem("ade.mode") || "system";
+        // The stored mode is the reader's; a dark-only theme draws dark over
+        // it. Mirrors `darkOnly` in theme.ts, and theme.test.ts holds the two
+        // lists together.
+        var darkOnly = ["cobalt2", "one-dark-pro"];
+        var dark =
+          darkOnly.indexOf(t) >= 0 ||
+          m === "dark" ||
+          (m === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+        var el = document.documentElement;
+        el.dataset.theme = t;
+        el.dataset.mode = dark ? "dark" : "light";
+        el.classList.toggle("dark", dark);
+        el.style.colorScheme = dark ? "dark" : "light";
+        // Unconditional, and it reads no preference to decide it: a window is
+        // translucent, full stop. The stored setting only ever applies in
+        // fullscreen, and nothing can know it is fullscreen before first paint,
+        // so `useGlass` owns that case and this owns the ordinary one.
+        el.dataset.transparency = "";
+        // The window's material is macOS-only, so the translucency that reveals
+        // it is too — anywhere else it would punch a hole through to nothing.
+        // It is the macOS flavour of the transparency above, not a second one:
+        // the CSS only applies it where both attributes are present. `useGlass`
+        // clears it while fullscreen, which leaves the surfaces translucent
+        // against the theme's own backdrop instead of going flat.
+        if (/Mac/.test(navigator.platform)) el.dataset.vibrancy = "";
+      } catch (e) {}
+    </script>
+  </head>
+
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

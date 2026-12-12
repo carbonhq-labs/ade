@@ -1,0 +1,150 @@
+---
+title: Agents
+description: The built-in agent CLIs Carbon runs (Claude Code, Codex, pi, fx, Mistral Vibe and Grok Build), what each supports side by side, how to sign in to each, and what is particular to each one.
+sidebar:
+  order: 0
+---
+
+Carbon does not have a model of its own. It runs a coding agent CLI that you install and sign in to, and draws its work in the chat window. Each session runs one agent, picked when you start it.
+
+You pick the agent in the composer's model picker, in the row of marks at its top. `⌘⇧A` steps to the next one. The row is only there on a new task: a session keeps the agent it started with. To hide an agent you don't use, switch it off in [Settings → Accounts](/settings/accounts).
+
+Carbon does not bundle an agent. Each agent keeps its own login, the same one it uses in your terminal. Install commands are in [Install Carbon](/get-started/install#install-an-agent).
+
+## What each one supports
+
+| | Claude Code | Codex | pi | fx | Grok Build | Mistral Vibe |
+|---|---|---|---|---|---|---|
+| Models | Read from Claude Code, with a built-in fallback | Read from Codex | Read from pi | Read from fx, per provider | Read from Grok Build | Read from Vibe |
+| Effort levels | Low to Max | Low to Max, plus Ultra on some models | pi's levels for each model | The levels each model takes | Low to Extra High | Levels reported by each model |
+| Fast mode | Models that offer it | Models that offer it | No | Models that offer it, per session | Grok 4.7 | No |
+| Permission modes | Ask, Plan, Auto, Full access | Ask, Auto, Full access | None | Ask, Auto | Ask, Auto, Full access | Ask, Auto, Full access |
+| Slash commands | Claude Code's commands and skills | Skills | pi's commands | Skills | Grok Build's commands and skills | Published by Vibe after opening a session |
+| Images in prompts | Yes | Yes, if the model takes them | Yes, if the model takes them | No | Yes, with a compatible Grok Build and model | Yes, if the model takes them |
+| Fork a session | Yes | Yes | Yes | Yes | Yes | Yes |
+| Worktrees | Yes | Yes | Yes | Yes | Yes | Yes |
+| Change during a turn | Model, permission mode, fast mode | Nothing | Model, effort | Model, effort, permission mode and fast mode, for the next turn | Model, effort, fast mode | Nothing |
+| A prompt sent during a turn | Joins the running turn | Joins the running turn | Joins at the next tool call | Waits for the turn to end | Joins at the next step | Steer interrupts and starts another turn. Queue waits. |
+
+What the rows mean:
+
+- **Change during a turn**: these controls stay live while the agent works. Most apply to its next step; fx holds them for the next queued turn. The rest are locked until the turn ends, with a tooltip saying so. Between turns you can change all of them; where the agent cannot take a change in place, Carbon restarts it behind the session and the conversation carries on.
+- **A prompt sent during a turn**: it waits under the transcript, and most agents read it before the turn ends.
+- **Worktrees**: Claude Code makes its own worktree. For the others Carbon makes it before the agent starts. Either way it starts from your remote's default branch, like `origin/main`. See [Worktrees](/using-carbon/worktrees).
+
+Models, effort, fast mode and permission modes are covered in [The composer](/using-carbon/composer). Forks are in [Sessions](/using-carbon/sessions).
+
+## Update an agent
+
+When an installed CLI has an update, the new-task composer shows **Update** below it. Click it or press `⌘U` while it is offered. pi and fx updates wait for a running turn on that agent to finish. If an update fails, **Run in Terminal** lets you finish it there. This updates the CLI; Carbon app updates are separate.
+
+Shortcuts can be changed in Settings → Shortcuts.
+
+## Signing in
+
+| Agent | Sign in from a terminal | Other ways, in Settings → Accounts |
+|---|---|---|
+| Claude Code | `claude auth login` | Claude subscription, or an Anthropic Console account (billed per token) |
+| Codex | `codex login` | ChatGPT subscription, or paste an OpenAI API key |
+| pi | Run `pi`, type `/login`, pick a provider | Sign in to a provider, paste a provider's API key, or **Add an account** |
+| fx | `fx login`, or `fx login vercel`, `fx login codex`, `fx login grok` | Vercel account, or an AI Gateway key |
+| Mistral Vibe | `vibe-acp --setup` | Open Vibe setup to sign in or register an API key |
+| Grok Build | `grok login`, or `grok login --device-auth` with no browser | Grok account, or Device code |
+
+If a turn fails because the agent is logged out, the composer says so, like "Codex isn't logged in", and offers **Log in**, which runs the login in Terminal, and **Copy command**. [Settings → Accounts](/settings/accounts) shows who each agent runs as.
+
+## Claude Code
+
+Anthropic's agent, and the one Carbon supports most fully.
+
+- **Models.** Carbon reads Claude Code's available models, effort levels and fast-mode support. Family aliases such as Opus follow the latest model that Claude Code serves under them; pinned generations stay on that generation. New sessions default to Opus. Use **Shortlist models → Refresh** to read the list again.
+- **Effort** is locked during a turn. A change applies from your next message.
+- **Slash commands.** Type `/` for Claude Code's built-in commands, your own and the project's, plugin commands and skills. `/clear`, `/fast`, `/model` and `/rename` are hidden, because Carbon has its own controls for them and would not follow their effect. Typed by hand they still run, so avoid them.
+- **MCP servers** come from Claude Code's own configuration, the same as in your terminal. Manage them in [Settings → MCP](/settings/mcp). Carbon lets Claude Code run `carbon` itself without a permission card, so it can [start and message other sessions](/cli).
+
+Limits:
+
+- An effort change waits while a background task the agent started (a dev server, a watcher) is still running, and nothing says so. Stop the task first: open the right panel (`⌘E`), pick **More**, and stop it, or press **Stop all**.
+- A command, skill or plugin you add while Carbon runs appears in the `/` picker only after you quit with **Quit completely** and open Carbon again.
+
+## Codex
+
+OpenAI's agent. Carbon asks Codex which models it has, so a model OpenAI ships appears in the picker without a Carbon update. A new session defaults to 6.1 Sol when Codex offers it, otherwise a model from the list Codex reports.
+
+- **Effort.** Max is the deepest reasoning. **Ultra**, on the models that offer it, is the deepest reasoning plus Codex handing parts of the task to helpers on its own. Every model starts on Medium.
+- **Permission modes.** Codex has two settings where most agents have one: when it asks, and what its commands may touch. Commands run in a sandbox the operating system enforces, so a write outside the allowed area fails whether or not anyone was asked.
+
+  | Carbon | Codex | What happens |
+  |---|---|---|
+  | **Ask** | Ask for approval | Asks before acting. Commands can write in the project. |
+  | **Auto** | Approve for me | Works freely in the project. Asks only to step outside it. The default. |
+  | **Full access** | Full access | Never asks. No sandbox. |
+
+- **Skills.** `/` lists your Codex skills. Codex's own menu commands, like `/model` or `/new`, are not listed.
+- **MCP servers** come from Codex's own configuration. Manage them in [Settings → MCP](/settings/mcp).
+
+Limits:
+
+- Carbon needs a recent Codex. An old one reads as not installed: run the installer again.
+- Nothing changes during a turn. Settings wait for the turn to end.
+- Attached images are sent to Codex; the selected model must support images.
+- Model, effort, permission and fast-mode changes apply to the next turn without restarting the agent process.
+
+## pi
+
+An open-source agent from [pi.dev](https://pi.dev) that works with many model providers.
+
+- **Models** are whatever your signed-in providers serve, grouped by provider in the picker and read fresh every couple of minutes. The shortlist starts empty, so the picker first says "No models shortlisted yet": choose **Shortlist models** and star the ones you want. Until you pick one, pi uses its own default.
+- **Effort** is pi's thinking levels for each model. Off and Minimal are not offered.
+- **Permissions.** pi has none of its own and runs what the model asks for, so there is no permission picker. A pi extension that gates tools can still ask, and its questions show as cards.
+- **Images** are sent. If the model takes text only, the composer warns you that the provider may refuse it.
+- **MCP servers** come from pi's own global and trusted project configuration. You can manage those files in [Settings → MCP](/settings/mcp). Extensions can add tools too.
+
+## fx
+
+Vercel's agent, from [fx.sh](https://fx.sh). It runs models through one of three providers: the Vercel AI Gateway, a Codex subscription or a Grok subscription. A Codex login elsewhere on your Mac does not count for fx.
+
+- **Providers.** In the model picker, the three marks after fx's are the providers. Click one and the list changes to its models. It works on a running session too, moving it at your next message, but not during a turn. It also changes fx's default provider in your terminal.
+- **Fast mode** is per session and can change after creation. During a turn the pick applies to the next queued turn. It does not change fx's terminal default. On the AI Gateway the separate "fast" model ids are hidden; use the switch.
+- **Effort** is per model. If fx refuses a level, the turn still runs without it and the transcript says which levels the model takes.
+- **Prompts sent during a turn** wait and go together as one turn when it ends, each in its own bubble. **Now** under the last one, or `⌘⏎`, stops the turn and sends them at once. `Esc` takes the newest back into the composer.
+- **Skills.** `/` lists skills from the same folders fx reads: `.fx/skills`, `skills`, `.opencode/skills`, `.codex/skills`, `.claude/skills`, `.agents/skills` and `.claw/skills` in the project, and `~/.fx/skills`, `~/.config/opencode/skills`, `~/.codex/skills`, `~/.claude/skills`, `~/.agents/skills` and `~/.claw/skills` at home. A skill is a folder holding a `SKILL.md`.
+- **MCP servers.** Under Carbon, fx does not read your MCP servers itself, so Carbon reads servers from `~/.fx/mcp.json` (the file `fx mcp add` writes). For a server that needs a token, set `bearer_token_env` in that file to an environment variable holding it, and export the variable in your shell profile, like `~/.zprofile`. Carbon does not pass a server you signed in to with `fx mcp auth`, a server that fails to start, or servers from a project's own `.mcp.json`.
+- **Session titles.** Carbon names fx sessions itself, and turns off fx's own titles in `~/.fx/settings.json` to avoid a delay after the first turn. That applies to fx in your terminal too.
+
+Limits:
+
+- Images you attach are not sent.
+- The provider choice changes fx's global default, shared with your terminal. Fast mode is per session. Permission-mode changes also update fx's own saved default.
+- fx shortens what a tool returns, so a long result shows only its start.
+- A subagent fx starts has no stop button. Stop the whole turn instead.
+- Carbon adds its own instructions to the first prompt of each new fx session. They are not shown in the transcript.
+
+## Grok Build
+
+xAI's agent. It reads much of the same setup Claude Code does, like `CLAUDE.md`, `~/.claude/skills` and your MCP servers. A new session starts on Grok 4.7; Grok 4.5 stops at High effort.
+
+- **Fast mode.** Grok 4.7 has a fast version. The switch is how you reach it; it is not listed as a model of its own.
+- **Permission modes.** Permission mode is locked during a turn. **Auto** never shows a card: Grok Build judges each action itself, and a blocked action fails with its reason given to the agent.
+
+  :::warning
+  Grok Build's Auto blocks less than you might expect. In testing it blocked deleting a folder inside the project, but let through deleting one outside it, a `git push`, and a web request that sends data. Use **Ask** when that matters.
+  :::
+
+- **Plan mode** is not in the picker, because only Grok Build can enter it. Type `/plan` in a prompt. When the plan is ready a card asks you to **Approve plan** or **Keep planning**, and **View plan** opens it in the right panel's **Plan** tab. See [Permissions](/using-carbon/permissions#approve-a-plan).
+- **Slash commands.** `/` lists Grok Build's commands and skills, but only once a Grok Build session has run in that folder. Until then the picker stays closed.
+- **MCP servers.** Grok Build reads its own config in `~/.grok` and your Claude and Cursor settings, and signs in to them itself. A broken server in any of them slows every Grok Build session's start.
+
+Limits:
+
+- Images require a Grok Build version and model that report image support. Carbon sends them in both new prompts and prompts added during a turn.
+- A subagent or background task Grok Build starts has no stop button. A background task keeps running after you stop the turn, until you settle or delete the session.
+- Under **Ask**, the agent's own `carbon` commands raise a permission card too.
+
+## Mistral Vibe
+
+Install [Vibe](https://docs.mistral.ai/vibe/code/cli/) on the machine that runs the session. Carbon starts `vibe-acp`. Choose **Mistral Vibe** in the picker or pass `--harness vibe` to `carbon session new`. Existing sessions started through the ACP catalog keep their original settings.
+
+- **Models and effort.** Carbon reads Vibe's model aliases and thinking levels from a temporary session and deletes it without sending a prompt. Vibe can save model and thinking changes to its own configuration.
+- **Permissions.** Ask uses Vibe's Ask policy. Auto accepts file edits and asks before running commands. Full access selects Auto Approve.
+- **Updates.** Update Vibe with its installer. Carbon does not check for Vibe releases.

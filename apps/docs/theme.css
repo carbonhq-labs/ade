@@ -1,0 +1,77 @@
+/* Carbon Sans has no CJK; Carbon Sans JP, SC and TC carry it. The site's
+   load.js, run by components/CjkFonts.astro, reorders them by the reader's
+   languages and loads their faces. They lead the stack because Blume's ends
+   in system-ui, which in Safari draws CJK itself; their faces leave out every
+   character Carbon Sans has, so the Latin stays Carbon Sans. */
+:root {
+  --carbon-sans-cjk: "Carbon Sans SC", "Carbon Sans TC", "Carbon Sans JP";
+  --blume-font-body: var(--carbon-sans-cjk), var(--blume-font-body-src);
+  --blume-font-display: var(--carbon-sans-cjk), var(--blume-font-display-src, var(--blume-font-body-src));
+}
+
+/* Blume's type scale jumps from 14px body to 48px titles; this evens it out. */
+.prose {
+  font-size: 1rem;
+}
+
+.prose :where(h1) {
+  font-size: 1.953125rem;
+}
+
+/* The page description Blume draws under the title. */
+.prose > h1 + p.text-lg {
+  font-size: 1rem;
+}
+
+.prose :where(h2) {
+  font-size: 1.5625rem;
+}
+
+.prose :where(pre, table, code) {
+  font-size: 0.9375rem;
+}
+
+/* The step title is the first <p>; its size comes from a variable Steps sets inline. */
+[data-blume-step] > p:first-of-type {
+  color: var(--blume-foreground);
+  font-size: 1rem;
+  font-weight: 500;
+}
+
+[data-blume-step] > span:first-child {
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+[data-blume-toc] > p {
+  font-weight: 500;
+}
+
+/* Blume centres the copyright in a three-column grid; start it in the first. */
+[data-blume-footer] p {
+  grid-column-start: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @view-transition { navigation: auto; }
+
+  header[data-blume-header] { view-transition-name: docs-header; view-transition-class: page-section position-0; }
+  #blume-content { view-transition-name: docs-article; view-transition-class: page-section position-2; }
+  [data-blume-footer] { view-transition-name: docs-footer; view-transition-class: page-section position-4; }
+
+  /* The destination stylesheet also animates sections captured on the marketing site. */
+  ::view-transition-group(.position-0) { --position: 0; }
+  ::view-transition-group(.position-1) { --position: 1; }
+  ::view-transition-group(.position-2) { --position: 2; }
+  ::view-transition-group(.position-3) { --position: 3; }
+  ::view-transition-group(.position-4) { --position: 4; }
+  ::view-transition-old(.page-section) {
+    animation: section-out 600ms ease-in calc(var(--position, 0) * 150ms) both;
+  }
+  ::view-transition-new(.page-section) {
+    animation: section-in 700ms ease-out calc(1200ms + (4 - var(--position, 4)) * 150ms) both;
+  }
+}
+
+@keyframes section-out { to { opacity: 0; translate: 0 -20px; } }
+@keyframes section-in { from { opacity: 0; translate: 0 20px; } }

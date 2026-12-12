@@ -1,0 +1,194 @@
+import { describe, expect, it } from "vitest";
+
+import { changeRange, lastToolResult, splitPath } from "@/lib/changes";
+import type { AgentEvent } from "@/types/events";
+
+/// A prompt carrying a snapshot, or one that failed to take one. Only the
+/// fields `changeRange` reads are filled — the rest of the envelope has no
+/// bearing on which prompt gets picked.
+///
+/// `queued` is always false here: a queued prompt never carries a baseline, so
+/// it is exactly the `null` case below under a different name.
+function prompt(baseline: string | null): AgentEvent {
+  return {
+    id: `e-${baseline ?? "none"}`,
+    sessionId: "s",
+    harness: "claude_code",
+    seq: 0,
+    ts: "2026-08-11T00:00:00Z",
+    turnId: null,
+    subagent: null,
+    payload: {
+      type: "user_message",
+      text: "hi",
+      images: [],
+      issues: [],
+      mcpServers: [],
+      baseline,
+      queued: false,
+      from: null,
+      cwd: null,
+    },
+    raw: null,
+  } as AgentEvent;
+}
+
+/// A turn's close, carrying the frozen tree it finished on — or null for a
+/// non-repo, and for every turn logged before the field existed.
+function turnEnd(head: string | null): AgentEvent {
+  return {
+    ...prompt(null),
+    payload: {
+      type: "turn_completed",
+      status: "success",
+      stopReason: null,
+      finalText: null,
+      usage: null,
+      durationMs: null,
+      head,
+    },
+  } as AgentEvent;
+}
+
+function noise(): AgentEvent {
+  return { ...prompt(null), payload: { type: "assistant_text", block: null, text: "ok" } } as AgentEvent;
+}
+
+describe("changeRange", () => {
+  it("keeps the latest turn even when it changed nothing or has no usable snapshots", () => {
+    const first = [prompt("a"), turnEnd("b")];
+    expect(changeRange([...first, prompt("b"), turnEnd("b")], null, "latest"))
+      .toEqual({ baseline: "b", head: "b", previous: null });
+    expect(changeRange([...first, prompt(null), turnEnd("c")], null, "latest").baseline).toBeNull();
+    expect(changeRange([...first, prompt("b"), turnEnd(null)], null, "latest").baseline).toBeNull();
+    expect(changeRange([turnEnd("c")], { promptId: "outside", baseline: "b" }, "latest").baseline).toBe("b");
+  });
+
+  it("keeps a long turn's baseline when its prompt is outside the bounded tail", () => {
+    expect(changeRange([noise(), turnEnd("finished")], { promptId: "outside", baseline: "before" }))
+      .toEqual({ baseline: "before", head: "finished", previous: null });
+    expect(changeRange([noise()], { promptId: "outside", baseline: "before" }).baseline).toBe("before");
+  });
+
+  it("uses a newer live prompt and ignores context once the original prompt is paged in", () => {
+    const old = prompt("before");
+    const context = { promptId: old.id, baseline: "before" };
+    expect(changeRange([noise(), turnEnd("finished"), prompt("live")], context))
+      .toEqual({ baseline: "live", head: null, previous: { baseline: "before", head: "finished" } });
+    expect(changeRange([old, noise(), turnEnd("finished")], context)).toEqual(changeRange([old, noise(), turnEnd("finished")]));
+  });
+  it("takes the newest snapshot, so the range is the last turn", () => {
+    const events = [prompt("aaa"), noise(), prompt("bbb"), noise(), prompt("ccc")];
+
+    expect(changeRange(events).baseline).toBe("ccc");
+  });
+
+  it("freezes the head on the turn's own close", () => {
+    // An idle session must stop absorbing what later touches the checkout —
+    // the head is the tree the turn finished on, not the tree as of the read.
+    const events = [prompt("aaa"), noise(), turnEnd("hhh")];
+
+    expect(changeRange(events)).toEqual({ baseline: "aaa", head: "hhh", previous: null });
+  });
+
+  it("leaves the head open while the turn is still running", () => {
+    // The previous turn's close sits *before* the newest prompt, so it must
+    // not cap a turn it didn't end — a running turn diffs against "now". That
+    // turn rides along for the panel to show until this one writes something.
+    const events = [prompt("aaa"), turnEnd("old"), prompt("bbb"), noise()];
+
+    expect(changeRange(events)).toEqual({
+      baseline: "bbb",
+      head: null,
+      previous: { baseline: "aaa", head: "old" },
+    });
+  });
+
+  it("skips a finished turn that changed nothing", () => {
+    // Head equal to baseline is the same tree: a question about the code
+    // keeps the diff it was asking about.
+    const events = [prompt("aaa"), turnEnd("hhh"), prompt("bbb"), turnEnd("bbb")];
+
+    expect(changeRange(events)).toEqual({ baseline: "aaa", head: "hhh", previous: null });
+  });
+
+  it("looks past unchanged turns for the running turn's stand-in", () => {
+    const events = [prompt("aaa"), turnEnd("h1"), prompt("bbb"), turnEnd("bbb"), prompt("ccc")];
+
+    expect(changeRange(events).previous).toEqual({ baseline: "aaa", head: "h1" });
+  });
+
+  it("keeps the previous turn beside a finished one", () => {
+    // Its first paint is a live preview that may predate the write, so the
+    // panel needs something to stand in until the frozen read lands.
+    const events = [prompt("aaa"), turnEnd("h1"), prompt("bbb"), turnEnd("h2")];
+
+    expect(changeRange(events)).toEqual({
+      baseline: "bbb",
+      head: "h2",
+      previous: { baseline: "aaa", head: "h1" },
+    });
+  });
+
+  it("never offers a turn left open as the previous one", () => {
+    const events = [prompt("aaa"), turnEnd("h1"), prompt("bbb"), prompt("ccc"), turnEnd("h3")];
+
+    expect(changeRange(events).previous).toEqual({ baseline: "aaa", head: "h1" });
+  });
+
+  it("keeps the newest turn when none changed anything", () => {
+    // Otherwise the panel would claim there is no snapshot at all.
+    const events = [prompt("aaa"), turnEnd("aaa"), prompt("bbb"), turnEnd("bbb")];
+
+    expect(changeRange(events)).toEqual({ baseline: "bbb", head: "bbb", previous: null });
+  });
+
+  it("takes the newest close, so a report-back turn supersedes the prompt's own", () => {
+    // A background subagent writes past its turn's result; the promptless
+    // turn that narrates its findings closes on a fresher tree.
+    const events = [prompt("aaa"), turnEnd("first"), turnEnd("later")];
+
+    expect(changeRange(events).head).toBe("later");
+  });
+
+  it("skips a close that carried no snapshot rather than stopping at it", () => {
+    const events = [prompt("aaa"), turnEnd("hhh"), turnEnd(null)];
+
+    expect(changeRange(events).head).toBe("hhh");
+  });
+
+  it("falls through a prompt that took no snapshot rather than giving up", () => {
+    // Otherwise the newest prompt would answer null and hide a diff the
+    // previous baseline can still produce. Reachable on a worktree session,
+    // whose first prompt has no tree to snapshot yet.
+    expect(changeRange([prompt("aaa"), prompt(null)]).baseline).toBe("aaa");
+    expect(changeRange([prompt(null), prompt("bbb")]).baseline).toBe("bbb");
+  });
+
+  it("is null when nothing recorded a snapshot", () => {
+    // The ordinary state of a session in a plain directory, and of every
+    // prompt logged before the field existed. Not an error.
+    const none = { baseline: null, head: null, previous: null };
+    expect(changeRange([prompt(null), noise()])).toEqual(none);
+    expect(changeRange([])).toEqual(none);
+  });
+});
+
+describe("splitPath", () => {
+  it("keeps the basename whole and leaves the trailing slash on the directory", () => {
+    // The two halves are rendered adjacent, so the separator has to live on
+    // one of them or the path reads as "src/libtools.ts".
+    expect(splitPath("src/lib/tools.ts")).toEqual({ dir: "src/lib/", name: "tools.ts" });
+    expect(splitPath("README.md")).toEqual({ dir: "", name: "README.md" });
+  });
+});
+
+describe("lastToolResult", () => {
+  it("moves on a tool finishing and on nothing else", () => {
+    const result = (id: string) =>
+      ({ ...prompt(null), id, payload: { type: "tool_call_completed", callId: id, result: {} } }) as AgentEvent;
+    expect(lastToolResult([])).toBe("");
+    expect(lastToolResult([prompt(null), result("a"), noise(), turnEnd("t")])).toBe("a");
+    expect(lastToolResult([result("a"), result("b"), noise()])).toBe("b");
+  });
+});

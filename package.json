@@ -1,0 +1,19 @@
+{
+  "name": "ade",
+  "private": true,
+  "license": "Apache-2.0",
+  "version": "0.0.0",
+  "type": "module",
+  "packageManager": "pnpm@11.9.0",
+  "scripts": {
+    "app": "pnpm --filter carbon run app",
+    "tauri": "pnpm --filter carbon run tauri",
+    "web": "pnpm --filter @carbon/web run dev",
+    "docs": "pnpm --filter @carbon/docs run dev",
+    "build:app": "pnpm --filter carbon run build",
+    "build:web": "pnpm --filter @carbon/web run build",
+    "deploy:cloudflare": "node apps/web/scripts/deploy-cloudflare.mjs",
+    "domain": "node apps/web/scripts/switch-domain.mjs",
+    "test": "pnpm --filter carbon run test"
+  }
+}

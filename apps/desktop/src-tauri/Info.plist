@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Merged into the bundle's own Info.plist by Tauri's bundler.
+
+  No usage string here is optional: macOS kills a process that reaches for a
+  protected device without one, rather than refusing the request, so a
+  missing key presents as the app disappearing. The sentence is what the
+  system prompt shows, so it says what the device is for.
+
+  Bluetooth and the camera are Chromium's, which runs in this process. A
+  passkey sign-in (Google's, for one) looks for a nearby phone over
+  Bluetooth, and that crashed the app on login (CBN-218).
+-->
+<plist version="1.0">
+  <dict>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Carbon transcribes what you say into the composer. Audio is processed on this Mac and never leaves it.</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Websites in Carbon's browser use Bluetooth to sign you in with a passkey on a nearby phone.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Websites in Carbon's browser can ask to use your camera, for example for a video call.</string>
+  </dict>
+</plist>

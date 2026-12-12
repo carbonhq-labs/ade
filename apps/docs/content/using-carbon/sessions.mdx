@@ -1,0 +1,175 @@
+---
+title: Sessions and the sidebar
+description: Find sessions in the sidebar, read its marks and groups, pin, settle, set aside, fork, rename and delete sessions, and move between them from the keyboard.
+sidebar:
+  order: 5
+---
+
+Every conversation with an agent is a session, and the sidebar lists them. Carbon calls them tasks on screen: **New Task**, "No tasks yet". The sidebar is ordered by what each session needs from you, so the ones waiting on you are at the top.
+
+{/* screenshot: the sidebar with a yellow-marked row, a green-marked row and a pinned group */}
+
+## The sidebar
+
+From the top:
+
+- **New Task** (`⌘N`) opens the new-task composer.
+- **Issues** (`⌘I`) opens the issues page.
+- **Search** (`⌘F`) filters the list by title. `Esc` clears it.
+- The list heading reads **Projects**. Two buttons beside it switch the list: **Show drafts** (dashed circle) and **Show settled** (double tick). Each turns into **Show active** while its view is up, and the heading says **Drafts** or **Settled**.
+
+`⌘B` hides and shows the sidebar.
+
+## Read a row
+
+Each row shows the session's title and, on the right, when it last changed. A mark on the left edge says it wants you:
+
+| Mark | Means | Clears when |
+|---|---|---|
+| **Yellow** | The agent is waiting on you: a permission request or a question. | You answer it. |
+| **Green** | The turn finished and you have not read it. | You open the session. |
+
+Yellow wins when both apply. Other things the row can show:
+
+- **Working orb** in place of the time: a turn is running.
+- **Pull request glyph** before the title: green open, grey draft, purple merged, red when checks failed on an open one. Hover for the number and state.
+- **Spinning dashed circle** in place of the time: the pull request's checks are running.
+- **Faded**: the session is set aside, or, in the settled view, last changed before today.
+- **Indented under another row**: a session another session started, for example with `carbon session new`.
+
+Hover a row for **Settle** (tick) and **More** (⋯), which opens the same menu as right-clicking. Rest on it a moment and a card opens beside it with the full title, the machine it runs on, when it last changed and its project; while one card is open, moving to another row or project swaps it at once. A title too long for its row slides left to show its end.
+
+## How the list is ordered
+
+Sessions sit inside their projects. Click a project to fold or open it; Carbon remembers which ones you folded. An open project shows its five newest sessions, then **Show more**. Inside a project:
+
+1. Pinned sessions.
+2. Everything else, newest first.
+3. Set aside, faded at the bottom. A session nobody touched for three days is set aside on its own.
+
+A session another session started sits under its parent. Pinned projects come first, then the order you drag them into in Settings → Profiles. Sessions outside every attached project go in **Other**, at the bottom.
+
+A folded project shows the strongest mark of its sessions on the right: yellow when one waits on you, the working orb when a turn runs, green when one finished unread.
+
+The settled view groups by project too, newest first, with no pinned or set-aside order.
+
+## Projects
+
+Hover a project for a card with its folders and **Edit project**. The **⋯** button beside its name opens a menu:
+
+| Item | Key | Does |
+|---|---|---|
+| **Pin** / **Unpin** | `P` | Moves the project to the top of the list. |
+| **Edit** | `E` | Opens Edit project. |
+| **Archive chats** | `A` | Settles every session in the project that is not running. |
+| **Remove project** | | Detaches the project. Its sessions stay, under **Other**. |
+
+The pencil beside **⋯** starts a new session in that project.
+
+**Edit project** sets the name, the icon and its colour, and the project's **source folders**. A project can hold several folders. The first one is the **primary**: new sessions run there, and the agent reads that folder's `CLAUDE.md` or `AGENTS.md`. Hover another folder and click **Make primary** to change it. The agent can also read and write the other folders: Claude Code gets each one as `--add-dir`, Codex as a writable root. Sessions started in any of the folders list under the project. A folder can belong to one project only.
+
+## Read several sessions together
+
+Drag a task from the sidebar onto the chat and drop it on a highlighted edge to open a split view. Drop left or right for another column, or above or below for a stacked pane. Drag a pane's header to rearrange it.
+
+Click a pane to focus it. The composer, header and side panel follow that session. `⌘⌥1`–`⌘⌥9` focus panes. A pane's **Close pane** button, or `⌘W` when applicable, removes it from the layout without settling the session.
+
+Split groups appear together in the sidebar before the normal session groups.
+
+## Conversation details and crew
+
+Click **Toggle pinned summary** in the session header for its workspace, branch, changes, pull requests, task lists, sources and context usage. **Summary options** lets you choose what appears; drag section grips to change their order.
+
+When an agent starts other Carbon sessions, they form its **Crew**. Running members and pending questions appear in the pinned summary. Click a member to open its full conversation. Finished members collapse under a count such as **3 done**; click it to expand them. `⌘⇧C` toggles Crew.
+
+Crew sessions have their own conversations and worktrees. They are different from a harness's internal subagents. See [Orchestration](/cli/orchestration) for starting and messaging crew members.
+
+## Pin a session
+
+Right-click a row and choose **Pin**. Pinned sessions sit at the top under **Pinned**, across projects, with the sessions they started. **Unpin** puts it back.
+
+## Set a session aside
+
+Right-click and choose **Set aside** to move a session to the bottom of the list, faded, without settling it. **Bring back** returns it. A session untouched for three days is set aside on its own, and comes back when it next changes.
+
+## Mark unread
+
+Right-click a finished, read session and choose **Mark unread** to put its green mark back.
+
+## Settle a session
+
+Settle when you are done with a session: hover its row and click the tick (**Settle**).
+
+Settling stops the session's agent and everything it started, such as background shells and dev servers, and closes its browser tabs. The session's browser profile is deleted, so its sign-ins are gone. The transcript stays. You cannot settle a session mid-turn; the button is hidden until the turn ends.
+
+A settled session moves to the settled view. Its composer is replaced by "Unsettle this task to send a follow-up." with an **Unsettle** button. If it ran in a worktree, settling offers to delete the worktree; see [Worktrees](/using-carbon/worktrees#delete-a-worktree).
+
+### The settled view
+
+Click **Show settled**. Settled sessions are grouped under their project's heading. Sessions last changed before today are faded. Click a project heading to start a new task there.
+
+### Unsettle
+
+Click **Unsettle** on the settled session's bar, or hover its row and click the undo arrow. The session goes back to the active list and resumes the next time you send.
+
+## Drafts
+
+Click **Show drafts** to see tasks you saved with `⌘S` from the new-task composer. Click one to open it. See [Prompts](/using-carbon/prompts#drafts).
+
+## Fork a session
+
+A fork copies a whole conversation into a new session, so you can try a different direction without losing the first. Right-click a row, open **Fork**, and pick:
+
+- **Fork in new worktree** (`1`): the copy runs in a new worktree. The worktree starts from your remote's default branch, so it does not have the original session's file changes, only its conversation.
+- **Fork here** (`2`): the copy runs in the same folder as the original.
+
+The fork opens selected. It shows the copied conversation at once and starts its agent at your first send. It sits beside the original in the sidebar.
+
+| Agent | Fork |
+|---|---|
+| Claude Code | Yes |
+| pi | Yes |
+| Grok | Yes |
+| Codex | Yes |
+| fx | Yes |
+
+Fork is disabled while the session's turn is running. pi and fx copy their conversation when you fork. Claude Code, Codex and Grok complete the agent-side copy at the fork's first send, so a parent turn sent in between can be included even though the copied Carbon transcript does not show it. A session must have a conversation to copy; a failed first start has none.
+
+## Rename a session
+
+Carbon titles a session from its first prompt, then replaces that with a short title the agent's cheapest model writes. Grok titles its own sessions.
+
+To rename, double-click the session's title in the tab row above the transcript, or press `⏎` on it. `⏎` saves, `Esc` cancels.
+
+## Delete a session
+
+Right-click and choose **Delete**, then **Delete** again at "Are you sure?". This stops the agent and removes the transcript, its attached images and its worktree. It cannot be undone.
+
+**Detach from parent** on a nested row moves it to the top level.
+
+## Move between sessions
+
+| Shortcut | Does |
+|---|---|
+| `⌘N` | New task |
+| `⌘⇧↑` / `⌘⇧↓` | Previous / next session, in the order the sidebar draws |
+| `⌃1` … `⌃0` | Jump to a session; hold `⌃` to see each row's number |
+| `⌘⌥↑` / `⌘⌥↓` | Jump to the previous / next group |
+| `⌘F` | Search sessions |
+| `⌘B` | Toggle sidebar |
+
+You can change any of these in Settings → Shortcuts.
+
+## Quit and come back
+
+Closing Carbon or pressing `⌘Q` asks **Quit Carbon?**. **Quit** leaves sessions running in the background. Reopen Carbon to return to them. **Quit completely** stops the background server and its sessions too. See [Permissions](/using-carbon/permissions#after-a-restart) for pending cards.
+
+## The Dock badge
+
+The number on Carbon's Dock icon counts sessions waiting on you plus sessions finished and unread: the yellow and green marks, in every Profile. It clears as you deal with them.
+
+## Limits
+
+- A fork copies the whole conversation; there is no fork from a chosen message.
+- Forking needs the agent's saved conversation. Carbon reports when that conversation is missing.
+- Unsettling does not bring back a deleted worktree or browser profile.

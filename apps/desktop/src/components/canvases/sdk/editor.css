@@ -1,0 +1,692 @@
+/* The editor as the app's shell holds it: a row of sidebar, stage and inspector. The sidebar's
+   surface is the shell's own (SidebarFrame), so the nav paints none. */
+.cs-app {
+  display: flex;
+  flex: 1;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  outline: none;
+  color: var(--foreground);
+  font-size: 12px;
+  container-type: inline-size;
+}
+.cs-nav,
+.cs-inspector {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.cs-title,
+.cs-inspector-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 42px;
+  flex-shrink: 0;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--hairline);
+}
+.cs-title strong {
+  overflow: hidden;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cs-title svg { flex-shrink: 0; color: var(--muted-foreground); }
+.cs-title-name {
+  display: flex;
+  min-width: 0;
+  margin: 0 -4px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: text;
+}
+.cs-title-name:hover { background: var(--sidebar-accent); }
+.cs-title-field {
+  display: flex;
+  min-width: 0;
+  margin: 0 -4px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px var(--ring);
+}
+.cs-inspector-head { color: var(--muted-foreground); }
+.cs-scroll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.cs-inspector {
+  width: clamp(238px, 22%, 294px);
+  flex-shrink: 0;
+  border-left: 1px solid var(--hairline);
+  background: var(--background);
+}
+.cs-inspector[hidden] { display: none; }
+@container (max-width: 750px) {
+  .cs-nav { max-width: 180px; }
+  .cs-inspector { width: 222px; }
+}
+/* What floats over the board: notices, a page switch, the composer. It takes no presses
+   itself, so the board under it stays live. */
+.cs-hud {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  pointer-events: none;
+}
+.cs-hud-end { justify-content: flex-end; }
+.cs-hud-fill { flex: 1; }
+.cs-hud > :not(.cs-hud-fill) { min-height: 0; }
+.cs-stage-notices,
+.cs-page-switch {
+  align-self: flex-start;
+  max-width: 100%;
+  border-radius: var(--radius-md);
+  background: var(--background);
+  pointer-events: auto;
+}
+.cs-page-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+}
+.cs-page-switch span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cs-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+}
+.cs-agent-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  margin-right: 2px;
+  border-radius: 50%;
+  background: var(--muted-foreground);
+}
+/* Locked for an agent's draft: the values stay readable, and say they cannot be changed. */
+.cs-inspector-body[inert] { opacity: 0.6; }
+.cs-load {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+/* The floating composer comes from the app with this class; the stage gives it its corner. */
+.cs-hud .ce-composer {
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
+  min-height: 0;
+}
+.cs-hud .ce-composer > :is(section, button) {
+  position: relative;
+  max-width: 100%;
+  max-height: 100%;
+  pointer-events: auto;
+}
+.cs-hud .ce-composer [data-composer-toolbar] { flex-wrap: wrap; }
+.cs-hud .ce-composer > section > :last-child {
+  min-height: 0;
+  flex-shrink: 1;
+}
+.cs-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.cs-section h2 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+/* The inspector stacks these beside the shared paint panels, so its own sections take their
+   look: one heading size and one rhythm down the whole column. */
+.cs-inspector .cs-section {
+  gap: 7px;
+  padding: 11px 12px;
+  border-bottom-color: var(--hairline);
+}
+.cs-inspector .cs-section h2 {
+  font-size: var(--text-ui, 13px);
+  font-weight: 550;
+  color: var(--foreground);
+}
+
+.cs-tree { flex: 1; border-bottom: 0; }
+.cs-rows { display: flex; flex-direction: column; }
+.cs-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding-right: 8px;
+  border-radius: var(--radius-sm);
+  cursor: default;
+  user-select: none;
+  white-space: nowrap;
+  outline-offset: -2px;
+}
+.cs-row span { overflow: hidden; text-overflow: ellipsis; }
+.cs-row svg { flex-shrink: 0; color: var(--muted-foreground); }
+.cs-row[data-hovered] { box-shadow: inset 0 0 0 1px var(--ring); }
+.cs-row[data-selected] { background: color-mix(in srgb, var(--ring) 22%, transparent); }
+.cs-row[data-moving] { opacity: 0.5; }
+.cs-fold {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 14px;
+  height: 18px;
+  margin-right: -4px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--muted-foreground);
+}
+.cs-fold svg { transition: rotate 120ms ease-out; }
+.cs-row[aria-expanded="true"] .cs-fold svg { rotate: 90deg; }
+button.cs-fold:hover { color: var(--foreground); }
+.cs-tree > .cs-section-head { margin-bottom: 2px; }
+
+.cs-stage {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.cs-toolbar {
+  position: absolute;
+  z-index: 2;
+  top: 10px;
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--popover);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.18);
+}
+.cs-tool-group { display: inline-flex; gap: 2px; }
+.cs-tool {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-md);
+  color: var(--foreground);
+}
+.cs-tool:hover:not(:disabled) { background: var(--muted); }
+.cs-tool[aria-pressed="true"] { background: var(--ring); color: white; }
+.cs-tool:disabled { opacity: 0.35; }
+.cs-tool-sep { width: 1px; align-self: stretch; margin: 4px 2px; background: var(--border); }
+/* Point editing's bar sits under the main one, which stays for Pen and the history buttons. */
+.cs-vector-bar { top: 58px; }
+.cs-tool-labelled {
+  display: inline-flex;
+  gap: 6px;
+  width: auto;
+  padding: 0 9px;
+  font-size: 12px;
+}
+.cs-mirroring { display: flex; width: 100%; }
+.cs-mirroring .cs-icon { flex: 1; }
+.cs-zoom {
+  min-width: 44px;
+  padding: 0 6px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+  text-align: right;
+}
+.cs-zoom::after { content: attr(data-zoom); }
+
+.cs-board { flex: 1; min-height: 0; cursor: default; }
+.cs-board:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.cs-board[data-tool="hand"],
+.cs-board[data-panning] { cursor: grab; }
+.cs-board[data-tool="Frame"],
+.cs-board[data-tool="Rectangle"] { cursor: crosshair; }
+.cs-board[data-tool="Text"] { cursor: text; }
+.cs-world { transform-origin: 0 0; }
+
+.cs-layer {
+  outline: none;
+  border-radius: var(--ce-layer-radius, 0px);
+  --resize-x: initial;
+  --resize-y: initial;
+  --resize-width: initial;
+  --resize-height: initial;
+}
+/* `--px` is set on the layer itself while it is ringed; see `ringed` in primitive.ts. */
+.cs-layer[data-lassoed] { box-shadow: 0 0 0 var(--px) var(--ring); }
+.cs-text { display: block; outline: none; min-width: 1ch; }
+.cs-text[contenteditable] { cursor: text; caret-color: currentColor; }
+.cs-vector { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.cs-video { display: block; width: 100%; height: 100%; object-fit: contain; }
+/* Without controls a press belongs to the layer, which drags it. */
+.cs-video:not([controls]) { pointer-events: none; }
+.cs-placeholder {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  color: var(--muted-foreground);
+  border: 1px dashed var(--border);
+}
+
+.cs-world,
+.cs-overlays {
+  --select: #0d99ff;
+  --snap: #f24822;
+}
+/* The world holds the layers alone and the overlays move beside it with the same transform. With
+   the overlays inside, every pan or zoom step made WebKit walk every layer on the page, for their
+   positions and for what the overlays overlap: 17ms a step on a page of 6,000 layers, 1ms without
+   (#400). Both are layers of their own, so a step moves them without a layout. */
+.cs-world,
+.cs-overlays { will-change: transform; }
+/* The zoom lives here and not on the world: a custom property there is inherited by every layer,
+   so each zoom step restyled the whole page (CBN-352). */
+.cs-overlays {
+  position: absolute;
+  left: 0;
+  top: 0;
+  --px: calc(1px / var(--canvas-zoom));
+}
+.cs-outline,
+.cs-selection,
+.cs-guide {
+  position: absolute;
+  pointer-events: none;
+}
+.cs-outline { box-shadow: 0 0 0 var(--px) var(--select); }
+.cs-hover { box-shadow: 0 0 0 calc(1.5 * var(--px)) var(--select); }
+.cs-selection { box-shadow: 0 0 0 var(--px) var(--select); }
+/* Figma's size badge: blue, under the box, the same size at every zoom. */
+.cs-selection::after {
+  content: attr(data-size);
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  translate: -50% 0;
+  margin-top: calc(8 * var(--px));
+  padding: calc(2 * var(--px)) calc(5 * var(--px));
+  border-radius: calc(3 * var(--px));
+  background: var(--select);
+  color: white;
+  font: 500 calc(11 * var(--px)) / 1.3 system-ui, sans-serif;
+  white-space: nowrap;
+}
+/* The box is the frame's own and lets presses through; only the name above it takes them. */
+.cs-frame-name { position: absolute; pointer-events: none; }
+.cs-frame-name > span {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  max-width: 100%;
+  padding-bottom: calc(4 * var(--px));
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font: 500 calc(11 * var(--px)) / 1.3 system-ui, sans-serif;
+  /* Mid grey, not a theme colour: it sits on the page's own fill, which any canvas may set. */
+  color: rgb(140 140 140);
+  pointer-events: auto;
+  user-select: none;
+}
+.cs-frame-name[data-selected] > span { color: var(--select); }
+.cs-guide[data-axis="y"] { border-left: var(--px) solid var(--snap); translate: calc(-0.5 * var(--px)) 0; }
+.cs-guide[data-axis="x"] { border-top: var(--px) solid var(--snap); translate: 0 calc(-0.5 * var(--px)); }
+.cs-guide[data-kind="insert"] { border-color: var(--select); border-width: calc(2 * var(--px)); }
+.cs-guide[data-label]::after {
+  content: attr(data-label);
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
+  padding: calc(1 * var(--px)) calc(4 * var(--px));
+  border-radius: calc(2 * var(--px));
+  background: var(--snap);
+  color: white;
+  font: 500 calc(11 * var(--px)) / 1.3 system-ui, sans-serif;
+  white-space: nowrap;
+}
+.cs-guide[data-axis="y"][data-label]::after { left: calc(-0.5 * var(--px)); }
+.cs-guide[data-axis="x"][data-label]::after { top: calc(-0.5 * var(--px)); }
+.cs-handle {
+  --s: calc(8px / var(--canvas-zoom));
+  position: absolute;
+  width: var(--s);
+  height: var(--s);
+  margin: calc(var(--s) / -2);
+  padding: 0;
+  border: var(--px) solid var(--select);
+  background: white;
+  pointer-events: auto;
+}
+.cs-handle:focus-visible { outline: calc(2 * var(--px)) solid var(--select); }
+.cs-handle[data-resize-handle="n"],
+.cs-handle[data-resize-handle="s"],
+.cs-handle[data-resize-handle="e"],
+.cs-handle[data-resize-handle="w"] { opacity: 0; }
+.cs-handle[data-resize-handle="n"],
+.cs-handle[data-resize-handle="s"] { width: 100%; margin-left: 0; left: 0; }
+.cs-handle[data-resize-handle="e"],
+.cs-handle[data-resize-handle="w"] { height: 100%; margin-top: 0; top: 0; }
+.cs-handle[data-resize-handle^="n"] { top: 0; }
+.cs-handle[data-resize-handle^="s"] { top: 100%; }
+.cs-handle[data-resize-handle$="w"] { left: 0; }
+.cs-handle[data-resize-handle$="e"] { left: 100%; }
+
+.cs-lasso {
+  position: absolute;
+  pointer-events: none;
+  border: 1px solid var(--ring);
+  background: color-mix(in srgb, var(--ring) 12%, transparent);
+}
+.cs-inspector { display: flex; flex-direction: column; }
+.cs-input {
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+.cs-num {
+  display: flex;
+  align-items: center;
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+}
+.cs-num:focus-within { border-color: var(--ring); }
+.cs-num-label {
+  width: 22px;
+  text-align: center;
+  color: var(--muted-foreground);
+  cursor: ew-resize;
+  user-select: none;
+}
+.cs-num-input {
+  width: 0;
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.cs-handle:not([data-resize-handle="n"], [data-resize-handle="s"], [data-resize-handle="e"], [data-resize-handle="w"]) { z-index: 1; }
+
+/* Inspector, laid out like Figma's Design panel. */
+.cs-head { flex-direction: column; }
+.cs-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.cs-label { font-size: 11px; color: var(--muted-foreground); }
+.cs-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; align-items: start; }
+.cs-pair.cs-top { grid-template-columns: auto 1fr; gap: 10px; }
+.cs-stack { display: flex; flex-direction: column; gap: 8px; }
+.cs-seg {
+  display: flex;
+  height: 26px;
+  padding: 1px;
+  border-radius: var(--radius-sm);
+  background: var(--muted);
+}
+.cs-icon {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  min-width: 24px;
+  border-radius: calc(var(--radius-sm) - 1px);
+  color: var(--foreground);
+}
+.cs-icon:hover:not(:disabled) { background: var(--background); }
+.cs-icon:disabled { opacity: 0.35; }
+.cs-icon[aria-pressed="true"] { background: var(--background); box-shadow: 0 0 0 1px var(--border); }
+.cs-num:has(:disabled) { opacity: 0.5; }
+.cs-num-suffix { padding-right: 6px; color: var(--muted-foreground); }
+
+.cs-size { display: flex; min-width: 0; }
+.cs-size .cs-num { flex: 1; min-width: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.cs-mode {
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-left: 0;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.cs-mode:disabled { opacity: 0.6; }
+.cs-menu {
+  z-index: 50;
+  min-width: 88px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--popover);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
+  font-size: 12px;
+}
+.cs-menu-item { padding: 4px 8px; border-radius: var(--radius-sm); cursor: default; }
+.cs-menu-item[data-highlighted] { background: var(--select, #0d99ff); color: white; }
+.cs-menu-item[aria-selected="true"] { font-weight: 600; }
+
+/* The 3×3 pad: dots, with bars on the chosen cell drawn along the flow, as Figma does. */
+.cs-pad {
+  display: grid;
+  grid-template-columns: repeat(3, 20px);
+  grid-template-rows: repeat(3, 20px);
+  padding: 4px;
+  border-radius: var(--radius-sm);
+  background: var(--muted);
+}
+.cs-cell { position: relative; border-radius: 3px; }
+.cs-cell::after {
+  content: "";
+  position: absolute;
+  inset: 50%;
+  width: 3px;
+  height: 3px;
+  translate: -50% -50%;
+  border-radius: 50%;
+  background: var(--muted-foreground);
+}
+.cs-cell:hover::after { background: var(--foreground); }
+.cs-cell[aria-pressed="true"]::after {
+  width: 10px;
+  height: 3px;
+  border-radius: 1px;
+  background: #0d99ff;
+  box-shadow: 0 -4px 0 #0d99ff, 0 4px 0 #0d99ff;
+}
+.cs-pad[data-flow="horizontal"] .cs-cell[aria-pressed="true"]::after {
+  width: 3px;
+  height: 10px;
+  box-shadow: -4px 0 0 #0d99ff, 4px 0 0 #0d99ff;
+}
+
+.cs-check { display: flex; align-items: center; gap: 8px; cursor: default; }
+.cs-box {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--background);
+}
+.cs-box[aria-checked="true"] { background: #0d99ff; border-color: #0d99ff; color: white; }
+.cs-box-mark { display: grid; place-items: center; }
+
+/* An agent at work. A layer it has placed but not finished is a shimmering skeleton: its own
+   paint is held back, so text, fills and vectors all read as one placeholder shape. */
+@keyframes cs-shimmer {
+  from { background-position: 150% 0; }
+  to { background-position: -50% 0; }
+}
+.cs-layer[data-building] {
+  background: linear-gradient(100deg, rgb(140 140 150 / 0.16) 35%, rgb(190 190 200 / 0.34) 50%, rgb(140 140 150 / 0.16) 65%) !important;
+  background-size: 250% 100% !important;
+  -webkit-background-clip: border-box !important;
+  background-clip: border-box !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  animation: cs-shimmer 1.3s linear infinite;
+  border-radius: max(var(--ce-layer-radius, 0px), calc(4 * var(--px)));
+}
+.cs-layer[data-building] > .cs-text,
+.cs-layer[data-building] > .cs-placeholder,
+.cs-layer[data-building] > .cs-video,
+.cs-layer[data-building] > .cs-vector { visibility: hidden; }
+/* A frame still filling up keeps its children visible: a faint wash under a dashed edge. */
+.cs-layer[data-building][data-kind="Frame"] {
+  background: rgb(140 140 150 / 0.07) !important;
+  outline: var(--px) dashed rgb(190 190 200 / 0.45);
+  animation: none;
+}
+
+.cs-world,
+.cs-overlays { --agent: #d97757; }
+.cs-agent-selection {
+  position: absolute;
+  pointer-events: none;
+  box-shadow: 0 0 0 calc(1.5 * var(--px)) var(--agent);
+}
+.cs-agent-selection::before {
+  position: absolute;
+  padding: calc(2 * var(--px)) calc(6 * var(--px));
+  border-radius: calc(3 * var(--px));
+  background: var(--agent);
+  color: white;
+  font: 500 calc(11 * var(--px)) / 1.3 system-ui, sans-serif;
+  white-space: nowrap;
+}
+/* Its name sits on the box's top edge, as a collaborator's does in Figma, with no size badge. */
+.cs-agent-selection::before {
+  content: attr(data-name);
+  bottom: 100%;
+  left: calc(-1.5 * var(--px));
+  margin-bottom: calc(4 * var(--px));
+  border-bottom-left-radius: 0;
+}
+/* The cursor lives in canvas units like the layers, so it glides between them, and is scaled
+   back to screen size about its tip, which is the point it names. */
+.cs-agent-cursor {
+  position: absolute;
+  z-index: 3;
+  width: 18px;
+  height: 20px;
+  pointer-events: none;
+  scale: calc(1 / var(--canvas-zoom));
+  transform-origin: 0 0;
+  transition: left 0.32s cubic-bezier(0.3, 0.7, 0.3, 1), top 0.32s cubic-bezier(0.3, 0.7, 0.3, 1);
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.35));
+}
+.cs-agent-cursor svg { display: block; translate: -1.5px -1.5px; }
+.cs-agent-cursor::after {
+  content: attr(data-name);
+  position: absolute;
+  left: 14px;
+  top: 18px;
+  padding: 2px 7px;
+  border-radius: 4px 9px 9px 9px;
+  background: var(--agent);
+  color: white;
+  font: 500 11px / 1.3 system-ui, sans-serif;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .cs-layer[data-building] { animation: none; }
+  .cs-agent-cursor { transition: none; }
+}
+
+.cs-theme > .ce-heading { padding: 6px 12px; }
+
+.cs-stage-notices:empty { display: none; }
+/* A section's title with its icon actions at the end. */
+.cs-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 22px;
+}
+.cs-actions { display: flex; gap: 2px; }
+.cs-icon-action {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-sm);
+  color: var(--muted-foreground);
+}
+.cs-icon-action:hover:not(:disabled) { background: var(--muted); color: var(--foreground); }
+.cs-icon-action:disabled { opacity: 0.4; }
+/* The page list keeps its own row padding. */
+.cs-pages-section { padding-inline: 0; }
+.cs-pages-section > .cs-section-head { padding-inline: 10px; }
+.cs-pages-section .ce-pages { padding: 0; margin: 0; border-bottom: 0; }
+
+.cs-board[data-vector-editing] .cs-selection,
+.cs-board[data-vector-editing] .cs-hover { visibility: hidden; }
+/* The outline of a layer being dragged out. */
+.cs-draft path {
+  fill: none;
+  stroke: var(--ce-vector-accent, #498bff);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+/* A tool slot with more than one tool: the tool, and a narrow chevron for its menu. */
+.cs-tool-slot { display: flex; align-items: center; }
+.cs-tool-more {
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  color: var(--muted-foreground);
+}
+.cs-tool-more:hover:not(:disabled) { color: var(--foreground); background: var(--muted); }
+
+/* The layers paint apart from the overlays above them: a selection box or a handle changing
+   would otherwise repaint every layer on a large page. The layer keeps the scale it was drawn at,
+   so useCrispLayers drops the hint for a frame once a zoom settles. */
+.cs-layers { position: absolute; left: 0; top: 0; will-change: transform; }
+/* The host's pinned summary under Page brings its own sections and rules. */
+.cs-inspector-idle { padding: 2px; }

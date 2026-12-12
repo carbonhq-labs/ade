@@ -1,0 +1,2278 @@
+//! `carbon` — run and manage Carbon sessions from outside the app.
+//!
+//! Deliberately standalone. It links neither the app nor tokio: one connect,
+//! one write, one read, exit. That keeps startup instant, which matters because
+//! the usual caller is an agent shelling out to it — and it is what lets this
+//! ship for linux, where there is no Carbon app to be part of.
+//!
+//! Everything about *where* to connect lives in [`carbon_proto::endpoint`], so
+//! moving the app to a server changes one function and nothing here.
+
+use clap::{Args, CommandFactory, Parser, Subcommand};
+
+mod automation;
+mod board;
+mod canvas;
+mod discovery;
+mod draft;
+mod pages;
+mod secret;
+mod pr;
+mod task;
+mod transcript;
+mod question;
+mod video;
+mod recovery;
+mod machine;
+mod setup;
+#[cfg(windows)]
+mod windows;
+use carbon_proto::{
+    encode_line, BrowserAction, BrowserRequest, CreateSession, Envelope, Get, Is, IssueInput,
+    LinkIssues, ListSessions, Locator, OnMachine, RenameSession, Request, Response, SendMessage,
+    SessionRef, SessionSummary, SetAside, SettleSession, ShareAction, ShareRequest, WriteIssue,
+};
+use draft::DraftCommand;
+use std::io::{BufRead, BufReader, ErrorKind, Write};
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+/// The skill, embedded rather than downloaded at install time — a skill that
+/// describes a different version of the CLI than the one installed is worse
+/// than no skill, and fetching it separately is exactly how that happens.
+const SKILL: &str = include_str!("../skill/SKILL.md");
+
+#[cfg(unix)]
+const INSTALLER_URL: &str = "https://carbonhq.sh/install.sh";
+#[cfg(windows)]
+const INSTALLER_URL: &str = "https://carbonhq.sh/install.ps1";
+
+#[derive(Parser)]
+#[command(
+    name = "carbon",
+    version,
+    about = "Run and manage Carbon sessions.",
+    long_about = "Run and manage Carbon sessions.\n\nCarbon runs coding agents in parallel, one \
+                  session per piece of work. This creates those sessions from the command line, \
+                  so an agent in one session can fan work out into several.\n\nRequires the Carbon \
+                  app to be running."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+
+    /// Run this on another machine, as `carbon machine ls` names it. `session ls` also takes `all`. A session id finds its
+    /// machine on its own.
+    #[arg(long, global = true, value_name = "NAME")]
+    machine: Option<String>,
+}
+
+/// `--machine`, read by [`send`] so every request can carry it.
+static MACHINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+#[derive(Subcommand)]
+enum Command {
+    /// Discover available harnesses and inspect their capabilities.
+    #[command(subcommand, arg_required_else_help = true)]
+    Harness(discovery::HarnessCommand),
+    /// Search models and their supported settings.
+    #[command(subcommand, arg_required_else_help = true)]
+    Model(discovery::ModelCommand),
+    /// Inspect interrupted work, resume a session or retry an unsubmitted message.
+    #[command(subcommand)]
+    Recovery(recovery::RecoveryCommand),
+    /// Start, list and message sessions, and settle or rename them.
+    #[command(subcommand, arg_required_else_help = true)]
+    Session(SessionCommand),
+    /// Inspect, wait for or cancel an opt-in delegated task.
+    #[command(subcommand, arg_required_else_help = true)]
+    Task(task::TaskCommand),
+    /// Watch this session's pull request and get woken when it needs you.
+    #[command(subcommand, arg_required_else_help = true)]
+    Pr(pr::PrCommand),
+    /// Tag a session with an issue, or comment on a Linear issue and change its status.
+    #[command(subcommand, arg_required_else_help = true)]
+    Issue(IssueCommand),
+    /// Save tasks for later, list them, and start or remove them.
+    #[command(subcommand, arg_required_else_help = true)]
+    Draft(DraftCommand),
+    /// Schedule prompts that run on their own, and list, run, pause or remove them.
+    #[command(subcommand, arg_required_else_help = true)]
+    Automation(automation::AutomationCommand),
+    /// Post, reply, read and work tasks on this server's Carbon Board.
+    #[command(subcommand, arg_required_else_help = true)]
+    Board(board::BoardCommand),
+    /// Edit project canvases and drive the desktop Design workspace.
+    Canvas(canvas::CanvasArgs),
+    /// Create and edit Pages and slide decks in Spaces.
+    #[command(subcommand, arg_required_else_help = true)]
+    Pages(pages::PagesCommand),
+    /// Request a one-use secret hand-off through Carbon's private card.
+    #[command(subcommand, arg_required_else_help = true)]
+    Secret(secret::SecretCommand),
+    /// Save a finished MP4 to Spaces → Videos for the user to edit.
+    #[command(subcommand, arg_required_else_help = true)]
+    Video(video::VideoCommand),
+    /// Drive this session's browser: open pages, read them, click and type.
+    Browser(BrowserCommand),
+    /// Publish one of this session's dev servers as a public link, list the
+    /// live ones, or stop one.
+    #[command(arg_required_else_help = true, args_conflicts_with_subcommands = true)]
+    Share(ShareArgs),
+    /// The machines this one reaches: add, list, rename, connect, remove.
+    #[command(subcommand, arg_required_else_help = true)]
+    Machine(machine::MachineCommand),
+    /// This machine's Carbon server: install, start, stop, run in the foreground.
+    #[command(subcommand, arg_required_else_help = true)]
+    Server(setup::ServerCommand),
+    /// Upgrade this binary to the newest release.
+    Update(Update),
+    /// Manage the skill that documents this CLI.
+    #[command(subcommand, arg_required_else_help = true)]
+    Skill(SkillCommand),
+    /// Print a completion script for a shell: bash, zsh, fish, elvish or
+    /// powershell.
+    Completion { shell: clap_complete::Shell },
+    #[cfg(windows)]
+    #[command(name = "__serve-background", hide = true)]
+    ServeBackground {
+        #[arg(long)]
+        home: PathBuf,
+    },
+
+    // The spellings before `session` and `server`, kept so what already calls
+    // them still runs: agents holding an older skill, and remote servers —
+    // the app's SSH connect runs `carbon service start` there, and a tunnel's
+    // systemd unit runs `carbon tunnel`, against whichever CLI that box has.
+    #[command(hide = true)]
+    New(New),
+    #[command(hide = true)]
+    Ls(Ls),
+    #[command(hide = true)]
+    Send(Send),
+    #[command(hide = true)]
+    Setup(setup::Install),
+    #[command(hide = true)]
+    Serve(setup::Run),
+    #[command(subcommand, hide = true)]
+    Service(setup::ServiceCommand),
+    #[command(hide = true)]
+    Tunnel(setup::Tunnel),
+}
+
+#[derive(Subcommand)]
+enum SessionCommand {
+    /// Start a new session working on a prompt.
+    New(New),
+    /// List sessions.
+    Ls(Ls),
+    /// Send a message into a session that already exists.
+    Send(Send),
+    /// Read a session's transcript in pages, as JSON: messages, or tool activity too.
+    Read(transcript::ReadArgs),
+    /// Wait for a session's turn to end, then print its status as JSON. Timing out
+    /// leaves the turn running.
+    Wait(transcript::WaitArgs),
+    /// Read a durable message's delivery state as JSON.
+    Delivery(DeliveryArgs),
+    /// Cancel a durable message that has not entered submission.
+    CancelDelivery(DeliveryArgs),
+    /// Print a session's open questions as JSON. Permission prompts are not listed.
+    Questions(question::Questions),
+    /// Answer a question another session asked: one you started or delegated a task to, or any from a terminal.
+    Answer(question::Answer),
+    /// Rename a session. Its title stays yours: no generated one replaces it.
+    Rename(Rename),
+    /// Stop the turn a session is running, like its Stop button.
+    Stop(SessionArg),
+    /// Settle a finished session: it stops, and leaves the active list.
+    Settle(Settle),
+    /// Bring a settled session back to the active list.
+    Unsettle(SessionArg),
+    /// Sink a session to the bottom of the sidebar: started, not wanted now.
+    SetAside(SessionArg),
+    /// Take a session out of set-aside.
+    UnsetAside(SessionArg),
+    /// The worktree setup from the repo's carbon.json: its state, a wait on
+    /// it, or a rerun. Run `--wait` before installing dependencies or testing.
+    Setup(SetupArgs),
+}
+
+#[derive(Args)]
+struct SetupArgs {
+    /// The session, as printed by `carbon session ls`. Defaults to the
+    /// session running this command.
+    session_id: Option<String>,
+    /// Wait while setup is running, up to `--timeout` seconds. Run it again
+    /// if it is still running then.
+    #[arg(long)]
+    wait: bool,
+    /// Seconds `--wait` waits, at most 600.
+    #[arg(long, default_value_t = 110, requires = "wait")]
+    timeout: u64,
+    /// Copy the files and run setup again in the session's worktree.
+    #[arg(long, conflicts_with = "wait")]
+    rerun: bool,
+    /// One JSON object, for reading with a program.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args)]
+struct DeliveryArgs {
+    session_id: String,
+    message_id: String,
+}
+
+#[derive(Args)]
+struct SessionArg {
+    /// The session, as printed by `carbon session ls`.
+    session_id: String,
+}
+
+#[derive(Args)]
+struct Rename {
+    /// The session, as printed by `carbon session ls`.
+    session_id: String,
+    title: String,
+}
+
+#[derive(Args)]
+struct Settle {
+    /// The session, as printed by `carbon session ls`.
+    session_id: String,
+    /// Delete its worktree and branch too, whatever they hold — uncommitted
+    /// and unpushed work included. Without it the worktree stays.
+    #[arg(long)]
+    delete_worktree: bool,
+}
+
+#[derive(Args)]
+struct New {
+    /// Print the creation receipt, including effective settings, as JSON.
+    #[arg(long)]
+    json: bool,
+    /// Track this delegation and deliver its immutable result to the calling session.
+    #[arg(long)]
+    task: bool,
+
+    /// Make the calling session's active task await this task.
+    #[arg(long = "await", requires = "task")]
+    awaited: bool,
+
+    /// Reuse this ID and the same arguments to retry without creating another session.
+    #[arg(long)]
+    request_id: Option<String>,
+
+    /// What the session should work on. Write it for someone who has not read
+    /// your conversation — the new session inherits no context.
+    prompt: String,
+
+    /// Repo to run in. Defaults to the calling session's project, or the git
+    /// repo of the current directory.
+    #[arg(long)]
+    project: Option<PathBuf>,
+
+    /// A model alias the harness knows, like opus or sonnet on claude_code.
+    /// Defaults to the calling session's model.
+    #[arg(long)]
+    model: Option<String>,
+
+    /// low, medium, high, xhigh, max or ultra. Defaults to the calling session's
+    /// effort, then the model's own.
+    #[arg(long)]
+    effort: Option<String>,
+
+    /// Which agent runs it: claude_code, codex, pi, fx, vibe or grok.
+    #[arg(long)]
+    harness: Option<String>,
+
+    /// Base the new session's worktree on existing work: a session id, a
+    /// branch, or any git ref. Committed work only. Defaults to
+    /// origin/<default>.
+    #[arg(long, alias = "from", value_name = "SESSION|REF")]
+    base: Option<String>,
+
+    /// The session's title. Without it one is generated from the prompt.
+    #[arg(long)]
+    title: Option<String>,
+
+    /// The issue this work is against, like DRA-53. Repeat for several.
+    #[arg(long = "issue", value_name = "ISSUE")]
+    issues: Vec<String>,
+
+    /// Run at the agent's faster tier, which costs more usage. Defaults to the
+    /// calling session's setting when the agent is the same.
+    #[arg(long)]
+    fast: bool,
+
+    /// Keep the session out of the sidebar. It shows only in the calling
+    /// session's crew, where the user can still open it or show it in the
+    /// sidebar. Needs a calling session.
+    #[arg(long)]
+    hidden: bool,
+
+    /// plan, manual, dontAsk, auto or bypassPermissions. Defaults to the
+    /// calling session's. Never broader than the calling session's: a child
+    /// may narrow its parent's mode, not widen it.
+    #[arg(long, value_name = "MODE")]
+    permission_mode: Option<String>,
+}
+
+#[derive(Args)]
+struct Update {
+    /// Install the newest release even when it is the one already running.
+    /// Reinstalls a damaged binary; `CARBON_VERSION=<tag>` downgrades.
+    #[arg(long)]
+    force: bool,
+
+    /// Which releases to take: `beta` also takes stable ones. Defaults to the
+    /// channel this binary came from, so a beta install stays on beta.
+    #[arg(long, value_parser = ["stable", "beta"])]
+    channel: Option<String>,
+}
+
+#[derive(Args)]
+struct Send {
+    /// Track this delegation and deliver its immutable result to the calling session.
+    #[arg(long)]
+    task: bool,
+
+    /// Make the calling session's active task await this task.
+    #[arg(long = "await", requires = "task")]
+    awaited: bool,
+
+    /// Reuse this ID and the same arguments to retry without submitting another message.
+    #[arg(long)]
+    request_id: Option<String>,
+
+    /// The session to send to, as printed by `carbon session ls`.
+    session_id: String,
+
+    /// The message. Write it for someone who cannot see your conversation.
+    prompt: String,
+}
+
+#[derive(Args)]
+struct Ls {
+    /// Every project, not just this one.
+    #[arg(long)]
+    all: bool,
+
+    /// One JSON array, for reading with a program.
+    #[arg(long)]
+    json: bool,
+
+    /// Repo to list. Defaults to the calling session's project, or the git repo
+    /// of the current directory.
+    #[arg(long)]
+    project: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum IssueCommand {
+    /// Tag a session with one or more issues.
+    Link(IssueLinkArgs),
+    /// Remove issues from a session. The issues themselves are untouched.
+    Unlink(IssueLinkArgs),
+    /// Post a comment on a Linear issue. The key stays in Carbon.
+    Comment(IssueCommentArgs),
+    /// Move a Linear issue to a status, by name.
+    Status(IssueStatusArgs),
+}
+
+#[derive(Args)]
+struct IssueCommentArgs {
+    /// The issue, like FOR-140.
+    identifier: String,
+
+    /// The comment, as one string.
+    #[arg(allow_hyphen_values = true)]
+    body: String,
+}
+
+#[derive(Args)]
+struct IssueStatusArgs {
+    /// The issue, like FOR-140.
+    identifier: String,
+
+    /// The status, by name, like Done or "In Progress".
+    #[arg(allow_hyphen_values = true)]
+    status: String,
+}
+
+#[derive(Args)]
+struct IssueLinkArgs {
+    /// Issue identifiers, like DRA-53 or owner/repo#12.
+    #[arg(required = true, value_name = "ISSUE")]
+    session_and_issues: Vec<String>,
+
+    /// The session to tag, as printed by `carbon session ls`. Defaults to the
+    /// session running this command.
+    #[arg(long)]
+    session: Option<String>,
+
+    /// The issue's title, so the tag reads as more than an identifier.
+    #[arg(long, value_name = "TITLE")]
+    title: Option<String>,
+
+    /// The issue's web address, so the tag becomes a link.
+    #[arg(long, value_name = "URL")]
+    url: Option<String>,
+}
+
+/// Every verb lands on the session's active tab; `open` makes one if none.
+/// A TARGET is `@e12` from the last `snapshot`, or a CSS selector.
+const BROWSER_VERBS: &str = "\
+Verbs:
+  open <url> | back | forward | reload | close
+  tab [new [url] | <id> | close [id]]
+  snapshot [-i] [-c] [-s <selector>]
+  click|dblclick|focus|hover|check|uncheck|scrollintoview <target>
+  type|fill <target> <text> | select <target> <value> | press <key>
+  scroll <up|down|left|right> [pixels]
+  get <text|html|value|title|url|count|box> [target] | get attr <target> <name>
+  is <visible|enabled|checked> <target>
+  find <role|text|label|placeholder|alt|title|testid|first|last|nth> <value> <verb> [arg]
+  wait [<selector> | <ms>] [--url ..] [--text ..] [--load ..]
+  screenshot [path] [--full] | eval <js> | console | errors
+  set viewport <w> <h> | set device <name> | zoom <percent|reset>
+  record start | record stop [name]
+screenshot and record lay the page out at 1440×900, or the last set viewport/device.";
+
+#[derive(Args)]
+#[command(after_help = BROWSER_VERBS)]
+struct BrowserCommand {
+    /// A verb and its words; the list is below.
+    #[arg(required = true, allow_negative_numbers = true, value_name = "VERB")]
+    words: Vec<String>,
+
+    /// The session whose browser to drive. Defaults to the session running
+    /// this command.
+    #[arg(long)]
+    session: Option<String>,
+
+    /// Answer as JSON rather than text.
+    #[arg(long)]
+    json: bool,
+
+    /// snapshot: interactive elements only.
+    #[arg(short, long)]
+    interactive: bool,
+
+    /// snapshot: interactive elements and headings only.
+    #[arg(short, long)]
+    compact: bool,
+
+    /// snapshot: only inside this selector.
+    #[arg(short, long)]
+    selector: Option<String>,
+
+    /// find role: the accessible name.
+    #[arg(long)]
+    name: Option<String>,
+
+    /// find: match the whole string, not a part of it.
+    #[arg(long)]
+    exact: bool,
+
+    /// wait: for the URL to contain this.
+    #[arg(long)]
+    url: Option<String>,
+
+    /// wait: for this text to be on the page.
+    #[arg(long)]
+    text: Option<String>,
+
+    /// wait: for the page to finish loading.
+    #[arg(long)]
+    load: Option<String>,
+
+    /// screenshot: the whole document rather than the viewport.
+    #[arg(long)]
+    full: bool,
+}
+
+#[derive(Args)]
+#[command(
+    after_help = "Anyone with a link can open it. Only the session's own dev servers can be shared."
+)]
+struct ShareArgs {
+    #[command(subcommand)]
+    command: Option<ShareCommand>,
+
+    /// `carbon share <port>`, the spelling before `share start`.
+    #[arg(hide = true)]
+    port: Option<u16>,
+
+    /// The session whose dev servers these are. Defaults to the session
+    /// running this command.
+    #[arg(long, global = true)]
+    session: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum ShareCommand {
+    /// Publish a dev server and print its public link.
+    Start { port: u16 },
+    /// Take a link down.
+    Stop { port: u16 },
+    /// List live links: this project's, or every one with --all.
+    Ls(Ls),
+}
+
+#[derive(Subcommand)]
+enum SkillCommand {
+    /// Write the skill to ~/.claude/skills/carbon/ and ~/.codex/skills/carbon/,
+    /// where Claude Code and Codex find it.
+    Install,
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("carbon: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), String> {
+    let cli = Cli::parse();
+    if let Some(machine) = cli.machine {
+        // These act on this machine, or on nothing a server answers.
+        if !matches!(
+            cli.command,
+            Command::Harness(_)
+                | Command::Model(_)
+                | Command::Session(_)
+                | Command::Recovery(_)
+                | Command::Task(_)
+                | Command::Issue(_)
+                | Command::Draft(_)
+                | Command::Automation(_)
+                | Command::Canvas(_)
+                | Command::Pages(_)
+                | Command::Secret(_)
+                | Command::Browser(_)
+                | Command::Share(_)
+                | Command::New(_)
+                | Command::Ls(_)
+                | Command::Send(_)
+        ) {
+            return Err("--machine takes harness, model, session, task, draft, automation, issue, pages, secret, browser and share commands".into());
+        }
+        let _ = MACHINE.set(machine);
+    }
+    match cli.command {
+        Command::Harness(command) => discovery::harness(command),
+        Command::Model(command) => discovery::model(command),
+        Command::Session(command) => session(command),
+        Command::Recovery(command) => recovery::run(command),
+        Command::Task(command) => task::run(command),
+        Command::Pr(command) => pr::run(command),
+        Command::Issue(IssueCommand::Link(args)) => link_issues(args, false),
+        Command::Issue(IssueCommand::Unlink(args)) => link_issues(args, true),
+        Command::Issue(IssueCommand::Comment(args)) => {
+            write_issue(Request::WriteIssue(WriteIssue {
+                identifier: args.identifier,
+                comment: Some(args.body),
+                status: None,
+            }))
+        }
+        Command::Issue(IssueCommand::Status(args)) => {
+            write_issue(Request::WriteIssue(WriteIssue {
+                identifier: args.identifier,
+                comment: None,
+                status: Some(args.status),
+            }))
+        }
+        Command::Draft(command) => draft::run(command),
+        Command::Automation(command) => automation::run(command),
+        Command::Board(command) => board::run(command),
+        Command::Canvas(args) => canvas::run(args),
+        Command::Pages(command) => pages::run(command),
+        Command::Secret(command) => secret::run(command),
+        Command::Video(command) => video::run(command),
+        Command::Browser(args) => browser(args),
+        Command::Share(args) => share(args),
+        Command::Machine(command) => machine::run(command),
+        Command::Server(command) => setup::server(command),
+        Command::Update(args) => update(args),
+        #[cfg(windows)]
+        Command::ServeBackground { home } => setup::supervise(home),
+        Command::Skill(SkillCommand::Install) => install_skill(),
+        Command::Completion { shell } => {
+            clap_complete::generate(shell, &mut Cli::command(), "carbon", &mut std::io::stdout());
+            Ok(())
+        }
+        Command::New(args) => new(args),
+        Command::Ls(args) => ls(args),
+        Command::Send(args) => send_message(args),
+        Command::Setup(args) => setup::setup(args),
+        Command::Serve(args) => setup::serve(args),
+        Command::Service(command) => setup::service(command),
+        Command::Tunnel(args) => setup::tunnel(args),
+    }
+}
+
+fn session(command: SessionCommand) -> Result<(), String> {
+    let (request, said) = match command {
+        SessionCommand::New(args) => return new(args),
+        SessionCommand::Ls(args) => return ls(args),
+        SessionCommand::Send(args) => return send_message(args),
+        SessionCommand::Read(args) => return transcript::read(args),
+        SessionCommand::Wait(args) => return transcript::wait(args),
+        SessionCommand::Delivery(args) => return delivery_status(args, false),
+        SessionCommand::CancelDelivery(args) => return delivery_status(args, true),
+        SessionCommand::Setup(args) => return worktree_setup(args),
+        SessionCommand::Questions(args) => return question::list(args),
+        SessionCommand::Answer(args) => return question::answer(args),
+        SessionCommand::Rename(args) => (
+            Request::RenameSession(RenameSession {
+                session_id: args.session_id,
+                title: args.title,
+            }),
+            "Renamed it",
+        ),
+        SessionCommand::Stop(args) => (
+            Request::StopSession(SessionRef {
+                session_id: args.session_id,
+            }),
+            "Stopped",
+        ),
+        SessionCommand::Settle(args) => (
+            Request::SettleSession(SettleSession {
+                session_id: args.session_id,
+                settled: true,
+                delete_worktree: args.delete_worktree,
+            }),
+            if args.delete_worktree {
+                "Settled, worktree deleted:"
+            } else {
+                "Settled"
+            },
+        ),
+        SessionCommand::Unsettle(args) => (
+            Request::SettleSession(SettleSession {
+                session_id: args.session_id,
+                settled: false,
+                delete_worktree: false,
+            }),
+            "Unsettled",
+        ),
+        SessionCommand::SetAside(args) => (
+            Request::SetAside(SetAside {
+                session_id: args.session_id,
+                aside: true,
+            }),
+            "Set aside",
+        ),
+        SessionCommand::UnsetAside(args) => (
+            Request::SetAside(SetAside {
+                session_id: args.session_id,
+                aside: false,
+            }),
+            "Brought back",
+        ),
+    };
+    match send(request)? {
+        Response::Session { session } => {
+            eprintln!("{said} \"{}\".", session.title);
+            Ok(())
+        }
+        Response::Error { message } => Err(message),
+        other => Err(unexpected(other)),
+    }
+}
+
+/// `carbon session setup`: prints the state, and for a failed setup the end of
+/// its log, so an agent knows whether it can install and test.
+fn worktree_setup(args: SetupArgs) -> Result<(), String> {
+    use carbon_proto::{SetupAction, WorktreeSetupRequest};
+    let session_id = args
+        .session_id
+        .or_else(parent_session_id)
+        .ok_or("no session named, and none is running this command: name the session, as printed by `carbon session ls`")?;
+    let action = match (args.wait, args.rerun) {
+        (true, _) => SetupAction::Wait { timeout_secs: args.timeout.min(600) },
+        (_, true) => SetupAction::Rerun,
+        _ => SetupAction::Status,
+    };
+    let data = match send(Request::WorktreeSetup(WorktreeSetupRequest { session_id, action }))? {
+        Response::WorktreeSetup { data } => data,
+        Response::Error { message } => return Err(message),
+        other => return Err(unexpected(other)),
+    };
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?);
+        return Ok(());
+    }
+    let state = data["state"].as_str().unwrap_or("none");
+    println!("{state}");
+    let log = data["logPath"].as_str().unwrap_or_default();
+    match state {
+        "none" => eprintln!("This session's repo has no worktree setup in carbon.json."),
+        "running" if args.rerun => eprintln!("Setup started again. Its log is {log}."),
+        "running" => eprintln!("Setup is still running. Wait with `carbon session setup --wait`; its log is {log}."),
+        "done" => eprintln!("Setup finished. Its log is {log}."),
+        _ => {
+            eprintln!("Setup failed. The end of its log, {log}:");
+            for line in data["tail"].as_array().into_iter().flatten().filter_map(|l| l.as_str()) {
+                eprintln!("  {line}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn new(args: New) -> Result<(), String> {
+    let request = Request::CreateSession(CreateSession {
+        configuration: args.json,
+        task: args.task.then_some(carbon_proto::TaskOptions { awaited: args.awaited }),
+        request_id: args.request_id.or_else(|| args.task.then(|| uuid::Uuid::new_v4().to_string())),
+        prompt: args.prompt,
+        project_path: resolve_project(args.project),
+        model: args.model,
+        effort: args.effort,
+        harness: args.harness,
+        parent_session_id: parent_session_id(),
+        base: args.base,
+        title: args.title,
+        issues: args.issues,
+        // Absent rather than `false`, so leaving the flag off inherits the
+        // parent's rather than turning fast mode *off* for a session spawned by
+        // one running on it. clap has no other spelling for a bare flag.
+        fast: args.fast.then_some(true),
+        hidden: args.hidden,
+        permission_mode: args.permission_mode,
+    });
+
+    let response = send(request)?;
+    if args.json {
+        match &response {
+            Response::Created { configuration: Some(_), .. }
+            | Response::Task { task: carbon_proto::TaskSummary { configuration: Some(_), .. } } => {
+                println!("{}", serde_json::to_string_pretty(&response).map_err(|e| e.to_string())?);
+                return Ok(());
+            },
+            Response::Error { message } => return Err(message.clone()),
+            Response::Created { .. } | Response::Task { .. } => return Err("The server created the session but returned no effective configuration. Update the owning Carbon server; inspect the session before retrying.".into()),
+            other => return Err(unexpected(other.clone())),
+        }
+    }
+    match response {
+        Response::Task { task } => {
+            println!("{}", task.task_id);
+            eprintln!("Tracking session {}. Inspect with `carbon task status {}`.", task.child_session_id, task.task_id);
+            Ok(())
+        }
+        Response::Created { session, base_ref, .. } => {
+            // The id alone on stdout, so `$(carbon session new …)` captures something
+            // usable; everything a human wants goes to stderr beside it.
+            println!("{}", session.session_id);
+            eprintln!(
+                "Started \"{}\"{}{}{}",
+                session.title,
+                on_machine(&session),
+                match &session.worktree_name {
+                    Some(name) => format!(" in worktree {name}"),
+                    None => String::new(),
+                },
+                // `--base <session-id>` names a session, so the branch it
+                // resolved to is news: the caller asked with an id and only the
+                // app could say what that session's work is on.
+                match &base_ref {
+                    Some(base) => format!(", based on {base}"),
+                    None => String::new(),
+                }
+            );
+            // An app older than the flag ignores it and lists the session, and
+            // the agent would otherwise tell the user it is hidden.
+            if args.hidden && !session.hidden {
+                eprintln!(
+                    "This Carbon app does not know --hidden, so the session shows in the sidebar. \
+                     Update the Carbon app."
+                );
+            }
+            Ok(())
+        }
+        Response::Error { message } => Err(message),
+        other => Err(unexpected(other)),
+    }
+}
+
+/// Tags or untags a session, printing what it carries afterwards.
+///
+/// The whole list rather than what changed, because that is what the app
+/// answers with — and a caller that tagged three issues wants to see three,
+/// not to reconcile a diff against what it believed.
+fn link_issues(args: IssueLinkArgs, unlink: bool) -> Result<(), String> {
+    // Named twice is named ambiguously, and either reading is a wrong link
+    // that looks right.
+    if args.session.is_some()
+        && args
+            .session_and_issues
+            .first()
+            .is_some_and(|f| is_session_id(f))
+    {
+        return Err("name the session once: --session, or before the issues".into());
+    }
+    let (session_id, identifiers) = split_session_and_issues(
+        args.session_and_issues,
+        args.session.or_else(parent_session_id),
+    )?;
+
+    // One title belongs to one issue. Refused rather than applied to all of
+    // them or silently to the first: both are a wrong link that reads exactly
+    // like a right one, which is the failure this whole protocol is arranged
+    // to avoid.
+    if identifiers.len() > 1 && (args.title.is_some() || args.url.is_some()) {
+        return Err("--title and --url describe one issue, so name one".into());
+    }
+
+    let issues = identifiers
+        .into_iter()
+        .map(|identifier| IssueInput {
+            identifier,
+            title: args.title.clone(),
+            url: args.url.clone(),
+        })
+        .collect();
+
+    let request = Request::LinkIssues(LinkIssues {
+        session_id,
+        issues,
+        unlink,
+    });
+
+    match send(request)? {
+        Response::Linked { issues } => {
+            if issues.is_empty() {
+                eprintln!("No issues on this session.");
+                return Ok(());
+            }
+
+            for issue in issues {
+                println!("{}: {}  {}", issue.identifier, issue.title, issue.url);
+            }
+            Ok(())
+        }
+        Response::Error { message } => Err(message),
+        other => Err(unexpected(other)),
+    }
+}
+
+/// Prints the issue as it stands after the comment or the status change.
+fn write_issue(request: Request) -> Result<(), String> {
+    match send(request)? {
+        Response::Issue {
+            identifier,
+            title,
+            url,
+            state,
+            commented,
+        } => {
+            println!("{identifier}: {title}");
+            println!("{url}");
+            println!("Status: {state}");
+            if commented {
+                println!("Commented.");
+            }
+            Ok(())
+        }
+        Response::Error { message } => Err(message),
+        other => Err(unexpected(other)),
+    }
+}
+
+fn send_message(args: Send) -> Result<(), String> {
+    let request = Request::SendMessage(SendMessage {
+        task: args.task.then_some(carbon_proto::TaskOptions { awaited: args.awaited }),
+        durable: true,
+        request_id: Some(args.request_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string())),
+        session_id: args.session_id,
+        prompt: args.prompt,
+        from_session_id: parent_session_id(),
+    });
+
+    match send(request)? {
+        Response::Task { task } => {
+            println!("{}", task.task_id);
+            eprintln!("Tracking session {}. Inspect with `carbon task status {}`.", task.child_session_id, task.task_id);
+            Ok(())
+        }
+        Response::Delivery { delivery } => {
+            println!("{}", delivery.message_id);
+            let state = serde_json::to_string(&delivery.state).map_err(|error| error.to_string())?;
+            eprintln!("Persisted; state {}. Inspect with `carbon session delivery {} {}`.", state.trim_matches('"'), delivery.session_id, delivery.message_id);
+            Ok(())
+        }
+        // Queued is not a failure and must not read as one: the target had a
+        // turn in flight, so the prompt waits for a boundary rather than
+        // interrupting it.
+        Response::Sent { queued } => {
+            eprintln!(
+                "{}",
+                if queued {
+                    "Queued — the session is mid-turn and will pick it up."
+                } else {
+                    "Delivered."
+                }
+            );
+            Ok(())
+        }
+        Response::Error { message } => Err(message),
+        other => Err(unexpected(other)),
+    }
+}
+
+fn delivery_status(args: DeliveryArgs, cancel: bool) -> Result<(), String> {
+    let reference = carbon_proto::DeliveryRef { session_id: args.session_id, message_id: args.message_id };
+    let request = if cancel { Request::CancelDelivery(reference) } else { Request::DeliveryStatus(reference) };
+    match send(request)? {
+        Response::Delivery { delivery } => {
+            println!("{}", serde_json::to_string_pretty(&delivery).map_err(|error| error.to_string())?);
+            Ok(())
+        }
+        Response::Error { message } => Err(message),
+        other => Err(unexpected(other)),
+    }
+}
+
+fn browser(args: BrowserCommand) -> Result<(), String> {
+    let session_id = args.session.clone().or_else(parent_session_id).ok_or(
+        "which session's browser? Pass --session <id>, or run this from inside a Carbon session.",
+    )?;
+    let action = browser_action(&args).unwrap_or_else(|e| usage(&e));
+    match send(Request::Browser(BrowserRequest { session_id, action }))? {
+        Response::Browser { output, data } => {
+            if args.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&data).unwrap_or_default()
+                );
+            } else {
+                println!("{output}");
+            }
+            Ok(())
+        }
+        Response::Error { message } => Err(message),
+        other => Err(unexpected(other)),
+    }
+}
+
+fn share(args: ShareArgs) -> Result<(), String> {
+    let action = match (args.command, args.port) {
+        (Some(ShareCommand::Ls(list)), _) => return list_shares(list),
+        (Some(ShareCommand::Start { port }), _) | (None, Some(port)) => ShareAction::Start { port },
+        (Some(ShareCommand::Stop { port }), _) => ShareAction::Stop { port },
+        (None, None) => usage("name a verb: start, stop or ls"),
+    };
+    let session_id = args
+        .session
+        .or_else(parent_session_id)
+        .ok_or("which session? Pass --session <id>, or run this from inside a Carbon session.")?;
+    let started = match action {
+        ShareAction::Start { port } => Some(port),
+        _ => None,
+    };
+    match send(Request::Share(ShareRequest { session_id, action }))? {
+        Response::Shared { shares } => {
+            if let Some(port) = started {
+                let link = shares
+                    .iter()
+                    .find(|s| s.port == port)
+                    .ok_or("the app shared nothing")?;
+                println!("{}", link.url);
+            }
+            Ok(())
+        }
+        Response::Error { message } => Err(message),
+        other => Err(unexpected(other)),
+    }
+}
+
+/// `carbon share ls`: the project's live links, each with the session it
+/// belongs to, which is `--session`-free on purpose — a link is reached by
+/// project, the way `session ls` reaches sessions.
+fn list_shares(args: Ls) -> Result<(), String> {
+    let request = Request::ListShares(ListSessions {
+        all: args.all,
+        project_path: resolve_project(args.project),
+        parent_session_id: parent_session_id(),
+    });
+    match send(request)? {
+        Response::Shared { shares } => {
+            if args.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&shares).map_err(|e| e.to_string())?
+                );
+            } else if shares.is_empty() {
+                eprintln!("Nothing shared.");
+            } else {
+                for s in &shares {
+                    println!("{}  {}  {}", s.session_id, s.port, s.url);
+                }
+            }
+            Ok(())
+        }
+        Response::Error { message } => Err(message),
+        other => Err(unexpected(other)),
+    }
+}
+
+/// A line the caller wrote wrong, as clap reports its own: usage beneath it
+/// and exit 2, so a script can tell a bad command from a failed one.
+fn usage(message: &str) -> ! {
+    Cli::command()
+        .error(clap::error::ErrorKind::InvalidValue, message)
+        .exit()
+}
+
+fn target(t: String) -> Locator {
+    Locator::Target { target: t }
+}
+
+/// `find <by> <value>` builds a locator and hands what follows to [`act`];
+/// every other line is a verb `act` reads whole, target included.
+fn browser_action(f: &BrowserCommand) -> Result<BrowserAction, String> {
+    let mut words = f.words.iter().cloned();
+    let verb = words.next().ok_or(BROWSER_VERBS)?;
+
+    // Flat on the command so clap accepts them anywhere, so the verb has to
+    // refuse the ones that are not its own: `click @e1 --full` did nothing
+    // with `--full` and said nothing about it.
+    let given = [
+        (f.interactive, "-i"),
+        (f.compact, "-c"),
+        (f.selector.is_some(), "-s"),
+        (f.name.is_some(), "--name"),
+        (f.exact, "--exact"),
+        (f.url.is_some(), "--url"),
+        (f.text.is_some(), "--text"),
+        (f.load.is_some(), "--load"),
+        (f.full, "--full"),
+    ];
+    let allowed: &[&str] = match verb.as_str() {
+        "snapshot" => &["-i", "-c", "-s"],
+        "find" => &["--name", "--exact"],
+        "wait" => &["--url", "--text", "--load"],
+        "screenshot" => &["--full"],
+        _ => &[],
+    };
+    if let Some((_, flag)) = given
+        .iter()
+        .find(|(set, flag)| *set && !allowed.contains(flag))
+    {
+        return Err(format!("browser {verb} takes no {flag}"));
+    }
+
+    if verb != "find" {
+        return act(&verb, None, words, f);
+    }
+
+    let usage =
+        "find <role|text|label|placeholder|alt|title|testid|first|last|nth> <value> <verb> [arg]";
+    let by = words.next().ok_or(usage)?;
+    let value = words.next().ok_or(usage)?;
+    let (name, exact) = (f.name.clone(), f.exact);
+    let at = match by.as_str() {
+        "role" => Locator::Role {
+            role: value,
+            name,
+            exact,
+        },
+        "text" => Locator::Text { text: value, exact },
+        "label" => Locator::Label {
+            label: value,
+            exact,
+        },
+        "placeholder" => Locator::Placeholder {
+            placeholder: value,
+            exact,
+        },
+        "alt" => Locator::Alt { alt: value, exact },
+        "title" => Locator::Title {
+            title: value,
+            exact,
+        },
+        "testid" => Locator::TestId { id: value },
+        "first" => Locator::Nth {
+            selector: value,
+            index: 0,
+        },
+        "last" => Locator::Nth {
+            selector: value,
+            index: -1,
+        },
+        "nth" => {
+            let index = value
+                .parse()
+                .map_err(|_| "find nth <index> <selector> <verb>")?;
+            Locator::Nth {
+                selector: words.next().ok_or(usage)?,
+                index,
+            }
+        }
+        other => return Err(format!("find {other}? {usage}")),
+    };
+    let verb = words.next().ok_or(usage)?;
+    act(&verb, Some(at), words, f)
+}
+
+/// One verb, typed bare (`click @e1`) or after `find`'s locator (`find text
+/// Submit click`). `found` is that locator; without one, a verb acting on an
+/// element reads its target as the next word.
+fn act(
+    verb: &str,
+    found: Option<Locator>,
+    mut words: impl Iterator<Item = String>,
+    f: &BrowserCommand,
+) -> Result<BrowserAction, String> {
+    use BrowserAction as A;
+    let mut word = |usage: &str| words.next().ok_or_else(|| usage.to_string());
+    let action = match verb {
+        "open" => A::Open {
+            url: word("open <url>")?,
+        },
+        "back" => A::Back,
+        "forward" => A::Forward,
+        "reload" => A::Reload,
+        "close" => A::Close,
+        "tab" => match word("").ok().as_deref() {
+            None => A::Tabs,
+            Some("new") => A::TabNew { url: word("").ok() },
+            Some("close") => A::TabClose {
+                id: word("").ok().map(|s| parse_id(&s)).transpose()?,
+            },
+            Some(id) => A::TabSwitch { id: parse_id(id)? },
+        },
+        "snapshot" => A::Snapshot {
+            interactive: f.interactive,
+            compact: f.compact,
+            selector: f.selector.clone(),
+        },
+        "press" => A::Press {
+            key: word("press <key>")?,
+        },
+        "scroll" => A::Scroll {
+            direction: word("scroll <up|down|left|right> [pixels]")?,
+            amount: match word("").ok() {
+                None => 500.0,
+                Some(px) => px.parse().map_err(|_| "scroll <direction> [pixels]")?,
+            },
+        },
+        "click" | "dblclick" | "focus" | "hover" | "check" | "uncheck" | "scrollintoview"
+        | "type" | "fill" | "select" | "text" | "count" | "visible" => {
+            let at = match found {
+                Some(at) => at,
+                None => target(word(&format!("{verb} <target>"))?),
+            };
+            match verb {
+                "click" => A::Click { at },
+                "dblclick" => A::DblClick { at },
+                "focus" => A::Focus { at },
+                "hover" => A::Hover { at },
+                "check" => A::Check { at },
+                "uncheck" => A::Uncheck { at },
+                "scrollintoview" => A::ScrollIntoView { at },
+                "type" => A::Type {
+                    at,
+                    text: word("type <target> <text>")?,
+                },
+                "fill" => A::Fill {
+                    at,
+                    text: word("fill <target> <text>")?,
+                },
+                "select" => A::Select {
+                    at,
+                    value: word("select <target> <value>")?,
+                },
+                "text" => A::Get {
+                    what: Get::Text,
+                    at: Some(at),
+                },
+                "count" => A::Get {
+                    what: Get::Count,
+                    at: Some(at),
+                },
+                _ => A::Is {
+                    what: Is::Visible,
+                    at,
+                },
+            }
+        }
+        "get" => {
+            let usage = "get <text|html|value|attr|title|url|count|box> [target]";
+            match word(usage)?.as_str() {
+                "attr" => {
+                    let at = match found {
+                        Some(at) => at,
+                        None => target(word("get attr <target> <name>")?),
+                    };
+                    let name = word("get attr <target> <name>")?;
+                    A::Get {
+                        what: Get::Attr { name },
+                        at: Some(at),
+                    }
+                }
+                other => {
+                    let what = match other {
+                        "text" => Get::Text,
+                        "html" => Get::Html,
+                        "value" => Get::Value,
+                        "title" => Get::Title,
+                        "url" => Get::Url,
+                        "count" => Get::Count,
+                        "box" => Get::Box,
+                        _ => return Err(format!("get {other}? {usage}")),
+                    };
+                    A::Get {
+                        what,
+                        at: found.or_else(|| word("").ok().map(target)),
+                    }
+                }
+            }
+        }
+        "is" => {
+            let what = match word("is <visible|enabled|checked> <target>")?.as_str() {
+                "visible" => Is::Visible,
+                "enabled" => Is::Enabled,
+                "checked" => Is::Checked,
+                other => return Err(format!("is {other}? visible, enabled or checked")),
+            };
+            let at = match found {
+                Some(at) => at,
+                None => target(word("is <what> <target>")?),
+            };
+            A::Is { what, at }
+        }
+        "wait" => {
+            let t = word("").ok();
+            let ms = t.as_deref().and_then(|s| s.parse::<u64>().ok());
+            A::Wait {
+                selector: if ms.is_some() { None } else { t },
+                ms,
+                url: f.url.clone(),
+                text: f.text.clone(),
+                load: f.load.clone(),
+            }
+        }
+        "screenshot" => A::Screenshot {
+            path: word("").ok(),
+            full: f.full,
+        },
+        "eval" => A::Eval {
+            js: word("eval <js>")?,
+        },
+        "console" => A::Console,
+        "errors" => A::Errors,
+        "record" => match word("record <start|stop [name]>")?.as_str() {
+            "start" => A::RecordStart,
+            "stop" => A::RecordStop {
+                name: word("").ok(),
+            },
+            other => return Err(format!("record {other}? start or stop")),
+        },
+        "set" => match word("set viewport <w> <h>, or set device <name>")?.as_str() {
+            "viewport" => {
+                let mut dim = || -> Result<u32, String> {
+                    word("")?
+                        .parse()
+                        .map_err(|_| "set viewport <width> <height>".to_string())
+                };
+                A::SetViewport {
+                    width: dim()?,
+                    height: dim()?,
+                }
+            }
+            "device" => A::SetDevice {
+                name: word("set device <name>")?,
+            },
+            _ => return Err("set viewport <w> <h>, or set device <name>".into()),
+        },
+        "zoom" => A::Zoom {
+            percent: match word("zoom <percent|reset>")?.as_str() {
+                "reset" => 100,
+                p => p
+                    .strip_suffix('%')
+                    .unwrap_or(p)
+                    .parse()
+                    .map_err(|_| "zoom <percent|reset>")?,
+            },
+        },
+        other => return Err(format!("browser {other}? {BROWSER_VERBS}")),
+    };
+    // `click @e1 garbage` used to be refused by clap; a word nothing read is
+    // a command the caller meant differently.
+    if let Some(extra) = words.next() {
+        return Err(format!("browser {verb}: unexpected `{extra}`"));
+    }
+    Ok(action)
+}
+
+fn parse_id(s: &str) -> Result<i32, String> {
+    s.parse()
+        .map_err(|_| format!("{s} is not a tab id; `carbon browser tab` lists them"))
+}
+
+/// The app answered something this command never asks for: the two sides
+/// disagree about the protocol rather than about the request.
+fn unexpected(response: Response) -> String {
+    let kind = serde_json::to_value(&response).map(|v| v["status"].to_string());
+    format!(
+        "the app answered {} to a different command — versions may disagree",
+        kind.unwrap_or_default()
+    )
+}
+
+fn ls(args: Ls) -> Result<(), String> {
+    let request = Request::ListSessions(ListSessions {
+        all: args.all,
+        project_path: resolve_project(args.project),
+        parent_session_id: parent_session_id(),
+    });
+
+    match send(request)? {
+        Response::Listed { sessions } => {
+            if args.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&sessions).map_err(|e| e.to_string())?
+                );
+            } else {
+                print_table(&sessions);
+            }
+            Ok(())
+        }
+        Response::Error { message } => Err(message),
+        other => Err(unexpected(other)),
+    }
+}
+
+fn print_table(sessions: &[SessionSummary]) {
+    if sessions.is_empty() {
+        eprintln!("No sessions.");
+        return;
+    }
+
+    for s in sessions {
+        // Named rather than given a column: two bare ids on one row under no
+        // header is a table nobody can read, and most rows have no parent.
+        let parent = s
+            .parent_session_id
+            .as_deref()
+            .map(|id| format!("  spawned by {id}"))
+            .unwrap_or_default();
+        let hidden = if s.hidden { "  hidden" } else { "" };
+        let machine = on_machine(s);
+        println!(
+            "{}  {:<12} {:<40.40}  {:<24}{parent}{hidden}{machine}",
+            s.session_id,
+            s.status,
+            s.title,
+            s.branch.as_deref().unwrap_or("-"),
+        );
+    }
+}
+
+/// Runs the installer a first install runs, with the env it documents.
+///
+/// To a file first, not `curl | sh`: `pipefail` is not POSIX, so piped straight
+/// into a shell a failed download runs an empty script and reports success.
+/// curl or wget, the pair the installer itself accepts.
+#[cfg(unix)]
+fn update(args: Update) -> Result<(), String> {
+    // The app writes the CLI it ships to ~/.local/bin on every launch, so an
+    // update here would fight it: undone at the next launch, and until then
+    // a CLI the app was not released beside. A server on its own `CARBON_HOME`
+    // still updates its `carbon-serve` here.
+    if setup::app_runs_this_home() {
+        eprintln!("The Carbon app keeps this CLI up to date. Update the app to update it.");
+        return Ok(());
+    }
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("could not find the running carbon binary: {e}"))?;
+    let dir = exe
+        .parent()
+        .ok_or("the running carbon binary sits in no directory")?;
+
+    let mut sh = std::process::Command::new("sh");
+    sh.args([
+        "-c",
+        "t=$(mktemp) && trap 'rm -f \"$t\"' EXIT && \
+         if command -v curl >/dev/null; then curl -fsSL \"$0\" -o \"$t\"; else wget -qO \"$t\" \"$0\"; fi && \
+         sh \"$t\"",
+        INSTALLER_URL,
+    ])
+    // Where this binary lives, not ~/.local/bin. Renaming over a running
+    // unix binary is safe: the process keeps the inode it started from.
+    .env("CARBON_INSTALL_DIR", dir)
+    // An update is not a first install: no setup questions.
+    .env("CARBON_UPDATING", "1")
+    .env("CARBON_CHANNEL", args.channel.as_deref().unwrap_or(own_channel()));
+
+    let current = if setup::app_on_this_mac() {
+        serve_tag_beside(dir)
+    } else {
+        Some(current_tag())
+    };
+    match current.filter(|_| !args.force) {
+        Some(tag) => {
+            sh.env("CARBON_CURRENT_VERSION", tag);
+        }
+        // Cleared rather than left alone, or a value the caller exported makes
+        // the flag do nothing.
+        None => {
+            sh.env_remove("CARBON_CURRENT_VERSION");
+        }
+    }
+
+    match sh.status() {
+        Ok(status) if status.success() => {
+            // Not restarted for the reader: that stops every agent running on
+            // it, and the usual caller here is one of those agents.
+            if let Some(restart) = setup::installed_restart() {
+                eprintln!(
+                    "The background server runs the old version until restarted, which \
+                     stops running agents: {restart}"
+                );
+            }
+            Ok(())
+        }
+        Ok(status) => Err(format!("the installer failed ({status})")),
+        Err(e) => Err(format!("could not run the installer: {e}")),
+    }
+}
+
+/// The release the `carbon-serve` beside this binary was built as, for a Mac with
+/// the app: its launches rewrite `carbon` and never `carbon-serve`, so this binary's
+/// version would stop the installer at "already current" with the server left
+/// behind. No `carbon-serve` there is no pair to keep, so this binary's tag; one
+/// too old to say is reinstalled.
+fn serve_tag_beside(dir: &std::path::Path) -> Option<String> {
+    let serve = dir.join(format!("carbon-serve{}", std::env::consts::EXE_SUFFIX));
+    if !serve.exists() {
+        return Some(current_tag());
+    }
+    let out = std::process::Command::new(serve)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let version = String::from_utf8_lossy(&out.stdout);
+    let version = version.trim().strip_prefix("carbon-serve ")?;
+    (out.status.success() && version != "dev").then(|| format!("cli-v{version}"))
+}
+
+/// Uses the native installer; it handles replacing locked Windows executables.
+#[cfg(windows)]
+fn update(args: Update) -> Result<(), String> {
+    if setup::app_runs_this_home() {
+        eprintln!("The Carbon app keeps this CLI up to date. Update the app to update it.");
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = exe.parent().ok_or("the running carbon binary sits in no directory")?;
+    let script = format!(
+        "$ErrorActionPreference='Stop'; $p=Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString()+'.ps1'); \
+         try {{ Invoke-WebRequest -UseBasicParsing -Uri {} -OutFile $p; & $p; if (!$?) {{ exit 1 }} }} \
+         finally {{ Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }}",
+        windows::quote(INSTALLER_URL),
+    );
+    let mut command = windows::powershell(&script);
+    command.env("CARBON_INSTALL_DIR", dir).env("CARBON_UPDATING", "1")
+        .env("CARBON_CHANNEL", args.channel.as_deref().unwrap_or(own_channel()));
+    match serve_tag_beside(dir).filter(|_| !args.force) {
+        Some(tag) => { command.env("CARBON_CURRENT_VERSION", tag); }
+        None => { command.env_remove("CARBON_CURRENT_VERSION"); }
+    }
+    let status = command.status().map_err(|e| format!("could not run the installer: {e}"))?;
+    if !status.success() { return Err(format!("the installer failed ({status})")); }
+    if let Some(restart) = setup::installed_restart() { eprintln!("The background server runs the old version until restarted, which stops running agents: {restart}"); }
+    Ok(())
+}
+
+/// The release tag this binary was built as — the one fact the installer cannot
+/// work out for itself, since it cannot tell which `carbon` on disk ran it.
+fn current_tag() -> String {
+    format!("cli-v{}", env!("CARGO_PKG_VERSION"))
+}
+
+/// Read off the version rather than stored, so there is no setting to drift
+/// from the binary: a prerelease version is a beta build.
+fn own_channel() -> &'static str {
+    if env!("CARGO_PKG_VERSION").contains('-') {
+        "beta"
+    } else {
+        "stable"
+    }
+}
+
+/// Every agent reads the same SKILL.md format from its own home dir, so one
+/// file lands in three places. Every install writes all of them: which agent
+/// the user runs is not something the CLI can know, and a session with no
+/// skill is told by its prompt to read one.
+///
+/// pi's is `.agents`, not `.pi` — its trust manager treats `~/.agents/skills`
+/// as the user-global directory, where a project-local one needs trusting
+/// first. Read out of the shipped binary rather than guessed: a skill written
+/// to a directory pi does not read is a feature that fails in total silence.
+const SKILL_HOMES: [&str; 3] = [".claude", ".codex", ".agents"];
+
+fn install_skill() -> Result<(), String> {
+    let home = std::env::home_dir().ok_or("could not resolve your home directory")?;
+
+    for agent_home in SKILL_HOMES {
+        let dir = home.join(agent_home).join("skills").join("carbon");
+
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+
+        let path = dir.join("SKILL.md");
+        std::fs::write(&path, SKILL)
+            .map_err(|e| format!("could not write {}: {e}", path.display()))?;
+
+        eprintln!("Installed the carbon skill to {}", path.display());
+    }
+
+    Ok(())
+}
+
+/// Why the connect failed, in terms the caller can act on.
+///
+/// Three answers, because the caller does three different things with them.
+///
+/// `NotFound` and `ConnectionRefused` are the two shapes a closed app leaves —
+/// no socket file, and a file with nobody behind it — and they are the only
+/// kinds that say anything about whether it is running. Naming them explicitly
+/// rather than using them as the fallback matters: `EAGAIN` from a full listen
+/// backlog, a timeout, an interrupted call are all failures of *this connect*
+/// with the app very much alive, and reporting them as a closed app sends the
+/// reader to restart something that was never down.
+///
+/// `PermissionDenied` is the one that had a bug in it: it used to fall in with
+/// the closed-app sentence, so an agent under Codex's default `workspace-write`
+/// sandbox reported the user's app closed while it was open, and the only cure
+/// there is went unnamed. It is deliberately *not* stated as a sandbox, because
+/// this kind covers `EACCES` as well as `EPERM` — `connect(2)` returns it for
+/// search permission on a path component and for write access to the socket
+/// itself, neither of which any escalation fixes. So the sentence names both
+/// causes and makes the cure conditional on the one escalation can help.
+///
+/// Everything else keeps the underlying error rather than being translated,
+/// since a kind nobody anticipated is better read out than guessed at.
+fn connect_failure(error: &std::io::Error, endpoint: &str) -> String {
+    match error.kind() {
+        ErrorKind::PermissionDenied => format!(
+            "permission denied reaching Carbon at {endpoint}. The app may well be \
+             running: a sandbox, or the filesystem permissions on that path, \
+             blocked the connection. If this command is sandboxed, retry this one \
+             command with escalated permissions."
+        ),
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused => {
+            "Carbon isn't running. Start the app and try again.".to_string()
+        }
+        _ => format!("could not connect to Carbon at {endpoint}: {error}"),
+    }
+}
+
+/// `" on <machine>"` for a session another machine runs, else nothing.
+fn on_machine(session: &SessionSummary) -> String {
+    session
+        .machine
+        .as_deref()
+        .map(|m| format!(" on {m}"))
+        .unwrap_or_default()
+}
+
+/// One request, one response, connection closed. With `--machine` the request
+/// rides inside `on_machine`, and this machine's server carries it there.
+fn send(request: Request) -> Result<Response, String> {
+    let request = match MACHINE.get() {
+        Some(machine) => Request::OnMachine(OnMachine {
+            machine: machine.clone(),
+            request: Box::new(request),
+        }),
+        None => request,
+    };
+    send_here(request)
+}
+
+/// [`send`] to this machine's server alone, for a request that names the
+/// other machine itself rather than running there.
+fn send_here(request: Request) -> Result<Response, String> {
+    let endpoint =
+        carbon_proto::endpoint().ok_or("could not work out where Carbon is listening")?;
+    let retry_key = match &request {
+        Request::CreateSession(create) => create.request_id.clone(),
+        Request::SendMessage(send) => send.request_id.clone(),
+        Request::OnMachine(on) => match on.request.as_ref() {
+            Request::CreateSession(create) => create.request_id.clone(),
+            Request::SendMessage(send) => send.request_id.clone(),
+            _ => None,
+        },
+        _ => None,
+    };
+    let response = send_to(&endpoint, request).map_err(|error| retry_guidance(error, retry_key.as_deref()))?;
+    recorded_reply(response)
+}
+
+/// A missing receipt is not permission to issue a new key after a transport failure.
+fn retry_guidance(message: String, key: Option<&str>) -> String {
+    match key {
+        Some(key) => format!("{message} Retry only with the same --request-id {key:?} and unchanged arguments; inspect the target before using a new ID."),
+        None => message,
+    }
+}
+
+/// Receipt IDs remain on stderr so a create still prints only its session ID on stdout.
+fn recorded_reply(response: Response) -> Result<Response, String> {
+    match response {
+        Response::Recorded { receipt, response } => {
+            if let Response::Error { message } = response.as_ref() {
+                return Err(format!("{message} Nothing was submitted. Fix the cause and use a new --request-id; request {:?} retains this refusal.", receipt.request_id));
+            }
+            eprintln!("Request {}: operation {}, session {}", receipt.request_id, receipt.operation_id, receipt.session_id);
+            Ok(*response)
+        }
+        Response::Uncertain { receipt, message } => Err(format!(
+            "Delivery uncertain for request {} (operation {}, session {}, worktree {}). {} Not resubmitted. Inspect the session before issuing a new request ID.",
+            receipt.request_id, receipt.operation_id, receipt.session_id, receipt.worktree_name.as_deref().unwrap_or("unchanged"), message
+        )),
+        other => Ok(other),
+    }
+}
+
+/// [`send`] to a socket the caller names.
+fn send_to(endpoint: &str, request: Request) -> Result<Response, String> {
+    #[cfg(unix)]
+    let mut stream = UnixStream::connect(&endpoint).map_err(|e| connect_failure(&e, &endpoint))?;
+    #[cfg(windows)]
+    let mut stream = carbon_proto::windows::connect(endpoint).map_err(|e| connect_failure(&e, endpoint))?;
+
+    let line = encode_line(&Envelope::new(request)).map_err(|e| e.to_string())?;
+    stream
+        .write_all(line.as_bytes())
+        .map_err(|e| format!("could not send the request: {e}"))?;
+    // Without this the app blocks reading a line that never terminates, because
+    // this end is still notionally able to write more of it.
+    stream
+        .flush()
+        .map_err(|e| format!("could not send the request: {e}"))?;
+
+    let mut response = String::new();
+    BufReader::new(&stream)
+        .read_line(&mut response)
+        .map_err(|e| format!("could not read the response: {e}"))?;
+
+    if response.trim().is_empty() {
+        return Err("Carbon closed the connection without answering.".into());
+    }
+
+    serde_json::from_str(&response).map_err(|e| format!("could not parse the response: {e}"))
+}
+
+/// Splits `issue link`'s positionals into the session and the issues it names.
+///
+/// The session is optional so that the documented invocation can name no
+/// environment variable at all. The Claude Code harness refuses any command that
+/// names one inside a worktree-isolated session — which is every session `carbon
+/// new` makes — so the documented `carbon issue link "$CARBON_SESSION_ID" DRA-53`
+/// was refused before it spawned, and refused silently: the agent read the
+/// refusal, carried on, and the issue was never linked.
+///
+/// Shape tells the two apart, and they cannot collide: a session id is a uuid,
+/// so five hyphen-separated groups, where an identifier is a team key and a
+/// number, so two. That keeps the old `<session> <ISSUE>...` form parsing, which
+/// it must — it is shipped, and an agent holding an older skill still emits it.
+fn split_session_and_issues(
+    mut given: Vec<String>,
+    from_environment: Option<String>,
+) -> Result<(String, Vec<String>), String> {
+    let session_id = if given.first().is_some_and(|first| is_session_id(first)) {
+        given.remove(0)
+    } else {
+        from_environment.ok_or(
+            "no session named, and CARBON_SESSION_ID is not set: name the session, \
+             as printed by `carbon session ls`",
+        )?
+    };
+
+    if given.is_empty() {
+        return Err("name at least one issue, like DRA-53".into());
+    }
+
+    Ok((session_id, given))
+}
+
+/// Whether a positional is a session id rather than an issue identifier.
+///
+/// A uuid: 36 characters in groups of 8-4-4-4-12 hex. An identifier is a
+/// letter-leading team key and a number, so it has two groups and can never
+/// match this. The app reads Linear's own ids the same way, in `is_stable_id`.
+fn is_session_id(value: &str) -> bool {
+    value.len() == 36
+        && value.split('-').map(str::len).eq([8, 4, 4, 4, 12])
+        && value.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+
+/// Which session is making this call, if one is. Injected into every agent Carbon
+/// spawns; absent when a person runs this in their own terminal, which is
+/// ordinary rather than an error.
+fn parent_session_id() -> Option<String> {
+    std::env::var("CARBON_SESSION_ID")
+        .ok()
+        .filter(|v| !v.is_empty())
+}
+
+/// `--project` if given, else the repo the current directory sits in.
+///
+/// `None` is a real answer, not a failure: the app falls back to the calling
+/// session's own project, and only refuses when there is no parent either.
+fn resolve_project(explicit: Option<PathBuf>) -> Option<String> {
+    if let Some(path) = explicit {
+        return Some(path.to_string_lossy().into_owned());
+    }
+
+    repo_root(Path::new("."))
+}
+
+/// The repo `dir` belongs to — its **main** worktree, not whichever linked one
+/// we happen to be standing in.
+///
+/// `rev-parse --show-toplevel` answers the linked worktree, and that is what an
+/// agent running in a Carbon worktree session was putting on the wire as the new
+/// session's project. The app then computed a `cwd` of
+/// `<that worktree>/.claude/worktrees/<name>`, which `claude -w` never creates —
+/// it resolves the repo for itself — so Changes, commit and PR all read a
+/// directory that does not exist.
+///
+/// `worktree list` puts the main worktree first whatever you run it from, and
+/// that is what `project_path` has always meant: the grouping key worktree
+/// sessions list under.
+fn repo_root(dir: &Path) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(["worktree", "list", "--porcelain"])
+        .output()
+        .ok()?;
+
+    if !output.status.success() {
+        return None;
+    }
+
+    let root = main_worktree(&String::from_utf8(output.stdout).ok()?)?;
+    // Git uses forward slashes on Windows, while Carbon keys projects by their canonical path.
+    #[cfg(windows)]
+    if let Ok(path) = std::fs::canonicalize(&root) {
+        return Some(path.to_string_lossy().into_owned());
+    }
+    Some(root)
+}
+
+/// The first record's path, or `None` for a bare repo — nothing is checked out
+/// there, so it is no place to run a session, and `None` sends the app to the
+/// calling session's own project instead.
+///
+/// Not `-z`: that needs git 2.36, and anything older fails the command outright
+/// and answers nothing. The line format is only ambiguous for a repo root with
+/// a newline in its path.
+fn main_worktree(porcelain: &str) -> Option<String> {
+    let mut lines = porcelain.lines();
+    let path = lines.next()?.strip_prefix("worktree ")?;
+
+    // Records are separated by a blank line, so this reads the first one alone.
+    if lines.take_while(|l| !l.is_empty()).any(|l| l == "bare") {
+        return None;
+    }
+
+    (!path.is_empty()).then(|| path.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    /// A wrong answer either stops the installer with the server left behind
+    /// or lets leaving beta downgrade it.
+    #[test]
+    #[cfg(unix)]
+    fn hands_the_installer_the_servers_version() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("carbon-serve-tag-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(
+            serve_tag_beside(&dir),
+            Some(current_tag()),
+            "no server: no pair"
+        );
+
+        let serve = dir.join("carbon-serve");
+        let answer = |script: &str| {
+            std::fs::write(&serve, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&serve, std::fs::Permissions::from_mode(0o755)).unwrap();
+            serve_tag_beside(&dir)
+        };
+        assert_eq!(
+            answer("echo 'carbon-serve 0.14.0-beta.1'").as_deref(),
+            Some("cli-v0.14.0-beta.1")
+        );
+        assert_eq!(
+            answer("echo 'carbon-serve dev'"),
+            None,
+            "a local build says nothing"
+        );
+        assert_eq!(answer("echo usage >&2; exit 2"), None, "too old to answer");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Collapses every run of whitespace to one space, so an assertion about
+    /// prose cannot fail over a line break.
+    fn unwrapped(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    fn failure(kind: ErrorKind) -> String {
+        unwrapped(&connect_failure(
+            &std::io::Error::from(kind),
+            "/Users/me/.carbon/carbon.sock",
+        ))
+    }
+
+    const CURE: &str = "retry this one command with escalated permissions";
+    const CLOSED: &str = "Carbon isn't running. Start the app and try again.";
+
+    /// The bug this arm exists for: a sandbox refusing the connect used to
+    /// report the user's app closed, which is a false fact about their machine
+    /// and names no cure.
+    ///
+    /// It must not overcorrect either. This kind is `EACCES` as well as
+    /// `EPERM`, so the sentence has to leave room for plain filesystem
+    /// permissions and make the escalation conditional — asserted here, because
+    /// "that is a sandbox" is exactly what it said before and it was too sure.
+    #[test]
+    fn permission_denied_hedges_the_cause_and_names_the_conditional_cure() {
+        let message = failure(ErrorKind::PermissionDenied);
+
+        assert!(message.contains("/Users/me/.carbon/carbon.sock"));
+        assert!(message.contains("The app may well be running"));
+        assert!(message.contains("a sandbox, or the filesystem permissions"));
+        assert!(message.contains(CURE));
+        // The closed-app claim must not survive here, or the caller reads both
+        // answers and reports the wrong one.
+        assert!(!message.contains("isn't running"));
+    }
+
+    /// Both shapes a closed app actually leaves, and the only two: no socket
+    /// file at all, and a file with nobody behind it. Measured on macOS —
+    /// `ENOENT` and `ECONNREFUSED` respectively.
+    #[test]
+    fn only_the_two_closed_app_shapes_say_the_app_is_closed() {
+        for kind in [ErrorKind::NotFound, ErrorKind::ConnectionRefused] {
+            assert_eq!(failure(kind), CLOSED);
+        }
+    }
+
+    /// These are failures of *this connect* with the app alive — a full listen
+    /// backlog answers `EAGAIN`, a call can be interrupted or time out. Each
+    /// used to be reported as a closed app, which sends the reader to restart
+    /// something that was never down.
+    #[test]
+    fn a_failure_unrelated_to_liveness_claims_nothing_about_liveness() {
+        for kind in [
+            ErrorKind::TimedOut,
+            ErrorKind::WouldBlock,
+            ErrorKind::Interrupted,
+        ] {
+            let message = failure(kind);
+
+            assert!(message.contains("could not connect to Carbon at"));
+            assert!(message.contains("/Users/me/.carbon/carbon.sock"));
+            assert!(!message.contains("isn't running"));
+            assert!(!message.contains(CURE));
+        }
+    }
+
+    const SESSION: &str = "0198f0a2-1c5e-7000-8000-000000000000";
+
+    /// One parser serves the bare form and `find`'s, so a target read off the
+    /// line and a locator `find` built have to land on the same action.
+    #[test]
+    fn a_verb_reads_the_same_bare_or_after_find() {
+        let action = |line: &[&str]| {
+            let cli = Cli::parse_from([&["carbon", "browser"][..], line].concat());
+            let Command::Browser(args) = cli.command else {
+                panic!("wrong subcommand")
+            };
+            browser_action(&args)
+        };
+
+        assert!(matches!(
+            action(&["click", "@e1"]),
+            Ok(BrowserAction::Click {
+                at: Locator::Target { .. }
+            })
+        ));
+        assert!(matches!(
+            action(&["find", "text", "Submit", "click", "--exact"]),
+            Ok(BrowserAction::Click {
+                at: Locator::Text { exact: true, .. }
+            })
+        ));
+        assert!(matches!(
+            action(&["find", "role", "button", "type", "hi", "--name", "Search"]),
+            Ok(BrowserAction::Type { at: Locator::Role { name: Some(_), .. }, text }) if text == "hi"
+        ));
+        assert!(matches!(
+            action(&["get", "attr", "@e1", "href"]),
+            Ok(BrowserAction::Get {
+                what: Get::Attr { .. },
+                at: Some(_)
+            })
+        ));
+        assert!(matches!(
+            action(&["scroll", "down", "-100"]),
+            Ok(BrowserAction::Scroll { amount, .. }) if amount == -100.0
+        ));
+        assert!(matches!(
+            action(&["zoom", "150%"]),
+            Ok(BrowserAction::Zoom { percent: 150 })
+        ));
+        assert!(matches!(
+            action(&["zoom", "reset"]),
+            Ok(BrowserAction::Zoom { percent: 100 })
+        ));
+        assert!(action(&["zoom", "big"]).is_err());
+        assert!(action(&["zoom", "150%%"]).is_err());
+        assert!(action(&["find", "text", "Submit"]).is_err());
+        assert!(action(&["frob"]).is_err());
+        // What clap used to refuse: a word nothing reads, a flag of another verb.
+        assert!(action(&["click", "@e1", "garbage"]).is_err());
+        assert!(action(&["back", "garbage"]).is_err());
+        assert!(action(&["click", "@e1", "--full"]).is_err());
+        assert!(action(&["find", "text", "Submit", "click", "-i"]).is_err());
+        assert!(action(&["snapshot", "-i", "-s", "main"]).is_ok());
+    }
+
+    #[test]
+    fn the_command_tree_is_well_formed() {
+        Cli::command().debug_assert();
+    }
+
+    /// The title belongs to one issue. Applying it to all of them, or silently
+    /// to the first, is a wrong link that reads exactly like a right one.
+    #[test]
+    fn metadata_describes_one_issue() {
+        let args = Cli::try_parse_from([
+            "carbon", "issue", "link", SESSION, "DRA-53", "DRA-54", "--title", "One",
+        ])
+        .unwrap();
+
+        let Command::Issue(IssueCommand::Link(args)) = args.command else {
+            panic!("expected an issue link");
+        };
+
+        assert!(link_issues(args, false).is_err());
+    }
+
+    /// The shipped form. An agent holding an older skill still emits it, so it
+    /// has to keep naming its own session and ignoring the environment.
+    #[test]
+    fn a_named_session_still_wins() {
+        let split = split_session_and_issues(
+            vec![SESSION.into(), "DRA-53".into(), "DRA-54".into()],
+            Some("some-other-session".into()),
+        );
+
+        assert_eq!(
+            split,
+            Ok((SESSION.into(), vec!["DRA-53".into(), "DRA-54".into()]))
+        );
+    }
+
+    /// The whole point: the documented invocation names no environment variable,
+    /// because the Claude Code harness refuses a command that does inside a
+    /// worktree — which is every session `carbon new` makes.
+    #[test]
+    fn issues_alone_take_the_session_from_the_environment() {
+        let split =
+            split_session_and_issues(vec!["DRA-53".into(), "DRA-54".into()], Some(SESSION.into()));
+
+        assert_eq!(
+            split,
+            Ok((SESSION.into(), vec!["DRA-53".into(), "DRA-54".into()]))
+        );
+    }
+
+    /// The ambiguous case, and it is only apparent: a session id has five
+    /// hyphen-separated groups where an identifier has two, so a leading
+    /// `DRA-53` can never be read as the session it is being linked to.
+    #[test]
+    fn an_identifier_is_never_read_as_a_session() {
+        assert!(!is_session_id("DRA-53"));
+        assert!(!is_session_id(""));
+        assert!(!is_session_id("0198f0a2-1c5e-7000-8000-00000000000z"));
+        assert!(is_session_id(SESSION));
+
+        // A lone identifier is the whole issue list, never the session.
+        let split = split_session_and_issues(vec!["DRA-53".into()], Some(SESSION.into()));
+        assert_eq!(split, Ok((SESSION.into(), vec!["DRA-53".into()])));
+    }
+
+    /// Run from a person's own terminal there is no session in the environment,
+    /// so the refusal names the cure rather than linking to whatever it can find.
+    #[test]
+    fn without_a_session_anywhere_it_says_so() {
+        assert!(split_session_and_issues(vec!["DRA-53".into()], None).is_err());
+    }
+
+    /// A session with nothing after it names no work. Same sentence the app
+    /// answers with, so the two cannot drift into two ways of saying it.
+    #[test]
+    fn a_session_alone_is_refused() {
+        assert_eq!(
+            split_session_and_issues(vec![SESSION.into()], Some(SESSION.into())),
+            Err("name at least one issue, like DRA-53".into())
+        );
+    }
+
+    /// Both forms have to reach the parser before the split can see them, and
+    /// `unlink` shares the arguments so it gains the short form too.
+    #[test]
+    fn both_forms_parse() {
+        assert!(Cli::try_parse_from(["carbon", "issue", "link", "DRA-53"]).is_ok());
+        assert!(Cli::try_parse_from(["carbon", "issue", "unlink", "DRA-53"]).is_ok());
+        assert!(Cli::try_parse_from(["carbon", "issue", "link", SESSION, "DRA-53"]).is_ok());
+        assert!(Cli::try_parse_from(["carbon", "issue", "link"]).is_err());
+    }
+
+    /// The body and the status are each one argument. A name with a space
+    /// arrives as one word because the caller quoted it.
+    #[test]
+    fn comment_and_status_parse() {
+        let comment = Cli::try_parse_from([
+            "carbon",
+            "issue",
+            "comment",
+            "FOR-140",
+            "Merged in https://github.com/acme/app/pull/64",
+        ])
+        .unwrap();
+        let Command::Issue(IssueCommand::Comment(args)) = comment.command else {
+            panic!("expected a comment");
+        };
+        assert_eq!(args.identifier, "FOR-140");
+        assert_eq!(args.body, "Merged in https://github.com/acme/app/pull/64");
+
+        let status =
+            Cli::try_parse_from(["carbon", "issue", "status", "FOR-140", "In Progress"]).unwrap();
+        let Command::Issue(IssueCommand::Status(args)) = status.command else {
+            panic!("expected a status");
+        };
+        assert_eq!(args.identifier, "FOR-140");
+        assert_eq!(args.status, "In Progress");
+    }
+
+    #[test]
+    fn there_is_no_way_to_opt_out_of_the_worktree() {
+        // Sessions created here run at the same time by design, so sharing a
+        // checkout is never the right answer — the flag is gone rather than
+        // defaulted.
+        assert!(Cli::try_parse_from(["carbon", "new", "x", "--no-worktree"]).is_err());
+    }
+
+    /// The old spellings still parse — agents with an older skill, and remote
+    /// servers the app runs `carbon service start` and `carbon tunnel` on — and a
+    /// bare group prints its help rather than acting.
+    #[test]
+    fn new_tree_and_old_spellings_parse() {
+        let parses = |argv: &[&str]| Cli::try_parse_from(argv).map(|_| ()).map_err(|e| e.kind());
+        for argv in [
+            &[
+                "carbon", "session", "new", "x", "--base", "main", "--title", "T",
+            ][..],
+            &["carbon", "session", "settle", SESSION, "--delete-worktree"],
+            &["carbon", "session", "set-aside", SESSION],
+            &["carbon", "session", "rename", SESSION, "New name"],
+            &["carbon", "share", "start", "5173"],
+            &["carbon", "share", "ls", "--all", "--json"],
+            &["carbon", "server", "install", "--tools", "git,gh"],
+            &["carbon", "server", "tunnel", "on"],
+            &["carbon", "issue", "link", "DRA-53", "--session", SESSION],
+            &["carbon", "completion", "zsh"],
+            &["carbon", "new", "x", "--from", "main"],
+            &["carbon", "ls"],
+            &["carbon", "send", SESSION, "hi"],
+            &["carbon", "share", "5173"],
+            &["carbon", "setup", "--install", "git"],
+            &["carbon", "serve", "--port", "7317"],
+            &["carbon", "service", "start"],
+            &["carbon", "tunnel"],
+        ] {
+            assert_eq!(parses(argv), Ok(()), "{argv:?}");
+        }
+        let help = Err(clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand);
+        for group in ["session", "server", "machine", "share", "draft"] {
+            assert_eq!(parses(&["carbon", group]), help, "{group}");
+        }
+        let Ok(Cli {
+            command: Command::Session(SessionCommand::New(new)),
+            ..
+        }) = Cli::try_parse_from(["carbon", "session", "new", "x", "--from", "main"])
+        else {
+            panic!("not a create");
+        };
+        assert_eq!(new.base.as_deref(), Some("main"));
+        // Global, so it reads after the verb as well as before it.
+        for argv in [
+            &["carbon", "--machine", "vps", "session", "ls"][..],
+            &["carbon", "session", "send", "id", "hi", "--machine", "vps"],
+        ] {
+            let cli = Cli::try_parse_from(argv).unwrap();
+            assert_eq!(cli.machine.as_deref(), Some("vps"), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn read_and_wait_parse_their_bounds() {
+        let cli = Cli::try_parse_from(["carbon", "session", "read", "s1", "--activity", "--after", "12", "--limit", "5"]).unwrap();
+        assert!(matches!(cli.command, Command::Session(SessionCommand::Read(_))));
+        assert!(Cli::try_parse_from(["carbon", "session", "read", "s1", "--limit", "101"]).is_err());
+        assert!(Cli::try_parse_from(["carbon", "session", "read", "s1", "--max-chars", "0"]).is_err());
+        assert!(Cli::try_parse_from(["carbon", "session", "wait", "s1", "--timeout", "600"]).is_ok());
+        assert!(Cli::try_parse_from(["carbon", "session", "wait", "s1", "--timeout", "601"]).is_err());
+    }
+
+    #[test]
+    fn task_adopt_names_the_machine_and_the_request() {
+        let cli = Cli::try_parse_from(["carbon", "task", "adopt", "t1", "--machine", "boat", "--request-id", "r1"]).unwrap();
+        assert_eq!(cli.machine.as_deref(), Some("boat"));
+        assert!(matches!(cli.command, Command::Task(task::TaskCommand::Adopt { task_id, request_id: Some(r) }) if task_id == "t1" && r == "r1"));
+        let cli = Cli::try_parse_from(["carbon", "--machine", "boat", "task", "adopt", "t1"]).unwrap();
+        assert!(matches!(cli.command, Command::Task(task::TaskCommand::Adopt { request_id: None, .. })));
+    }
+
+    #[test]
+    fn retry_keys_are_opt_in_on_create_and_send() {
+        let cli = Cli::try_parse_from(["carbon", "session", "new", "brief", "--request-id", "create-1"]).unwrap();
+        assert!(matches!(cli.command, Command::Session(SessionCommand::New(New { request_id: Some(id), .. })) if id == "create-1"));
+        let cli = Cli::try_parse_from(["carbon", "session", "send", "target", "brief", "--request-id", "send-1"]).unwrap();
+        assert!(matches!(cli.command, Command::Session(SessionCommand::Send(Send { request_id: Some(id), .. })) if id == "send-1"));
+        let cli = Cli::try_parse_from(["carbon", "session", "send", "target", "brief"]).unwrap();
+        assert!(matches!(cli.command, Command::Session(SessionCommand::Send(Send { request_id: None, .. }))));
+    }
+
+    #[test]
+    fn an_uncertain_receipt_names_the_operation_without_resending() {
+        let message = recorded_reply(Response::Uncertain {
+            receipt: carbon_proto::OperationReceipt { request_id: "key".into(), operation_id: "operation".into(), session_id: "target".into(), worktree_name: None },
+            message: "The previous attempt ended.".into(),
+        }).unwrap_err();
+        assert!(message.contains("key") && message.contains("operation") && message.contains("target") && message.contains("Not resubmitted"));
+    }
+
+    #[test]
+    fn the_worktree_cannot_be_named_either() {
+        // An agent has no basis for picking a name, Carbon generates a readable
+        // one, and a caller-supplied name is one more thing that can collide.
+        assert!(Cli::try_parse_from(["carbon", "new", "x", "--worktree-name", "n"]).is_err());
+    }
+
+    #[test]
+    fn the_skill_carries_frontmatter_claude_code_can_read() {
+        assert!(SKILL.starts_with("---\n"), "skill needs YAML frontmatter");
+        assert!(SKILL.contains("\nname: carbon\n"));
+        assert!(SKILL.contains("\ndescription: "));
+    }
+
+    #[test]
+    fn a_bare_repo_is_no_project() {
+        assert_eq!(main_worktree("worktree /srv/repo.git\nbare\n"), None);
+    }
+
+    #[test]
+    fn only_the_first_record_is_read() {
+        // `bare` on a later record would be a repo that has no main worktree
+        // at all, but reading past the blank line is how a second record's
+        // attribute gets mistaken for the first one's.
+        let porcelain = "worktree /a\nHEAD abc\nbranch refs/heads/main\n\nworktree /b\nbare\n";
+        assert_eq!(main_worktree(porcelain).as_deref(), Some("/a"));
+    }
+
+    #[test]
+    fn nothing_at_all_is_no_project() {
+        assert_eq!(main_worktree(""), None);
+        assert_eq!(main_worktree("HEAD abc\n"), None);
+    }
+
+    /// The one that matters, and it needs a real linked worktree: the whole
+    /// defect was a git subcommand answering differently depending on which
+    /// directory it ran in, which no string fixture can show.
+    #[test]
+    fn resolving_from_inside_a_worktree_answers_the_repo() {
+        let Some(repo) = scratch_repo() else {
+            return;
+        };
+
+        let relative = ".claude/worktrees/child";
+        assert!(git(&repo, &["worktree", "add", "-q", relative]));
+        let tree = repo.join(".claude").join("worktrees").join("child");
+
+        let root = repo.to_string_lossy().into_owned();
+        assert_eq!(repo_root(&repo).as_deref(), Some(root.as_str()));
+        assert_eq!(repo_root(&tree).as_deref(), Some(root.as_str()));
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn a_plain_directory_is_no_project() {
+        let dir = std::env::temp_dir().join(format!("carbon-clitest-plain-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert_eq!(repo_root(&dir), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A throwaway repo with one commit, canonicalized because git prints real
+    /// paths and macOS hands out `/var/…` symlinks into `/private/var/…`.
+    /// `None` when there is no usable git, which is not a failure worth failing
+    /// the suite over.
+    fn scratch_repo() -> Option<PathBuf> {
+        let dir = std::env::temp_dir().join(format!("carbon-clitest-{}", std::process::id()));
+        // A run that failed before its cleanup would otherwise leave a repo
+        // here whose `child` worktree already exists.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).ok()?;
+        let dir = std::fs::canonicalize(&dir).ok()?;
+
+        if !git(&dir, &["init", "-q", "."]) {
+            return None;
+        }
+        git(&dir, &["config", "user.email", "t@example.com"]);
+        git(&dir, &["config", "user.name", "Test"]);
+        std::fs::write(dir.join("keep.txt"), "a\n").ok()?;
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "init"]);
+
+        Some(dir)
+    }
+
+    fn git(at: &Path, args: &[&str]) -> bool {
+        std::process::Command::new("git")
+            .current_dir(at)
+            .args(args)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+}

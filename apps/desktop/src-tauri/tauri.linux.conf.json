@@ -1,0 +1,39 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "mainBinaryName": "carbon-desktop",
+  "app": {
+    "windows": [
+      {
+        "title": "Carbon",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 720,
+        "minHeight": 480,
+        "decorations": true,
+        "transparent": false
+      }
+    ]
+  },
+  "bundle": {
+    "publisher": "Carbon",
+    "category": "DeveloperTool",
+    "shortDescription": "Carbon desktop for coding agents",
+    "targets": ["appimage", "deb", "rpm"],
+    "linux": {
+      "deb": {
+        "depends": [
+          "libwebkit2gtk-4.1-0", "libgtk-3-0", "libnss3", "libasound2", "libgbm1", "libxss1",
+          "python3-gi", "gir1.2-gtk-3.0", "python3-gi-cairo", "python3-websocket", "libnotify-bin",
+          "fontconfig", "xdg-utils", "xclip", "wl-clipboard", "scrot", "pulseaudio-utils", "ffmpeg", "poppler-utils"
+        ]
+      },
+      "rpm": {
+        "depends": [
+          "webkit2gtk4.1", "gtk3", "nss", "alsa-lib", "mesa-libgbm", "libXScrnSaver",
+          "python3-gobject", "python3-cairo", "python3-websocket-client", "libnotify",
+          "fontconfig", "xdg-utils", "xclip", "wl-clipboard", "scrot", "pulseaudio-utils", "ffmpeg-free", "poppler-utils"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,2 @@
+<!DOCTYPE svg [<!ENTITY a "unchanged"><!ENTITY b "&a;&a;&a;">]>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="32" onload="throw 1"><script>throw 1</script><use href="https://invalid.example/path"/><rect id="&amp;&b;" x="2" y="2" width="44" height="28" fill="#46a"/><text>Label</text><image href="https://invalid.example/image.png"/></svg>
