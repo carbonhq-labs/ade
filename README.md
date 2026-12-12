@@ -44,9 +44,7 @@ See the [installation guide][install] for setup, the [server guide][server] for
 remote and headless use, and the [canvas guide][design] for Carbon’s canvas.
 Report bugs or request features in [GitHub Issues][issues].
 
-Carbon is licensed under the [Apache License 2.0](LICENSE). It is based on
-[Dray](https://github.com/monorepo-labs/dray) by Yogesh Dhakal.
-See [third-party licences](THIRD-PARTY-LICENSES.md#dray) for attribution.
+Carbon is licensed under the [Apache License 2.0](LICENSE).
 
 ## Layout
 
