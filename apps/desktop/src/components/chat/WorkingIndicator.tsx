@@ -3,7 +3,8 @@ import { useContext, useState, type ComponentProps, type ReactNode } from "react
 import AtomAvatar, { ATOM_PRESENCE_LABEL } from "@/components/atoms/AtomAvatar";
 import { AtomConversation } from "@/components/atoms/AtomConversation";
 import Orb from "@/components/Orb";
-import { compactTokens } from "@/lib/format";
+import { useNow } from "@/hooks/useNow";
+import { compactTokens, elapsedWords } from "@/lib/format";
 
 /// "Thinking" is one of these rather than a label the harness switches on. It is
 /// accurate often enough, and a word that changes under the reader — Working
@@ -16,10 +17,14 @@ const LABELS = ["Working", "Cooking", "Brewing", "Thinking"];
 /// after each tool result while the model composes its next move.
 export default function WorkingIndicator({
   tokens = 0,
+  startedAt = null,
 }: {
   /// Live reasoning-token estimate. Hidden at zero — every wait starts there,
   /// and "0 tokens" reads as stalled rather than as starting.
   tokens?: number;
+  /// When the turn began (`turnStartedAt`), so the clock counts the whole turn
+  /// rather than this wait. No clock without one.
+  startedAt?: string | null;
 }) {
   // Picked once per mount, so it's one word per wait rather than one per render.
   // The indicator unmounts as soon as content takes over, so each wait still
@@ -32,12 +37,27 @@ export default function WorkingIndicator({
       {/* Dimmer than the label and deliberately unshimmered: the count is the
           one part of this row that is really moving, so it doesn't need the
           animation to say so, and pairing the two just made the row noisy. */}
+      {startedAt && <TurnClock startedAt={startedAt} />}
       {tokens > 0 && (
         <span className="text-chat text-muted-foreground/60 tabular-nums">
           {compactTokens(tokens)} tokens
         </span>
       )}
     </OrbLine>
+  );
+}
+
+/// The turn's running time. Its own component so the once-a-second tick
+/// re-renders this span alone, not the indicator or the transcript around it.
+function TurnClock({ startedAt }: { startedAt: string }) {
+  const now = useNow(true);
+  const start = Date.parse(startedAt);
+  if (Number.isNaN(start)) return null;
+  // Off, inside the row's polite region, or a screen reader reads it every second.
+  return (
+    <span role="timer" aria-live="off" className="text-chat text-muted-foreground/60 tabular-nums">
+      {elapsedWords(now - start)}
+    </span>
   );
 }
 

@@ -31,7 +31,7 @@ import { useStreamingBlock, useStreamingKind, useStreamingSince } from "@/hooks/
 import { loadBoardPlan } from "@/lib/board/asks";
 import { planAsked, savePlans } from "@/lib/plan";
 import { toolArgument } from "@/lib/tools";
-import { buildTranscript, messageView, previewKey, transcriptStamps, type PendingAsk, type TranscriptView } from "@/lib/transcript";
+import { buildTranscript, messageView, previewKey, transcriptStamps, turnStartedAt, type PendingAsk, type TranscriptView } from "@/lib/transcript";
 import { useAskClaimed } from "@/lib/askClaims";
 import type { ChildAsk } from "@/lib/atomAsks";
 import { splitIssueProposal, useIssueReview } from "@/lib/issueDraft";
@@ -934,7 +934,7 @@ function ChatImpl({
                           <StreamingPreview sessionId={session.sessionId} />
                         )}
                         {turn === waitingTurn && (
-                          <WorkingIndicator tokens={working?.tokens ?? 0} />
+                          <WorkingIndicator tokens={working?.tokens ?? 0} startedAt={turnStartedAt(turn)} />
                         )}
                       </>
                     )

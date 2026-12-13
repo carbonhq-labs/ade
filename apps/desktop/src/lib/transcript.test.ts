@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { surfaceView } from "@/lib/surfaceCard";
-import { buildTranscript, drawsSameTurn, finalTextSegment, foldedMedia, isToolGroup, messageView, newestRow, rendersRow, segmentMedia, segmentWork, sessionMedia, surfaceKind, type ToolGroup, type Turn, type WorkItem } from "@/lib/transcript";
+import { buildTranscript, drawsSameTurn, finalTextSegment, foldedMedia, isToolGroup, messageView, newestRow, rendersRow, segmentMedia, segmentWork, sessionMedia, surfaceKind, turnStartedAt, type ToolGroup, type Turn, type WorkItem } from "@/lib/transcript";
 import type { AgentEvent, AgentEventPayload, ToolResult } from "@/types/events";
 
 /// Only the envelope fields `buildTranscript` orders and keys by are filled;
@@ -1665,5 +1665,46 @@ describe("worktree setup rows", () => {
       [5, "running"],
     ]);
     expect(rendersRow(rows[0])).toBe(true);
+  });
+});
+
+describe("turnStartedAt", () => {
+  const at = (e: AgentEvent, ts: string) => ({ ...e, ts });
+  const started = (seq: number) => event(seq, { type: "turn_started" } as AgentEventPayload);
+  const notice = (seq: number) => event(seq, { type: "background_tasks_changed", tasks: [] } as unknown as AgentEventPayload);
+
+  it("counts from the prompt", () => {
+    const turns = buildTranscript([
+      at(prompt(0, "go", false), "2026-08-13T10:00:00Z"),
+      at(started(1), "2026-08-13T10:00:08Z"),
+    ], true).turns;
+    expect(turnStartedAt(turns[0])).toBe("2026-08-13T10:00:00Z");
+  });
+
+  it("keeps the first prompt's start past a queued one", () => {
+    const turns = buildTranscript([
+      at(prompt(0, "go", false), "2026-08-13T10:00:00Z"),
+      at(prompt(1, "and this", true), "2026-08-13T10:01:00Z"),
+    ], true).turns;
+    expect(turns).toHaveLength(1);
+    expect(turnStartedAt(turns[0])).toBe("2026-08-13T10:00:00Z");
+  });
+
+  // A task notification opens a turn with no prompt, and background events can
+  // land after the last turn closed and before it opens.
+  it("counts a promptless turn from its turn_started, not what came before it", () => {
+    const turns = buildTranscript([
+      at(prompt(0, "go", false), "2026-08-13T10:00:00Z"),
+      at(completed(1), "2026-08-13T10:00:30Z"),
+      at(notice(2), "2026-08-13T10:02:00Z"),
+      at(started(3), "2026-08-13T10:05:00Z"),
+    ], true).turns;
+    expect(turns).toHaveLength(2);
+    expect(turnStartedAt(turns[1])).toBe("2026-08-13T10:05:00Z");
+  });
+
+  it("falls back to the first stamped event", () => {
+    const turns = buildTranscript([at(notice(0), ""), at(notice(1), "2026-08-13T10:02:00Z")], true).turns;
+    expect(turnStartedAt(turns[0])).toBe("2026-08-13T10:02:00Z");
   });
 });
