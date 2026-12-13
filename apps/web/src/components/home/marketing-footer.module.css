@@ -37,7 +37,7 @@
   margin-top: clamp(28px, 3vw, 44px);
 }
 
-.pills a {
+.pills a:not(.badge) {
   display: inline-flex;
   align-items: center;
   gap: 16px;
@@ -53,8 +53,9 @@
   transition: background .25s, color .25s;
 }
 
-.pills a:hover { background: var(--ink); color: var(--paper); }
+.pills a:not(.badge):hover { background: var(--ink); color: var(--paper); }
 .pills span { font-size: 16px; letter-spacing: 0; }
+.badge img { display: block; }
 
 .links {
   grid-column: 9 / 13;
