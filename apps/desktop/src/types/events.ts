@@ -501,7 +501,14 @@ transcription: TranscriptionSettings,
  * Whether this Mac serves itself through a quick tunnel. Here because
  * Rust starts it at launch, before any webview exists to ask.
  */
-remoteAccess: boolean, pagesEnabled: boolean, };
+remoteAccess: boolean, 
+/**
+ * Whether the token ledger may read Claude Code's and Codex's own session
+ * records. `None` is never answered and reads as no: Carbon reads nothing
+ * from those folders until the reader agrees. Here because the server
+ * counts tokens, a headless one included, with no webview to ask.
+ */
+readAgentRecords: boolean | null, pagesEnabled: boolean, };
 
 /**
  * Permission stance a session *runs under*, in roughly increasing order of
@@ -607,7 +614,7 @@ export type BranchList = {
 /**
  * `None` on a detached HEAD, and for a directory that isn't a repo.
  */
-current: string | null, branches: Array<string>, worktreeBases: Array<string>,
+current: string | null, branches: Array<string>, worktreeBases: Array<string>, 
 /**
  * The default worktree base. Without a remote the session starts at HEAD.
  */

@@ -6,6 +6,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { ArrowLeftOutline18, CheckOutline18, CopyOutline18, DotsOutline18, ExternalLinkOutline18, PlusOutline18, RefreshClockwiseOutline18, SquareTerminalOutline18 } from "@/components/icons/nucleo";
 
 import AgentIcon from "@/components/AgentIcon";
+import AgentRecordsRow from "@/components/settings/AgentRecordsRow";
 import GitHubIcon from "@/components/GitHubIcon";
 import CommandChip from "@/components/settings/CommandChip";
 import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
@@ -690,6 +691,9 @@ export default function AccountsSettings({
           </Tooltip>
         )}
       </SettingsHeaderAction>
+
+      {/* Above the server picker: it writes to every server, not the picked one. */}
+      {!signingIn && !only && <AgentRecordsRow />}
 
       {servers.length > 0 && !signingIn && !only && (
         <ServerPicker

@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 
 import AgentIcon from "@/components/AgentIcon";
+import AgentRecordsNote from "@/components/AgentRecordsNote";
 import Orb from "@/components/Orb";
 import PrStateIcon from "@/components/PrStateIcon";
 import { useSubscriptionUsage } from "@/hooks/useSubscriptionUsage";
@@ -49,6 +50,8 @@ type HomeCardsProps = {
   /// Carbon's sessions or not. Keep it stable, or the tokens are refiltered every render.
   inScope: (cwd: string) => boolean;
   heatmap?: ProfileHeatmap;
+  /// Opens the switch that lets token counts read Claude Code's and Codex's records.
+  onAgentRecordsSettings?: () => void;
 };
 
 const RECENT_ROWS = 4;
@@ -72,6 +75,7 @@ export default function HomeCards({
   onOpenSession,
   inScope,
   heatmap,
+  onAgentRecordsSettings,
 }: HomeCardsProps) {
   // The calendar day is a dependency so a page left open past midnight moves on.
   const today = new Date().toDateString();
@@ -89,7 +93,7 @@ export default function HomeCards({
     <div className="@container mx-auto w-full max-w-5xl px-4">
       <div className="grid grid-cols-2 gap-3 @3xl:grid-cols-12">
         <Card icon={CalendarDays} title="Activity" className="col-span-2 @3xl:col-span-6">
-          {heatmap === undefined ? <HomeHeatmap sessions={sessions} inScope={inScope} />
+          {heatmap === undefined ? <HomeHeatmap sessions={sessions} inScope={inScope} onAgentRecordsSettings={onAgentRecordsSettings} />
             : typeof heatmap === "string" ? <Empty>{heatmap === "loading" ? "Loading activity…" : "Activity unavailable"}</Empty>
             : <ActivityHeatmap {...heatmap} />}
         </Card>
@@ -259,14 +263,23 @@ function plural(count: number, noun: string): string {
   return `${count.toLocaleString()} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-function HomeHeatmap({ sessions, inScope }: Pick<HomeCardsProps, "sessions" | "inScope">) {
+function HomeHeatmap({
+  sessions,
+  inScope,
+  onAgentRecordsSettings,
+}: Pick<HomeCardsProps, "sessions" | "inScope" | "onAgentRecordsSettings">) {
   const today = new Date().toDateString();
-  const tokenHours = useTokenActivity(inScope);
+  const { hours: tokenHours, readsAgentRecords } = useTokenActivity(inScope);
   const heatmap = useMemo(
     () => buildHeatmap(sessions, new Date(), undefined, tokenHours),
     [sessions, tokenHours, today],
   );
-  return <ActivityHeatmap {...heatmap} />;
+  return (
+    <ActivityHeatmap
+      {...heatmap}
+      note={readsAgentRecords ? null : <AgentRecordsNote onSettings={onAgentRecordsSettings} />}
+    />
+  );
 }
 
 /// Sessions started per day, a column per week.
@@ -279,11 +292,14 @@ function ActivityHeatmap({
   total,
   activeDays,
   tokens,
+  note,
 }: {
   weeks: DayCell[][];
   total: number;
   activeDays: number;
   tokens: number;
+  /// A line under the totals, such as why a count is partial.
+  note?: ReactNode;
 }) {
   const [hoveredDay, setHoveredDay] = useState<number | null>(null);
   const cells = weeks.flat();
@@ -328,6 +344,7 @@ function ActivityHeatmap({
           {month(first)} – {month(last)}
         </span>
       </div>
+      {note}
     </div>
   );
 }

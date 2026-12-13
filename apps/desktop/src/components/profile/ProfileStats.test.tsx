@@ -22,12 +22,12 @@ const hour = (day: number) => Date.parse(date(day)) / 3_600_000;
 const local: ProfileUsage = {
   lifetimeTokens: 110, undatedTokens: 10, longestTurnMs: null,
   dailyTokens: [["2026-11-10", 40], ["2026-11-12", 60]],
-  hourlyTokens: [[hour(10), 40], [hour(12), 60]], sessionStarts: [date(10)],
+  hourlyTokens: [[hour(10), 40], [hour(12), 60]], sessionStarts: [date(10)], readsAgentRecords: true,
 };
 const studio: ProfileUsage = {
   lifetimeTokens: 135, undatedTokens: 5, longestTurnMs: 125_000,
   dailyTokens: [["2026-11-11", 80], ["2026-11-12", 50]],
-  hourlyTokens: [[hour(11), 80], [hour(12), 50]], sessionStarts: [date(10), date(11)],
+  hourlyTokens: [[hour(11), 80], [hour(12), 50]], sessionStarts: [date(10), date(11)], readsAgentRecords: true,
 };
 
 function Profile() {
@@ -68,6 +68,22 @@ it("combines overlapping UTC days before measuring the peak and streaks, across 
   expect(host.textContent).toContain("15 lifetime tokens have no activity date");
   expect(heatmap()).toBe("3 sessions · 2 active days · 230 tokens in the last 26 weeks");
   expect(vi.mocked(invoke).mock.calls).toEqual([["profile_usage", {}, "local"], ["profile_usage", {}, "remote"]]);
+});
+
+it("says which machines leave out Claude Code and Codex runs outside Carbon", async () => {
+  await render();
+  expect(host.textContent).not.toContain("aren’t counted");
+
+  await act(async () => root.render(null));
+  localStorage.clear();
+  vi.mocked(invoke).mockImplementation(async (_, __, id) => ({ ...(id === "local" ? local : studio), readsAgentRecords: id !== "local" }));
+  await render();
+  expect(host.textContent).toContain("Claude Code and Codex runs outside Carbon on This Mac aren’t counted.");
+
+  await act(async () => root.render(null));
+  vi.mocked(invoke).mockImplementation(async (_, __, id) => ({ ...(id === "local" ? local : studio), readsAgentRecords: false }));
+  await render();
+  expect(host.textContent).toContain("Claude Code and Codex runs outside Carbon aren’t counted.");
 });
 
 it("keeps an offline machine through a remount, replaces its saved totals on reconnect and drops it on removal", async () => {

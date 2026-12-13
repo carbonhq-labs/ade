@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { isAtomSession } from "@/components/atoms/types";
 import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
+import { useAgentRecordsVersion } from "@/lib/agentRecords";
 import { buildHeatmap, HEATMAP_WEEKS, mergeSides } from "@/lib/home";
 import { useLocalServer, useServers } from "@/lib/servers";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
@@ -87,6 +88,13 @@ export function useProfileUsage() {
   // Retain the request for this connection so a rename cannot trigger another ledger scan.
   const requests = useRef(new Map<ServerId, Promise<ProfileUsage>>());
   const [attempt, setAttempt] = useState(0);
+  // A changed answer on reading agent records changes every count, so each machine is read again.
+  const recordsVersion = useAgentRecordsVersion();
+  const readVersion = useRef(recordsVersion);
+  if (readVersion.current !== recordsVersion) {
+    readVersion.current = recordsVersion;
+    requests.current.clear();
+  }
 
   useEffect(() => () => requests.current.clear(), []);
   useEffect(() => {
@@ -118,7 +126,7 @@ export function useProfileUsage() {
         if (current.get(id) === request) update(String(error).includes("unknown command") ? "outdated" : "failed");
       });
     }
-  }, [machines, attempt]);
+  }, [machines, attempt, recordsVersion]);
 
   const today = new Date().toDateString();
   const combined = useMemo(() => combine(machines.flatMap(({ id }) => readings.get(id)?.usage ?? [])), [machines, readings, today]);
@@ -139,5 +147,10 @@ export function useProfileUsage() {
     setAttempt(n => n + 1);
   } : null;
   const heatmap = combined.usage ? combined.heatmap : loading ? "loading" as const : "unavailable" as const;
-  return { usage: combined.usage, heatmap, notes, retry, loading };
+  // An older server sends no flag, and always read the agents' records.
+  const holdingBack = machines.filter(({ id }) => readings.get(id)?.usage?.readsAgentRecords === false);
+  // Machines are named only where some, not all, hold back.
+  const withoutAgentRecords = holdingBack.length === 0 ? null
+    : holdingBack.length === machines.length ? [] : holdingBack.map(({ name }) => name);
+  return { usage: combined.usage, heatmap, notes, retry, loading, withoutAgentRecords };
 }

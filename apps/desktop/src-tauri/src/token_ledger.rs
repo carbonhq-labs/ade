@@ -7,6 +7,11 @@
 //! and the figure has to agree with what the agents report. Every other
 //! harness is read from Carbon's session logs.
 //!
+//! **Those records are read only once the reader agrees** (#10), the
+//! `read_agent_records` setting. Until then nothing in either agent's folder
+//! is opened, and the sessions Carbon ran of both are counted off its own logs
+//! instead. The gate lives here, in the core, so a headless server holds it too.
+//!
 //! Neither record is a contract. Both are read a field at a time, and a line
 //! that will not parse costs only itself.
 //!
@@ -19,7 +24,10 @@ use std::{
     fs::File,
     io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
     time::UNIX_EPOCH,
 };
 
@@ -27,7 +35,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{events::usage::for_each_completed_turn, harness::Harness, store, Fail};
+use crate::{events::usage::for_each_completed_turn, harness::Harness, settings, store, Fail};
 
 /// Raised when what a tally means changes, so every file is read again.
 const VERSION: u32 = 1;
@@ -45,6 +53,9 @@ pub(crate) struct TokenActivity {
     pub by_cwd: Vec<CwdTokens>,
     /// Counted in a Carbon log with no readable time.
     pub undated: u64,
+    /// Whether Claude Code's and Codex's own records were read. False means
+    /// only the sessions Carbon ran of those two are counted.
+    pub reads_agent_records: bool,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -98,32 +109,85 @@ struct Found {
 
 static LEDGER: Mutex<Option<Ledger>> = Mutex::new(None);
 
+/// Bumped by every no. A read that began before one must not save what it
+/// read, or a long first read would write the ledger back after it was deleted.
+static REVOKED: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the reader has agreed to the ledger reading Claude Code's and
+/// Codex's records; `None` where they have never answered.
+pub(crate) async fn agent_records_reading() -> Result<Option<bool>, Fail> {
+    Ok(settings::read().await.read_agent_records)
+}
+
+/// Records the reader's answer. A no deletes the ledger, which holds nothing
+/// but what was read from those folders.
+pub(crate) async fn set_agent_records_reading(on: bool) -> Result<(), Fail> {
+    settings::update(|s| s.read_agent_records = Some(on)).await?;
+    if !on {
+        let path = store::get_home_app_dir().await?.join(LEDGER_FILE);
+        REVOKED.fetch_add(1, Ordering::SeqCst);
+        tokio::task::spawn_blocking(move || forget(&mut LEDGER.lock().unwrap_or_else(|e| e.into_inner()), &path))
+            .await
+            .context("could not delete the token ledger")??;
+    }
+    Ok(())
+}
+
+fn forget(ledger: &mut Option<Ledger>, path: &Path) -> anyhow::Result<()> {
+    *ledger = None;
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e).context("could not delete the token ledger"),
+        _ => Ok(()),
+    }
+}
+
 /// Reads on from where each file was left, saves the ledger, and answers the totals.
 pub(crate) async fn token_activity() -> Result<TokenActivity, Fail> {
+    let revoked = REVOKED.load(Ordering::SeqCst);
+    let answer = settings::read().await.read_agent_records;
     let home = store::get_home_app_dir().await?;
     let items = store::cached_index().await?;
     let sessions = store::get_sessions_dir().await?;
     let activity = tokio::task::spawn_blocking(move || -> anyhow::Result<TokenActivity> {
         let mut by_cwd: HashMap<String, Hours> = HashMap::new();
         let ledger_path = home.join(LEDGER_FILE);
+        let mut reads_agent_records = false;
         {
             let mut guard = LEDGER.lock().unwrap_or_else(|e| e.into_inner());
-            let ledger = guard.get_or_insert_with(|| load(&ledger_path));
-            if refresh(ledger, &sources()) {
-                let json = serde_json::to_vec(&*ledger)?;
-                let temp = ledger_path.with_extension("json.tmp");
-                std::fs::write(&temp, json).context("could not save the token ledger")?;
-                std::fs::rename(&temp, &ledger_path).context("could not save the token ledger")?;
-            }
-            for tally in ledger.files.values() {
-                merge(&mut by_cwd, &tally.by_cwd);
+            match answer {
+                Some(true) => {
+                    let ledger = guard.get_or_insert_with(|| load(&ledger_path));
+                    let changed = refresh(ledger, &sources());
+                    if REVOKED.load(Ordering::SeqCst) != revoked {
+                        // The reader said no while this read ran.
+                        forget(&mut guard, &ledger_path)?;
+                    } else {
+                        if changed {
+                            let json = serde_json::to_vec(&*ledger)?;
+                            let temp = ledger_path.with_extension("json.tmp");
+                            std::fs::write(&temp, json).context("could not save the token ledger")?;
+                            std::fs::rename(&temp, &ledger_path).context("could not save the token ledger")?;
+                        }
+                        for tally in ledger.files.values() {
+                            merge(&mut by_cwd, &tally.by_cwd);
+                        }
+                        reads_agent_records = true;
+                    }
+                }
+                // A no given through another home sharing these settings, as
+                // dev worktrees do, still takes this home's ledger with it.
+                Some(false) => forget(&mut guard, &ledger_path)?,
+                // Never answered: a ledger from before the question is kept
+                // unread, so agreeing later costs no full read.
+                None => {}
             }
         }
 
-        // Claude Code and Codex sessions Carbon ran are already in those agents' records.
+        // Claude Code and Codex sessions Carbon ran are already in those
+        // agents' records, when those are read.
         let mut undated = 0;
         for item in items.iter() {
-            if matches!(item.harness, Harness::ClaudeCode | Harness::Codex) {
+            if reads_agent_records && matches!(item.harness, Harness::ClaudeCode | Harness::Codex) {
                 continue;
             }
             let log = match std::fs::read_to_string(sessions.join(format!("{}.jsonl", item.session_id))) {
@@ -148,7 +212,7 @@ pub(crate) async fn token_activity() -> Result<TokenActivity, Fail> {
             .map(|(cwd, hours)| CwdTokens { cwd, hours: hours.into_iter().collect() })
             .collect();
         by_cwd.sort_by(|a, b| a.cwd.cmp(&b.cwd));
-        Ok(TokenActivity { by_cwd, undated })
+        Ok(TokenActivity { by_cwd, undated, reads_agent_records })
     })
     .await
     .context("could not count token usage")??;
@@ -587,6 +651,19 @@ mod tests {
         std::fs::remove_file(&plain).unwrap();
         refresh(&mut ledger, &[Found { key, path: packed, source: Source::Codex }]);
         assert_eq!(total(&ledger), 500);
+    }
+
+    #[test]
+    fn a_no_deletes_the_ledger_and_its_copy_in_memory() {
+        let dir = tempdir();
+        let path = dir.join(LEDGER_FILE);
+        std::fs::write(&path, "{}").unwrap();
+        let mut ledger = Some(Ledger::default());
+        forget(&mut ledger, &path).unwrap();
+        assert!(ledger.is_none());
+        assert!(!path.exists());
+        // Saying no again, with nothing left to delete, is still a no.
+        forget(&mut ledger, &path).unwrap();
     }
 
     #[test]

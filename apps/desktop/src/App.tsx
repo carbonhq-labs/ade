@@ -4343,6 +4343,7 @@ function App() {
       prFor={prMarks.prFor}
       onOpenSession={(sessionId) => goToSession(() => void selectAndLeaveCrew(sessionId))}
       inScope={homeTokensInScope}
+      onAgentRecordsSettings={() => openSettings("accounts")}
     />
   );
 
@@ -4908,7 +4909,8 @@ function App() {
     <LinkDialog />
     {profileOpen && (
       <ProfilePage profile={userProfile} onSave={saveProfile} onClose={closeSettings} rail={rail}
-        navigation={navigation} activity={activityCards} fullscreen={fullscreen} />
+        navigation={navigation} activity={activityCards} fullscreen={fullscreen}
+        onAgentRecordsSettings={() => openSettings("accounts")} />
     )}
     {/* Mounted here rather than in the sidebar, which unmounts whole when it
         collapses and would take ⌘, with it. Not before idle, see

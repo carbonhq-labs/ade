@@ -1672,6 +1672,8 @@ async fn dispatch_core(cmd: &str, args: Value, sink: Sink, canvas_watch: Option<
         list_session_index_items(archived: bool) => store::list_session_index_items(archived).await;
         profile_usage() => crate::profile_usage::profile_usage().await;
         token_activity() => crate::token_ledger::token_activity().await;
+        agent_records_reading() => crate::token_ledger::agent_records_reading().await;
+        set_agent_records_reading(on: bool) => crate::token_ledger::set_agent_records_reading(on).await;
         get_session_by_id(session_id: String, turns: Option<u32>) => store::get_session_by_id(&session_id, turns).await;
         get_session_page(session_id: String, before: u64, turns: u32) => store::get_session_page(&session_id, before, turns, sink).await;
         get_session_since(session_id: String, after: Vec<String>) => store::get_session_since(&session_id, after).await;
