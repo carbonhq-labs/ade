@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Laptop, Server, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { serverName } from "@/lib/servers";
-import { displayPath, invoke, LOCAL, serverOfPath } from "@/lib/transport";
+import { invoke, LOCAL, readablePath, serverOfPath } from "@/lib/transport";
 import { shortFolder } from "@/lib/projectFolders";
 import { canStartOn, offlineReason, pickerNote } from "@/lib/wake";
 import type { ServerInfo } from "@/types/events";
@@ -25,7 +25,7 @@ export function describeMachine(path: string, servers: ServerInfo[]): Machine {
   const server = servers.find((s) => s.id === id);
   const wakeable = !local && server?.status !== "connected" && canStartOn(server);
   return {
-    path, label: shortFolder(displayPath(path)), name: serverName(id), icon: local ? Laptop : Server,
+    path, label: shortFolder(readablePath(path)), name: serverName(id), icon: local ? Laptop : Server,
     disabled: !local && server?.status !== "connected",
     note: local || wakeable ? null : pickerNote(server),
     reason: local ? null : offlineReason(server),

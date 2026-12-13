@@ -6,6 +6,14 @@ export function isWindowsPath(path: string): boolean {
   return /^[a-z]:[\\/]/i.test(path) || path.startsWith("\\\\");
 }
 
+/// `path` without Windows' `\\?\` verbatim prefix, which older servers report
+/// from `canonicalize`: `\\?\C:\x` reads `C:\x`, `\\?\UNC\host\share` reads `\\host\share`.
+export function stripVerbatim(path: string): string {
+  if (/^\\\\\?\\UNC\\/i.test(path)) return "\\\\" + path.slice(8);
+  if (/^\\\\\?\\[a-z]:/i.test(path)) return path.slice(4);
+  return path;
+}
+
 export function isAbsolutePath(path: string): boolean {
   return path.startsWith("/") || isWindowsPath(path);
 }

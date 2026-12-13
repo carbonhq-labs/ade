@@ -4,7 +4,8 @@ import { projectFolders } from "@/lib/projectFolders";
 import { displayPath, LOCAL, qualify, serverOfPath } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
-type Checkout = Project & { folderRoot?: string };
+// `remote` is optional until the server's field lands in the generated type.
+type Checkout = Project & { remote?: string | null; folderRoot?: string };
 export type MachineProject = Checkout & {
   machines?: Checkout[];
   lookupFolders?: string[];
@@ -42,23 +43,46 @@ export function rootsAfterSave(roots: Record<string, string>, saved: { member: C
   return next;
 }
 
+function bucket<T>(items: T[], keyOf: (item: T) => string): T[][] {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const key = keyOf(item);
+    const group = groups.get(key);
+    if (group) group.push(item);
+    else groups.set(key, [item]);
+  }
+  return [...groups.values()];
+}
+
+const nameKey = (p: Project) => JSON.stringify([p.space, p.name]);
+const oneEach = (group: Project[]) => new Set(group.map((p) => serverOfPath(p.path))).size === group.length;
+
+/// Which records are one project: equal `origin` remotes, whatever their names;
+/// else today's [space, name] match. A record with no remote joins the one
+/// remote group its name points at, so nothing merged by name before splits,
+/// and two different remotes never meet through it.
+function sameProject(projects: Checkout[]): Project[][] {
+  const groups = bucket(projects.filter((p) => p.remote), (p) => p.remote!)
+    // Two clones of one repo on a machine: only the name can tell them apart.
+    .flatMap((group) => oneEach(group) ? [group] : bucket(group, nameKey));
+  for (const loose of bucket(projects.filter((p) => !p.remote), nameKey)) {
+    const named = groups.filter((group) => group.some((p) => nameKey(p) === nameKey(loose[0])));
+    if (named.length === 1 && oneEach([...named[0], ...loose])) named[0].push(...loose);
+    else groups.push(loose);
+  }
+  return groups;
+}
+
 // The grouped record is for navigation only. Its lookup roots span servers and
 // must never be sent as one project's source folders.
 export function groupProjects(
-  projects: Project[], recent: string[] = [], roots: Record<string, string> = {},
+  projects: Checkout[], recent: string[] = [], roots: Record<string, string> = {},
 ): MachineProject[] {
-  const groups = new Map<string, Project[]>();
-  for (const p of projects) {
-    const key = JSON.stringify([p.space, p.name]);
-    const group = groups.get(key);
-    if (group) group.push(p);
-    else groups.set(key, [p]);
-  }
   const rank = new Map(recent.map((path, i) => [path, i]));
   const result = new Map<string, MachineProject>();
-  for (const group of groups.values()) {
+  for (const group of sameProject(projects)) {
     // Two checkouts on the same machine make the name ambiguous.
-    if (group.length < 2 || new Set(group.map((p) => serverOfPath(p.path))).size !== group.length) {
+    if (group.length < 2 || !oneEach(group)) {
       for (const p of group) result.set(p.path, p);
       continue;
     }

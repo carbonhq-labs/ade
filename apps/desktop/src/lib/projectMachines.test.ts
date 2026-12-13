@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Draft } from "@/hooks/useDrafts";
 import type { Project, SessionIndexItem } from "@/types/events";
 import { projectFolders, projectOf } from "./projectFolders";
@@ -169,4 +169,57 @@ it("keeps the Windows machine and volume when sharing sibling folders", () => {
     expect(() => resolveFolder(root, "../../Docs")).toThrow();
     expect(() => relativeFolder(root, onBox("\\\\host\\other\\Docs"))).toThrow();
   }
+});
+
+describe("grouping by git remote", () => {
+  const repo = "github.com/carbonhq-labs/ade";
+  const on = (server: string, path: string, extra: Partial<Project> & { remote?: string | null } = {}) =>
+    ({ ...mac, path: qualify(path, server), folders: [], space: null, name: "ade", remote: repo, ...extra });
+  const here = on("local", "/Users/me/carbon/ade");
+  const niisan = on("niisan", "C:\\Users\\Mengde\\carbon\\ade", { name: "ade-win" });
+  const boat = on("boat", "/home/me/ade", { space: "Work" });
+
+  it("merges equal remotes across machines whatever their names or spaces", () => {
+    const [group] = groupProjects([boat, niisan, here]);
+    expect(machinesOf(group)).toEqual([here, boat, niisan]);
+    expect(group.path).toBe(here.path);
+  });
+
+  it("never merges different remotes, even with the same name", () => {
+    const fork = on("niisan", "C:\\fork\\ade", { remote: "github.com/someone/ade" });
+    expect(groupProjects([here, fork])).toEqual([here, fork]);
+  });
+
+  it("falls back to the name when either copy has no remote", () => {
+    const old = on("niisan", "C:\\ade", { remote: null });
+    expect(machinesOf(groupProjects([here, old])[0])).toEqual([here, old]);
+    const notes = on("local", "/Users/me/notes", { name: "notes", remote: null });
+    const notesBoat = on("boat", "/home/me/notes", { name: "notes", remote: undefined });
+    expect(machinesOf(groupProjects([notes, notesBoat])[0])).toEqual([notes, notesBoat]);
+  });
+
+  it("does not let a remote-less copy bridge two remotes", () => {
+    const fork = on("boat", "/home/me/fork/ade", { remote: "github.com/someone/ade" });
+    const old = on("niisan", "C:\\ade", { remote: null });
+    const grouped = groupProjects([here, fork, old]);
+    expect(grouped).toHaveLength(3);
+    expect(grouped.every((p) => !p.machines)).toBe(true);
+  });
+
+  it("keeps two checkouts on one machine apart, pairing them by name where it can", () => {
+    const scratch = on("local", "/Users/me/scratch/ade", { name: "ade-scratch" });
+    const sameSpace = { ...boat, space: null };
+    const grouped = groupProjects([here, scratch, sameSpace]);
+    expect(grouped.map((p) => machinesOf(p).length)).toEqual([2, 1]);
+    expect(machinesOf(grouped[0])).toEqual([here, sameSpace]);
+    const twin = on("local", "/Users/me/twin/ade");
+    expect(groupProjects([here, twin, sameSpace]).every((p) => !p.machines)).toBe(true);
+  });
+
+  it("keeps the merged key when a machine reconnects or one is unlinked", () => {
+    const key = groupProjects([here, niisan, boat])[0].path;
+    expect(groupProjects([niisan, boat, here])[0].path).toBe(key);
+    const left = groupProjects([niisan, boat]);
+    expect(machinesOf(left[0])).toEqual([boat, niisan]);
+  });
 });
