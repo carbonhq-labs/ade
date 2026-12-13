@@ -9,7 +9,7 @@ type Message =
   | { type: "save"; item: AskItem }
   | { type: "remove"; id: number }
   | { type: "bar"; at: Point }
-  | { type: "clear" | "send" | "close" };
+  | { type: "clear" | "closing" | "send" | "close" };
 
 export default function mountAsk(surface: {
   board: HTMLElement;
@@ -22,3 +22,11 @@ export default function mountAsk(surface: {
   toView: (p: Shape) => Shape;
   onMessage: (message: Message) => void;
 }): { toolbar: HTMLElement; close(): void; render(): void; shot(id: number): void };
+
+type MapLike = { mappings?: string; sources?: string[]; sourceRoot?: string; file?: string; sections?: { offset: { line: number; column: number }; map: MapLike }[] };
+type Located = { file: string; line: number | null; column: number | null };
+export function decodeMappings(mappings: string): number[][][] | null;
+export function lookup(map: MapLike, line: number, column: number): { map: MapLike; source: number; line: number; column: number } | null;
+export function sourcePath(map: MapLike, index: number, base: string): string | null;
+export function fromAttributes(node: Element): (Located & { components: string[] }) | null;
+export function stackSource(stack: string, maps: Map<string, unknown>): Promise<Located | "vendored" | null>;

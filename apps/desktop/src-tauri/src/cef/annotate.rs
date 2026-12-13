@@ -8,7 +8,7 @@
 //! list, and draws only the markers made on that URL.
 
 use super::{automation, browser_of, session_of, APP};
-use crate::events::{AnnotationInput, AnnotationRect, AnnotationTarget};
+use crate::events::{AnnotationInput, AnnotationRect, AnnotationSource, AnnotationTarget};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use cef::*;
 use image::{imageops::FilterType, DynamicImage, ImageFormat};
@@ -60,6 +60,8 @@ struct Item {
     title: String,
     target: AnnotationTarget,
     rect: AnnotationRect,
+    #[serde(default, deserialize_with = "crate::events::lenient_source", skip_serializing_if = "Option::is_none")]
+    source: Option<AnnotationSource>,
     /// The selection and its marker in page coordinates, for drawing it
     /// again after a reload.
     area: AnnotationRect,
@@ -75,6 +77,13 @@ impl Item {
             clip(selector, 500);
             clip(tag, 40);
             clip(text, 200);
+        }
+        if let Some(source) = &mut self.source {
+            clip(&mut source.file, 1000);
+            source.components.truncate(4);
+            for name in &mut source.components {
+                clip(name, 100);
+            }
         }
     }
 }
@@ -99,6 +108,9 @@ enum Line {
     Remove { id: u32 },
     Clear,
     Bar { at: Point },
+    /// The overlay is gone and a `send` or `close` follows once its source
+    /// reads land. Ask is off from here, so a reload must not bring it back.
+    Closing,
     Send,
     Close,
 }
@@ -187,7 +199,8 @@ pub(super) fn forget(id: i32, session: &str) {
 fn inject(id: i32, items: &[Item], bar: Option<Point>) {
     let Some(frame) = browser_of(id).and_then(|b| b.main_frame()) else { return };
     let init = json!({ "items": items, "bar": bar });
-    let script = JS.trim_end().strip_suffix("export default mountAsk;").expect("Ask module export");
+    // The module's exports close the file; a page runs it as a plain script.
+    let script = &JS[..JS.find("\nexport ").expect("Ask module export")];
     let code = format!("(() => {{ window.__carbonAnnotateInit = {init};\n{script}\nmountAsk(); }})();");
     frame.execute_java_script(Some(&CefString::from(code.as_str())), None, 0);
 }
@@ -217,6 +230,13 @@ pub(super) fn receive(tab: i32, rest: &str) {
             state.crops.clear();
         }
         Line::Bar { at } => state.bar = Some(at),
+        Line::Closing => {
+            if state.mode == Mode::Active {
+                state.mode = Mode::Pausing { reopen: false };
+                drop(guard);
+                if let Some(session) = session_of(tab) { emit(session, None); }
+            }
+        }
         Line::Send => {
             let Some(mut state) = guard.as_mut().and_then(|m| m.remove(&tab)) else { return };
             drop(guard);
@@ -230,7 +250,7 @@ pub(super) fn receive(tab: i32, rest: &str) {
                         None => None,
                     };
                     annotations.push(AnnotationInput {
-                        image_path, note: i.note, url: i.url, title: i.title, target: i.target, rect: i.rect,
+                        image_path, note: i.note, url: i.url, title: i.title, target: i.target, rect: i.rect, source: i.source,
                     });
                 }
                 emit(session, Some(annotations));
@@ -327,7 +347,8 @@ mod tests {
         let rect = json!({"x": 0, "y": 0, "width": 24, "height": 24});
         receive(TAB, &json!({
             "type": "save", "item": { "id": 1, "note": "Keep this", "url": "https://example.com",
-                "target": {"kind": "region"}, "rect": rect, "area": rect, "marker": {"x": 0, "y": 0} }
+                "target": {"kind": "region"}, "rect": rect, "area": rect, "marker": {"x": 0, "y": 0},
+                "source": { "file": "src/Hero.tsx", "line": 11, "column": 7, "components": ["A", "B", "C", "D", "E"] } }
         }).to_string());
         {
             let mut guard = ANNOTATING.lock().unwrap();
@@ -347,8 +368,34 @@ mod tests {
             let state = &guard.as_ref().unwrap()[&TAB];
             assert_eq!(state.items.len(), 1);
             assert_eq!(state.items[0].note, "Keep this");
+            let source = state.items[0].source.as_ref().expect("the page's source survives the save");
+            assert_eq!((source.file.as_str(), source.line, source.components.len()), ("src/Hero.tsx", Some(11), 4));
             assert_eq!(state.crops.keys().copied().collect::<Vec<_>>(), [1]);
         }
+        forget(TAB, "test");
+    }
+
+    /// A source the page got wrong costs the source, never the note.
+    #[test]
+    fn a_malformed_source_keeps_its_note() {
+        const TAB: i32 = -2;
+        start(TAB);
+        let rect = json!({"x": 0, "y": 0, "width": 4, "height": 4});
+        receive(TAB, &json!({
+            "type": "save", "item": { "id": 7, "note": "Still here", "url": "https://example.com",
+                "target": {"kind": "region"}, "rect": rect, "area": rect, "marker": {"x": 0, "y": 0},
+                "source": { "file": "src/Hero.tsx", "line": 1e10, "components": [{}] } }
+        }).to_string());
+        receive(TAB, r#"{"type":"closing"}"#);
+        {
+            let guard = ANNOTATING.lock().unwrap();
+            let state = &guard.as_ref().unwrap()[&TAB];
+            assert_eq!(state.items[0].note, "Still here");
+            assert!(state.items[0].source.is_none());
+            assert!(state.mode == Mode::Pausing { reopen: false }, "closing turns Ask off before the final line");
+        }
+        receive(TAB, r#"{"type":"close"}"#);
+        assert!(!active(TAB));
         forget(TAB, "test");
     }
 

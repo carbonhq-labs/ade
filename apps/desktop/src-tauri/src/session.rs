@@ -3871,6 +3871,17 @@ impl std::fmt::Display for Undelivered {
     }
 }
 
+/// The session's `cwd` off the index, the same authority a resume reads, for
+/// making annotation source paths relative. Read only when one carries a source.
+async fn annotations_cwd(session_id: &str, annotations: &[AnnotationInput]) -> Option<std::path::PathBuf> {
+    if !annotations.iter().any(|a| a.source.is_some()) {
+        return None;
+    }
+    let index = crate::store::read_index().await.ok()?;
+    let item = index.into_iter().find(|item| item.session_id == session_id)?;
+    Some(item.cwd.into())
+}
+
 /// Persists the user's own prompt event, emits it, then writes it to the
 /// child's stdin — the CLI never echoes a prompt back, so this is the only
 /// place it enters the transcript.
@@ -3916,8 +3927,9 @@ async fn deliver_prompt(
     // a non-image attachment becomes an `@path` mention on the prompt, and
     // the transcript has to show what the model was actually given.
     let mut prepared = attachments::prepare(session_id, prompt, attachment_paths, harness).await?;
+    let cwd = annotations_cwd(session_id, annotations).await;
     let (annotations, crops) =
-        attachments::prepare_annotations(session_id, annotations, prepared.images.len()).await;
+        attachments::prepare_annotations(session_id, annotations, prepared.images.len(), cwd.as_deref()).await;
     prepared.images.extend(crops);
     let text = prepared.text;
     let sent = crate::mcp_mentions::with_hint(&text, mcp_servers);
@@ -4801,8 +4813,10 @@ pub async fn strand_queue_on_exit(
                     (message.text.clone(), Vec::new())
                 }
             };
+        let cwd = annotations_cwd(session_id, &message.annotations).await;
         let (annotations, crops) =
-            attachments::prepare_annotations(session_id, &message.annotations, prepared_images.len()).await;
+            attachments::prepare_annotations(session_id, &message.annotations, prepared_images.len(), cwd.as_deref())
+                .await;
         prepared_images.extend(crops);
         let images = prepared_images
             .iter()

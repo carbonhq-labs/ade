@@ -1,10 +1,10 @@
-import { MessageSquareText, Pencil, SquareDashed, Trash2, X } from "lucide-react";
+import { FileCode2, MessageSquareText, Pencil, SquareDashed, Trash2, X } from "lucide-react";
 import { HoverCard } from "radix-ui";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { AnnotationTarget } from "@/types/events";
+import type { AnnotationSource, AnnotationTarget } from "@/types/events";
 
 /// One annotation as the pill lists it, whichever side of the send it is on.
 export type PillItem = {
@@ -12,6 +12,8 @@ export type PillItem = {
   note: string;
   target: AnnotationTarget;
   url: string;
+  /// Where the element comes from in the page's code, when its dev build said.
+  source?: AnnotationSource | null;
   /// The crop, ready for an `<img>`, or `null` where none was taken.
   src: string | null;
 };
@@ -134,7 +136,10 @@ function Row({
           </span>
         )}
 
-        <Target target={item.target} url={item.url} />
+        <span className="flex min-w-0 flex-col">
+          <Target target={item.target} url={item.url} />
+          {item.source && <Source source={item.source} />}
+        </span>
 
         {(onEditStart || onDelete) && !editing && (
           <span className="ml-auto flex shrink-0 items-center">
@@ -199,6 +204,25 @@ function Target({ target, url }: { target: AnnotationTarget; url: string }) {
     <span className="min-w-0 truncate text-ui text-muted-foreground" title={url}>
       {target.kind === "region" ? "Selected region" : "Visible page"}
       {where && ` · ${where}`}
+    </span>
+  );
+}
+
+/// `Hero.tsx:42 · Hero ← App`, with the whole path and position on hover.
+function Source({ source }: { source: AnnotationSource }) {
+  const at = source.line ? `:${source.line}` : "";
+  const full = `${source.file}${at}${source.line && source.column ? `:${source.column}` : ""}`;
+  const chain = source.components.join(" ← ");
+  return (
+    <span
+      className="flex min-w-0 items-center gap-1.5 text-ui text-muted-foreground"
+      title={chain ? `${full} in ${source.components.map((c) => `<${c}>`).join(" ← ")}` : full}
+    >
+      <FileCode2 className="size-3.5 shrink-0" />
+      <span className="truncate">
+        <span className="font-mono text-[0.85em] text-foreground">{source.file.split("/").pop()}{at}</span>
+        {chain && ` · ${chain}`}
+      </span>
     </span>
   );
 }

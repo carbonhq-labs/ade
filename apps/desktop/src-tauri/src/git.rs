@@ -42,6 +42,44 @@ async fn git(cwd: &str, args: &[&str]) -> Option<String> {
     exec(cwd, &[("GIT_OPTIONAL_LOCKS", "0")], args).await.ok()
 }
 
+/// Files whose path ends with `suffix`, from the repository's root: tracked,
+/// and untracked but not ignored, since the file being worked on is often new.
+/// A dev server names its files from its own root, which in a monorepo is
+/// not the repository's.
+pub async fn tracked_ending_with(cwd: &str, suffix: &str) -> Vec<String> {
+    let escaped: String = suffix
+        .chars()
+        .flat_map(|c| match c {
+            '*' | '?' | '[' | ']' | '\\' => vec!['\\', c],
+            c => vec![c],
+        })
+        .collect();
+    let spec = format!(":(top,glob)**/{escaped}");
+    let args = ["ls-files", "-z", "--full-name", "--cached", "--others", "--exclude-standard", "--", &spec];
+    let Some(out) = git(cwd, &args).await else {
+        return Vec::new();
+    };
+    out.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect()
+}
+
+/// Every checkout of `cwd`'s repository, the main one and each worktree,
+/// each also spelled without macOS's `/private`: git prints the real path,
+/// while a dev server may name a file through the `/var` or `/tmp` symlink.
+pub async fn checkout_roots(cwd: &str) -> Vec<PathBuf> {
+    let Some(list) = git(cwd, &["worktree", "list", "--porcelain"]).await else {
+        return Vec::new();
+    };
+    let mut roots = Vec::new();
+    for path in list.lines().filter_map(|l| l.strip_prefix("worktree ")) {
+        let path = PathBuf::from(path.trim());
+        if let Ok(rest) = path.strip_prefix("/private") {
+            roots.push(Path::new("/").join(rest));
+        }
+        roots.push(path);
+    }
+    roots
+}
+
 /// [`git`]'s stdout trimmed, and `None` where that leaves nothing.
 async fn git_line(cwd: &str, args: &[&str]) -> Option<String> {
     let out = git(cwd, args).await?;

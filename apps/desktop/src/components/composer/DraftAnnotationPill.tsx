@@ -11,6 +11,7 @@ export default function DraftAnnotationPill({ items, draftKey }: { items: Pendin
           note: a.note,
           target: a.target,
           url: a.url,
+          source: a.source,
           src: a.crop?.preview ?? null,
         }))}
         onClear={() => clearAnnotations(draftKey)}

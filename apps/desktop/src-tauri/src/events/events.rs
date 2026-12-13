@@ -926,6 +926,30 @@ pub struct AnnotationRect {
     pub height: f64,
 }
 
+/// Where the annotated element comes from in the page's own source, read off
+/// what its dev build exposes and never guessed. `file` is repo-relative once
+/// delivered when the path lies in the session's repository.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationSource {
+    pub file: String,
+    #[serde(default)]
+    pub line: Option<u32>,
+    #[serde(default)]
+    pub column: Option<u32>,
+    /// The component that rendered the element, then up to three owners.
+    #[serde(default)]
+    pub components: Vec<String>,
+}
+
+/// A `source` that does not parse reads as none. It is the page's word, so an
+/// odd shape must cost the field, never the annotation and its note.
+pub(crate) fn lenient_source<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<AnnotationSource>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(value.and_then(|v| serde_json::from_value(v).ok()))
+}
+
 /// A browser annotation as the transcript keeps it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
@@ -937,6 +961,9 @@ pub struct Annotation {
     pub title: String,
     pub target: AnnotationTarget,
     pub rect: AnnotationRect,
+    #[serde(default, deserialize_with = "lenient_source", skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source: Option<AnnotationSource>,
     /// Its crop, as an index into the message's `images`. An index rather than
     /// a second `ImageRef`, so the fork's path rewrite and the remote file
     /// route, which both walk `images`, cover the crop too. `None` where the
@@ -957,6 +984,9 @@ pub struct AnnotationInput {
     pub title: String,
     pub target: AnnotationTarget,
     pub rect: AnnotationRect,
+    #[serde(default, deserialize_with = "lenient_source", skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source: Option<AnnotationSource>,
     #[serde(default)]
     pub image_path: Option<String>,
 }

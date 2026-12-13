@@ -155,6 +155,13 @@ function mountAsk(surface) {
   let capturing = null;
   let pendingShot = null;
   let sendAfterRequest = false;
+  /// Source reads still running, by annotation id. Send and close wait a
+  /// moment for the saved ones' reads, since a dev server answers its source
+  /// maps quickly. `finished` is set once the last line is said, so a read
+  /// outliving that wait never overwrites a note edited since.
+  const sourcing = new Map();
+  let sending = false;
+  let finished = false;
 
   const inUi = (ev) => ev.composedPath().includes(host);
   const currentUrl = () => surface?.url ?? location.href;
@@ -188,11 +195,15 @@ function mountAsk(surface) {
   };
   const CSS_escape = (s) => (window.CSS && CSS.escape ? CSS.escape(s) : s);
 
-  const selectionAt = surface?.hit ?? ((x, y) => {
+  const elementAt = (x, y) => {
     const node = document.elementFromPoint(x, y);
-    if (!node || node === host) return null;
+    return node && node !== host ? node : null;
+  };
+  const selectionAt = surface?.hit ?? ((x, y) => {
+    const node = elementAt(x, y);
+    if (!node) return null;
     const { x: left, y: top, width, height } = node.getBoundingClientRect();
-    return { rect: { x: left, y: top, width, height }, target: {
+    return { node, rect: { x: left, y: top, width, height }, target: {
       kind: "element", selector: selectorOf(node), tag: node.tagName.toLowerCase(),
       text: (node.innerText || node.textContent || "").trim().replace(/\s+/g, " ").slice(0, 200),
     } };
@@ -290,7 +301,7 @@ function mountAsk(surface) {
   }
 
   // Focus in the selection event so typing never waits for a screenshot.
-  function begin(target, rect, marker) {
+  function begin(target, rect, marker, node) {
     if (capturing !== null) return;
     commit();
     const id = newId();
@@ -305,6 +316,7 @@ function mountAsk(surface) {
       url: currentUrl(),
       title: surface?.title ?? document.title,
     };
+    if (node && !board) track(id, node);
     input.value = "";
     // Mask just the selected pixels. Controls outside the crop stay on screen.
     const { width: innerWidth, height: innerHeight } = viewport();
@@ -333,6 +345,39 @@ function mountAsk(surface) {
         send();
       }
     }));
+  }
+
+  /// Reads where `node` comes from and files it on the annotation, which may
+  /// be saved, still open, or gone by the time the answer lands.
+  function track(id, node) {
+    const job = sourceOf(node).catch(() => null).then((source) => {
+      sourcing.delete(id);
+      if (!source || finished) return;
+      if (draft?.id === id) draft.source = source;
+      const item = items.find((i) => i.id === id);
+      if (item) {
+        item.source = source;
+        say({ type: "save", item });
+      }
+    });
+    sourcing.set(id, job);
+  }
+
+  const sourced = () => {
+    const saved = [...sourcing].filter(([id]) => items.some((i) => i.id === id)).map(([, job]) => job);
+    return saved.length ? Promise.race([Promise.all(saved), new Promise((r) => setTimeout(r, 3000))]) : null;
+  };
+  /// Takes the overlay down and tells Carbon Ask is off at once, then says
+  /// `last` once the saved pins' sources have landed.
+  async function finish(last) {
+    stop();
+    const waiting = sourced();
+    if (waiting) {
+      say({ type: "closing" });
+      await waiting;
+    }
+    finished = true;
+    say(last);
   }
 
   function shown(id) {
@@ -431,11 +476,12 @@ function mountAsk(surface) {
         width: Math.abs(x - start.x),
         height: Math.abs(y - start.y),
       };
-      begin({ kind: "region" }, rect, { x: x, y: y });
+      const centre = board ? null : elementAt(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      begin({ kind: "region" }, rect, { x: x, y: y }, centre);
       return;
     }
     const hit = selectionAt(start.x, start.y);
-    if (hit) begin(hit.target, hit.rect, start);
+    if (hit) begin(hit.target, hit.rect, start, hit.node);
   };
 
   const onKey = (ev) => {
@@ -487,15 +533,15 @@ function mountAsk(surface) {
     say({ type: "clear" });
     render();
   });
-  function send() {
+  async function send() {
     commit();
-    if (!items.length) return;
+    if (!items.length || sending) return;
     if (pendingShot) {
       sendAfterRequest = true;
       return;
     }
-    say({ type: "send" });
-    stop();
+    sending = true;
+    await finish({ type: "send" });
   }
   sendButton.addEventListener("click", send);
   closeButton.addEventListener("click", () => close());
@@ -562,12 +608,14 @@ function mountAsk(surface) {
     if (!surface) delete window.__carbonAnnotate;
   }
 
-  function close() {
+  async function close() {
     if (draft && input.value.trim()) commit();
     const shot = pendingShot;
     stop();
     if (shot && items.some((item) => item.id === shot.id)) shot.request();
-    say({ type: "close" });
+    // Carbon stops listening at this close line, so a source still on its
+    // way must be saved before it.
+    await finish({ type: "close" });
   }
 
   const api = { stop, close, shot: shown, render };
@@ -577,4 +625,304 @@ function mountAsk(surface) {
   return api;
 }
 
+/// Where `node` comes from in the page's own source: `{ file, line, column,
+/// components }`, or `null`. Each reader takes only what the page's dev build
+/// put there, so a page exposing nothing gets nothing, never a guess.
+async function sourceOf(node) {
+  const maps = new Map();
+  return fromAttributes(node) ?? await fromReact(node, maps) ?? fromVue(node) ?? fromSvelte(node);
+}
+
+const SOURCE_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|mdx?|html)$/;
+const vendored = (path) => /[\\/]node_modules[\\/]|\/\.vite\/deps\/|^\.\.?\/(?:\.\.\/)*node_modules\//.test(path);
+
+/// Up through the DOM, crossing out of a shadow root to its host.
+function* ancestors(node) {
+  for (let e = node; e; e = e.parentElement ?? e.getRootNode?.().host ?? null) yield e;
+}
+
+function located(file, line, column, components = []) {
+  file = typeof file === "string" ? file.replace(/[?#].*$/, "") : "";
+  if (!SOURCE_FILE.test(file)) return null;
+  const n = (v) => (v != null && /^\d{1,7}$/.test(String(v)) && Number(v) > 0 ? Number(v) : null);
+  const at = n(line);
+  const names = components.filter((c) => typeof c === "string" && c).map((c) => c.slice(0, 100)).slice(0, 4);
+  return { file, line: at, column: at ? n(column) : null, components: names };
+}
+
+/// Inspector plugins write the location onto the element itself.
+function fromAttributes(node) {
+  for (const e of ancestors(node)) {
+    const attr = (name) => e.getAttribute?.(name);
+    // react-dev-inspector writes Babel's column, which counts from zero.
+    if (attr("data-inspector-relative-path")) {
+      const column = attr("data-inspector-column");
+      return located(attr("data-inspector-relative-path"), attr("data-inspector-line"), column && Number(column) + 1);
+    }
+    if (attr("data-astro-source-file")) {
+      const [line, column] = (attr("data-astro-source-loc") ?? "").split(":");
+      return located(attr("data-astro-source-file"), line, column);
+    }
+    // `file:line:col`, with code-inspector-plugin adding `:tag` after.
+    for (const name of ["data-v-inspector", "data-insp-path", "data-source"]) {
+      const m = /^(.+?):(\d+)(?::(\d+))?(?::[\w.-]+)?$/.exec(attr(name) ?? "");
+      if (m) return located(m[1], m[2], m[3]);
+    }
+    // locator.js writes Babel's position too:
+    // inline, or as an id into the file's entry in `__LOCATOR_DATA__`.
+    const inline = /^(.+):(\d+):(\d+)$/.exec(attr("data-locatorjs") ?? "");
+    if (inline) return located(inline[1], inline[2], Number(inline[3]) + 1);
+    const locator = /^(.+)::(\d+)$/.exec(attr("data-locatorjs-id") ?? "");
+    const start = locator && window.__LOCATOR_DATA__?.[locator[1]]?.expressions?.[Number(locator[2])]?.loc?.start;
+    if (start) return located(locator[1], start.line, start.column + 1);
+  }
+  return null;
+}
+
+/// React's dev build: `_debugSource` up to 18, the owner stack's frame from
+/// 19, walked up the owners past anything rendered inside a library.
+async function fromReact(node, maps) {
+  let fiber = null;
+  for (const e of ancestors(node)) {
+    const key = Object.keys(e).find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"));
+    if (key) { fiber = e[key]; break; }
+  }
+  for (let f = fiber, hops = 0; f && hops < 30; f = f._debugOwner, hops++) {
+    const at = f._debugSource ? await checkedSource(f, maps) : await stackSource(f._debugStack, maps);
+    if (at === "vendored") continue;
+    if (!at) return null;
+    return located(at.file, at.line, at.column, ownerNames(f._debugOwner));
+  }
+  return null;
+}
+
+function ownerNames(owner) {
+  const names = [];
+  for (let o = owner, hops = 0; o && names.length < 4 && hops < 30; o = o._debugOwner, hops++) {
+    const name = typeof o.name === "string" && !o.type ? o.name : reactName(o.type);
+    if (name) names.push(name);
+  }
+  return names;
+}
+
+function reactName(type, depth = 0) {
+  if (!type || typeof type === "string" || depth > 5) return "";
+  const own = [type.displayName, typeof type === "function" ? type.name : null].find((n) => typeof n === "string" && n);
+  return own || (typeof type === "object" ? reactName(type.render, depth + 1) || reactName(type.type, depth + 1) : "");
+}
+
+/// `_debugSource` as given, unless its line does not open this element's tag
+/// in the original text. Vite's React plugin before 5 counts lines after its
+/// refresh transform, so a line read on trust can point anywhere.
+async function checkedSource(fiber, maps) {
+  const { fileName, lineNumber, columnNumber } = fiber._debugSource;
+  if (vendored(fileName)) return "vendored";
+  const at = { file: fileName, line: lineNumber, column: columnNumber };
+  if (!fileName.startsWith("/")) return at;
+  const text = await originalText(fileName, maps);
+  if (text == null) return at;
+  const row = text.split("\n")[lineNumber - 1];
+  const tag = typeof fiber.type === "string" ? fiber.type : "[A-Za-z_$]";
+  if (row && columnNumber && new RegExp("^<" + tag).test(row.slice(columnNumber - 1))) return at;
+  return { file: fileName, line: null, column: null };
+}
+
+/// The file's original text as a Vite server holds it, or `null` where the
+/// server is not one, or will not say.
+async function originalText(file, maps) {
+  const loaded = await loadMap(location.origin + "/@fs" + file.split("/").map(encodeURIComponent).join("/"), maps);
+  return loaded?.map?.sourcesContent?.length === 1 ? loaded.map.sourcesContent[0] : null;
+}
+
+/// The first frame of an owner stack that maps back to the page's own code.
+async function stackSource(stack, maps) {
+  const text = typeof stack === "string" ? stack : stack?.stack;
+  if (typeof text !== "string") return null;
+  for (const line of text.split("\n").slice(1, 8)) {
+    const m = /((?:https?|file|webpack-internal):\/\/\S+?):(\d+):(\d+)\)?\s*$/.exec(line);
+    if (!m) continue;
+    const [, url, row, col] = m;
+    // webpack's eval modules name their file but not a script to fetch, and
+    // their line is the compiled one.
+    const internal = /^webpack-internal:\/\/\/(?:\([^)]*\)\/)?(?:\.\/)?(.*)$/.exec(url);
+    if (internal) {
+      if (vendored(internal[1])) continue;
+      return { file: internal[1], line: null, column: null };
+    }
+    if (vendored(new URL(url).pathname)) continue;
+    const at = await mapPosition(url, Number(row), Number(col), maps);
+    if (!at) return null;
+    if (vendored(at.file)) continue;
+    return at;
+  }
+  return null;
+}
+
+/// A generated position, 1-based, mapped through the script's source map.
+async function mapPosition(url, line, column, maps) {
+  const loaded = await loadMap(url, maps);
+  if (!loaded) return null;
+  const hit = lookup(loaded.map, line - 1, column - 1);
+  if (!hit) return null;
+  const file = sourcePath(hit.map, hit.source, loaded.base);
+  return file && { file, line: hit.line + 1, column: hit.column + 1 };
+}
+
+async function loadMap(url, maps) {
+  if (!maps.has(url)) maps.set(url, fetchMap(url).catch(() => null));
+  return maps.get(url);
+}
+
+async function fetchMap(url) {
+  const get = (u) => fetch(u, { credentials: "same-origin", signal: AbortSignal.timeout(2500) });
+  if (new URL(url).origin !== location.origin) return null;
+  const res = await get(url);
+  if (!res.ok) return null;
+  let ref = res.headers.get("SourceMap") || res.headers.get("X-SourceMap");
+  if (!ref) {
+    const text = await res.text();
+    ref = /\/\/[#@] sourceMappingURL=(\S+)\s*$/.exec(text)?.[1];
+  }
+  if (!ref) return null;
+  if (ref.startsWith("data:")) {
+    const comma = ref.indexOf(",");
+    const body = ref.slice(comma + 1);
+    const json = ref.slice(0, comma).endsWith(";base64")
+      ? new TextDecoder().decode(Uint8Array.from(atob(body), (c) => c.charCodeAt(0)))
+      : decodeURIComponent(body);
+    return { map: JSON.parse(json), base: url };
+  }
+  const mapUrl = new URL(ref, url).href;
+  if (new URL(mapUrl).origin !== location.origin) return null;
+  const mapRes = await get(mapUrl);
+  return mapRes.ok ? { map: await mapRes.json(), base: mapUrl } : null;
+}
+
+/// The original position of a 0-based generated one, through an index map's
+/// sections where the bundler wrote one.
+function lookup(map, line, column) {
+  if (Array.isArray(map.sections)) {
+    let hit = null;
+    for (const s of map.sections) {
+      const o = s.offset ?? { line: 0, column: 0 };
+      if (o.line < line || (o.line === line && o.column <= column)) hit = s;
+      else break;
+    }
+    if (!hit?.map) return null;
+    const o = hit.offset ?? { line: 0, column: 0 };
+    return lookup(hit.map, line - o.line, line === o.line ? column - o.column : column);
+  }
+  if (typeof map.mappings !== "string") return null;
+  map.__lines ??= decodeMappings(map.mappings);
+  const segments = map.__lines?.[line];
+  if (!segments) return null;
+  let seg = null;
+  for (const s of segments) {
+    if (s[0] > column) break;
+    if (s.length >= 4) seg = s;
+  }
+  return seg && { map, source: seg[1], line: seg[2], column: seg[3] };
+}
+
+const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// A source map's `mappings`, one array per generated line of
+/// `[column, source, line, column]` segments with every field absolute.
+function decodeMappings(mappings) {
+  const lines = [[]];
+  let column = 0, source = 0, line = 0, originalColumn = 0, value = 0, shift = 0;
+  let fields = [];
+  const end = () => {
+    if (!fields.length) return;
+    column += fields[0];
+    const seg = [column];
+    if (fields.length >= 4) {
+      source += fields[1];
+      line += fields[2];
+      originalColumn += fields[3];
+      seg.push(source, line, originalColumn);
+    }
+    lines[lines.length - 1].push(seg);
+    fields = [];
+  };
+  for (const ch of mappings) {
+    if (ch === ",") { end(); continue; }
+    if (ch === ";") { end(); lines.push([]); column = 0; continue; }
+    const digit = BASE64.indexOf(ch);
+    if (digit < 0) return null;
+    value += (digit & 31) * 2 ** shift;
+    if (digit & 32) { shift += 5; continue; }
+    fields.push(value % 2 ? -(value - 1) / 2 : value / 2);
+    value = 0;
+    shift = 0;
+  }
+  end();
+  return lines;
+}
+
+/// A map's source as a file path: absolute where the map or the dev server
+/// gives one, else relative to the server's root.
+function sourcePath(map, index, base) {
+  const raw = map.sources?.[index];
+  if (typeof raw !== "string") return null;
+  const bundler = /^(?:webpack:\/\/[^/]*|turbopack:\/\/\/?\[project\])\/(?:\.\/)?(.*)$/.exec(raw);
+  if (bundler) return bundler[1].replace(/\?.*$/, "");
+  if (raw.startsWith("file://")) return decodeURIComponent(new URL(raw).pathname);
+  if (raw.startsWith("/@fs/")) return raw.slice(4);
+  // Disk path or server path, the text cannot say; Carbon decides against
+  // the repository's checkouts.
+  if (raw.startsWith("/")) return raw;
+  const root = map.sourceRoot ? map.sourceRoot.replace(/\/?$/, "/") : "";
+  let url;
+  try { url = new URL(root + raw, base); } catch { return null; }
+  if (url.origin !== location.origin) return null;
+  const path = decodeURIComponent(url.pathname);
+  if (path.startsWith("/@fs/")) return path.slice(4);
+  // Vite names a module's source beside its URL; `map.file` says where on
+  // disk that is, when the plugin set it.
+  if (typeof map.file === "string" && map.file.startsWith("/") && map.file.endsWith(path)) return map.file;
+  return path.slice(1);
+}
+
+/// Vue 3's instance on the element, or Vue 2's on its nearest root: the
+/// first component whose file is the page's own.
+function fromVue(node) {
+  for (const e of ancestors(node)) {
+    if (e.__vueParentComponent) {
+      let c = e.__vueParentComponent;
+      for (let hops = 0; c && hops < 30 && (!c.type?.__file || vendored(c.type.__file)); hops++) c = c.parent;
+      if (!c?.type?.__file || vendored(c.type.__file)) return null;
+      const names = [];
+      for (let p = c, hops = 0; p && names.length < 4 && hops < 30; p = p.parent, hops++) names.push(vueName(p.type?.name || p.type?.__name, p.type?.__file));
+      return located(c.type.__file, null, null, names);
+    }
+    if (e.__vue__) {
+      let c = e.__vue__;
+      for (let hops = 0; c && hops < 30 && (!c.$options?.__file || vendored(c.$options.__file)); hops++) c = c.$parent;
+      if (!c?.$options?.__file || vendored(c.$options.__file)) return null;
+      const names = [];
+      for (let p = c, hops = 0; p && names.length < 4 && hops < 30; p = p.$parent, hops++) names.push(vueName(p.$options?.name || p.$options?._componentTag, p.$options?.__file));
+      return located(c.$options.__file, null, null, names);
+    }
+  }
+  return null;
+}
+
+const vueName = (name, file) => name || (file ? file.split("/").pop().replace(/\.\w+$/, "") : "");
+
+/// Svelte's dev build: 5 counts lines from one, 4 (which also writes `char`)
+/// from zero; both count columns from zero.
+function fromSvelte(node) {
+  for (const e of ancestors(node)) {
+    const meta = e.__svelte_meta;
+    if (!meta?.loc?.file || vendored(meta.loc.file)) continue;
+    const { file, line, column, char } = meta.loc;
+    const names = [];
+    for (let p = meta.parent, hops = 0; p && names.length < 4 && hops < 30; p = p.parent, hops++) if (p.type === "component" && p.componentTag) names.push(p.componentTag);
+    return located(file, char === undefined ? line : line + 1, column + 1, names);
+  }
+  return null;
+}
+
+export { decodeMappings, fromAttributes, lookup, sourcePath, stackSource };
 export default mountAsk;
