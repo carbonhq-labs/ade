@@ -40,6 +40,7 @@ pub const DRAFTS_CHANGED: &str = "drafts_changed";
 pub struct StoredDraft {
     pub id: String,
     pub prompt: String,
+    #[serde(deserialize_with = "crate::paths::plain")]
     pub project_path: String,
     pub harness: Harness,
     pub model: ModelId,

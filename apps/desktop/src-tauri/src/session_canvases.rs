@@ -411,7 +411,7 @@ async fn resolve_paths(cwd: &str, paths: Vec<String>) -> Vec<CanvasLink> {
                 .is_ok()
             {
                 links.push(CanvasLink {
-                    project: project.into(),
+                    project: crate::paths::plain_path(project),
                     folder: folder.into_owned(),
                     name: name.into(),
                     archived: false,

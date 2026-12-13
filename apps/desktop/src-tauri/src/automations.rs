@@ -134,6 +134,7 @@ impl Schedule {
 pub(crate) struct Spec {
     name: String,
     prompt: String,
+    #[serde(deserialize_with = "crate::paths::plain")]
     project: String,
     harness: Harness,
     model: ModelId,
@@ -917,7 +918,7 @@ pub(crate) async fn start(home: &Path, sink: Sink) -> Result<()> {
 
 async fn attached(project: &str) -> Result<()> {
     ensure!(
-        crate::projects::list_projects()
+        crate::projects::read_projects()
             .await?
             .iter()
             .any(|p| p.path == project),
