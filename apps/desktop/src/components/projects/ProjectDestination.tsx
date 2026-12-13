@@ -125,7 +125,7 @@ export default function ProjectDestination({ headline, options, value, open, onO
               {options.map((option) => (
                 <button key={option.project.path} type="button" aria-pressed={option === current}
                   ref={option === current ? currentRow : undefined}
-                  aria-label={option.project.name} title={option.machines[0].label} onClick={() => setBrowsing(option.project.path)}
+                  aria-label={serverOfPath(option.project.path) === LOCAL ? option.project.name : `${option.project.name}-${serverName(serverOfPath(option.project.path))}`} title={option.machines[0].label} onClick={() => setBrowsing(option.project.path)}
                   className={cn(row, option === current && selected)}>
                   <ProfileIcon appearance={projectAppearance(option.project)} className="size-4" />
                   <span className="flex-1 truncate">

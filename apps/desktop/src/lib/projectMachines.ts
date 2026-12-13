@@ -1,5 +1,5 @@
 import { basename } from "@/lib/format";
-import { isWindowsPath } from "@/lib/paths";
+import { isWindowsPath, pathKey } from "@/lib/paths";
 import { projectFolders } from "@/lib/projectFolders";
 import { displayPath, LOCAL, qualify, serverOfPath } from "@/lib/transport";
 import type { Project } from "@/types/events";
@@ -54,6 +54,8 @@ function bucket<T>(items: T[], keyOf: (item: T) => string): T[][] {
 }
 
 const nameKey = (p: Project) => JSON.stringify([p.space, p.name]);
+
+/// The `origin` a project's copies share, or null where none reports one.
 export const remoteOf = (project: MachineProject) => machinesOf(project).find((p) => p.remote)?.remote ?? null;
 
 /// Whether `a` and `b`, on different machines, would be drawn as one project.
@@ -79,27 +81,58 @@ function cluster(projects: Checkout[]): Project[][] {
   const groups = bucket(projects.filter((p) => p.remote), (p) => p.remote!)
     // Two clones of one repo on a machine: only the name can tell them apart.
     .flatMap((group) => oneEach(group) ? [group] : bucket(group, nameKey));
+  const claims = new Map<Project[], Project[][]>();
+  const alone: Project[][] = [];
   for (const loose of bucket(projects.filter((p) => !p.remote), nameKey)) {
     const named = groups.filter((group) => group.some((p) => nameKey(p) === nameKey(loose[0])));
-    if (named.length === 1 && oneEach([...named[0], ...loose])) named[0].push(...loose);
-    else groups.push(loose);
+    if (named.length === 1) claims.set(named[0], [...claims.get(named[0]) ?? [], loose]);
+    else alone.push(loose);
   }
-  return groups;
+  for (const [group, list] of claims) {
+    // Two names claiming one machine's seat leave it empty, whichever came first.
+    const seats = list.flatMap((loose) => loose.map((p) => serverOfPath(p.path)));
+    const contested = (p: Project) => seats.filter((s) => s === serverOfPath(p.path)).length > 1;
+    const joining = list.filter((loose) => !loose.some(contested));
+    for (const loose of list) {
+      if (joining.includes(loose) && oneEach([...group, ...loose])) group.push(...loose);
+      else alone.push(loose);
+    }
+  }
+  return [...groups, ...alone];
+}
+
+/// The one group a Cloud task's checkout files its history under, if any: by
+/// remote where both report one, else by name.
+function taskGroup(task: Checkout, groups: Project[][]): Project[] | undefined {
+  const joins = (group: Project[]) => {
+    const remote = group.find((p) => p.remote)?.remote;
+    return task.remote && remote ? task.remote === remote : group.some((p) => nameKey(p) === nameKey(task));
+  };
+  const found = groups.filter(joins);
+  const named = found.length > 1 ? found.filter((group) => group.some((p) => p.name === task.name)) : found;
+  return named.length === 1 ? named[0] : undefined;
+}
+
+/// Orders servers as the picker lists them: This Mac, then the rest by name.
+export function byMachineName(a: string, b: string, nameOf: (server: string) => string): number {
+  return a === b ? 0 : a === LOCAL ? -1 : b === LOCAL ? 1 : nameOf(a).localeCompare(nameOf(b)) || a.localeCompare(b);
 }
 
 // The grouped record is for navigation only. Its lookup roots span servers and
 // must never be sent as one project's source folders.
 export function groupProjects(
   projects: Checkout[], recent: string[] = [], roots: Record<string, string> = {},
+  nameOf: (server: string) => string = (server) => server,
 ): MachineProject[] {
   // A task checkout contributes session history, never a destination for the next task.
   const isTask = (p: Project) => serverOfPath(p.path).startsWith("cloud-");
   const groups = cluster(projects.filter((p) => !isTask(p)));
   const tasks = projects.filter(isTask);
-  const rank = new Map(recent.map((path, i) => [path, i]));
+  const rank = new Map(recent.map((path, i) => [pathKey(path), i]));
+  const rootOf = new Map(Object.entries(roots).map(([path, root]) => [pathKey(path), pathKey(root)]));
   const result = new Map<string, MachineProject>();
   for (const group of groups) {
-    const history = tasks.filter((t) => group.some((p) => sameProject(t, p))).map((t) => t.path);
+    const history = tasks.filter((t) => taskGroup(t, groups) === group).map((t) => t.path);
     if (group.length === 1) {
       const [p] = group;
       result.set(p.path, history.length ? { ...p, lookupFolders: [...projectFolders(p), ...history] } : p);
@@ -117,13 +150,16 @@ export function groupProjects(
       const second = serverOfPath(b.path);
       return first === LOCAL ? -1 : second === LOCAL ? 1 : first.localeCompare(second);
     }).map((member) => {
-      const root = roots[member.path];
-      return root && member.folders?.includes(root) ? { ...member, folderRoot: root } : member;
+      const root = rootOf.get(pathKey(member.path));
+      const folder = root && member.folders?.find((f) => pathKey(f) === root);
+      return folder ? { ...member, folderRoot: folder } : member;
     });
     const primary = machines[0];
     // The machine last used for this project, else This Mac or the first by name.
-    const preferred = machines.reduce((a, b) =>
-      (rank.get(b.path) ?? Infinity) < (rank.get(a.path) ?? Infinity) ? b : a);
+    // The key stays on the id order above, since a server's name can change.
+    const byName = [...machines].sort((a, b) => byMachineName(serverOfPath(a.path), serverOfPath(b.path), nameOf));
+    const preferred = byName.reduce((a, b) =>
+      (rank.get(pathKey(b.path)) ?? Infinity) < (rank.get(pathKey(a.path)) ?? Infinity) ? b : a);
     result.set(primary.path, {
       ...primary, machines, preferredPath: preferred.path,
       lookupFolders: [...machines.flatMap(projectFolders), ...history],

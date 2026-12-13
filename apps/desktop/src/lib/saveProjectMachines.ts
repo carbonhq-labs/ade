@@ -54,7 +54,9 @@ export async function saveProjectMachines(project: MachineProject, edit: Project
   return saved;
 }
 
-export async function linkProjectMachine(project: MachineProject, server: string, attach: () => Promise<Project[]>) {
+export async function linkProjectMachine(
+  project: MachineProject, server: string, attach: () => Promise<Project[]>, projects: Project[] = [],
+) {
   const shared = sharedProject(project);
   const sourceFolders = projectFoldersOn(project, project, projectFolders(shared));
   const before = await invoke<Project[]>("list_projects", {}, server);
@@ -73,6 +75,11 @@ export async function linkProjectMachine(project: MachineProject, server: string
     const remote = remoteOf(project);
     if (latest.remote && remote && latest.remote !== remote) {
       throw Error(`That folder's origin is ${latest.remote}, not ${remote}. Choose a checkout of ${project.name}.`);
+    }
+    // With no origin it joins by name, which another project of that name would share.
+    const twin = projects.find((p) => p.space === project.space && p.name === project.name && p.remote && p.remote !== remote);
+    if (!latest.remote && remote && twin) {
+      throw Error(`That folder has no origin remote, so it can't be told apart from ${project.name} on ${serverName(serverOfPath(twin.path))}. Choose a checkout with its origin set.`);
     }
     const folders = projectFoldersOn(project, latest, sourceFolders);
     const updated = await invoke<Project[]>("update_project", {

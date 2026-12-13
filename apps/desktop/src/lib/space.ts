@@ -1,3 +1,4 @@
+import { pathKey } from "@/lib/paths";
 import type { Project } from "@/types/events";
 import { projectOf } from "./projectFolders";
 
@@ -74,8 +75,8 @@ export const PROJECT_ORDER_KEY = "ade.projectOrder";
 /// ones — that order is this device's. A path it does not name keeps its merged
 /// place after the ones it does, which is where a newly attached project lands.
 export function orderProjects(projects: Project[], order: string[]): Project[] {
-  const rank = new Map(order.map((path, i) => [path, i]));
-  const at = (p: Project) => rank.get(p.path) ?? order.length;
+  const rank = new Map(order.map((path, i) => [pathKey(path), i]));
+  const at = (p: Project) => rank.get(pathKey(p.path)) ?? order.length;
   return [...projects].sort((a, b) => at(a) - at(b));
 }
 

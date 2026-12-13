@@ -14,6 +14,13 @@ export function stripVerbatim(path: string): string {
   return path;
 }
 
+/// One key per folder whichever way its server spells it, for matching paths the
+/// app saved before that server stopped sending `\\?\`.
+export function pathKey(path: string): string {
+  const { server, path: own } = splitMachinePath(path);
+  return `${server}\0${stripVerbatim(own)}`;
+}
+
 export function isAbsolutePath(path: string): boolean {
   return path.startsWith("/") || isWindowsPath(path);
 }

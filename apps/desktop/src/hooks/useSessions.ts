@@ -361,8 +361,9 @@ export function useSessions() {
     const orderedProjects = useMemo(() => orderProjects(projects, projectOrder), [projects, projectOrder]);
     const [recentMachines, setRecentMachines] = useLocalStorage<string[]>("ade.recentProjectMachines", []);
     const [folderRoots, setFolderRoots] = useLocalStorage<Record<string, string>>("ade.projectFolderRoots", {});
-    const machineProjects = useMemo(() => groupProjects(orderedProjects, recentMachines, folderRoots),
-      [orderedProjects, recentMachines, folderRoots]);
+    // `servers` for the names: a fallback machine is the first by name.
+    const machineProjects = useMemo(() => groupProjects(orderedProjects, recentMachines, folderRoots, serverName),
+      [orderedProjects, recentMachines, folderRoots, servers]);
     const pickedProject = useRef(false);
     const [projectPath, setProjectPath] = useState<string | null>(null);
     // Derived from the selected project, not a preference — refetched on switch

@@ -2,9 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Draft } from "@/hooks/useDrafts";
 import type { Project, SessionIndexItem } from "@/types/events";
 import { projectFolders, projectOf } from "./projectFolders";
-import { canLinkTo, groupProjects, machinesOf, preferredPath, projectFoldersOn, relativeFolder, resolveFolder, rootsAfterSave, sameProject, sharedProject } from "./projectMachines";
+import { byMachineName, canLinkTo, groupProjects, machinesOf, preferredPath, projectFoldersOn, relativeFolder, resolveFolder, rootsAfterSave, sameProject, sharedProject } from "./projectMachines";
 import { linkProjectMachine, saveProjectMachines } from "./saveProjectMachines";
 import { draftRuns, sessionGroups } from "./sessionGroups";
+import { orderProjects } from "./space";
 import { serverConnected } from "./servers";
 import { invoke, qualify } from "./transport";
 
@@ -285,6 +286,58 @@ describe("grouping by git remote", () => {
       expect(args).not.toHaveProperty("pinned");
       expect(args).not.toHaveProperty("space");
     }
+  });
+
+  it("files a Cloud task under the one project its remote, else its name, points at", () => {
+    const site = on("local", "/Users/me/site", { name: "site", remote: "github.com/a/site" });
+    const loose = on("boat", "/home/me/site", { name: "site", remote: null });
+    const fork = on("niisan", "C:\\site", { name: "site", remote: "github.com/b/site" });
+    const task = (remote: string | null) => on("cloud-1", "/home/user/task", { name: "site", remote });
+    const lookup = (list: Project[]) => groupProjects(list).map((p) => p.lookupFolders ?? []);
+    // A different repository never joins through the remote-less copy.
+    expect(lookup([site, loose, task("github.com/b/site")]).flat()).not.toContain(task(null).path);
+    expect(lookup([site, loose, task("github.com/a/site")])[0]).toContain(task(null).path);
+    // A remote-less task between two remotes of one name joins neither.
+    expect(lookup([site, fork, task(null)]).flat()).not.toContain(task(null).path);
+  });
+
+  it("joins remote-less copies whatever order they arrive in, and none that contest a machine", () => {
+    const named = on("boat", "/home/me/carbon", { name: "carbon" });
+    const ade = on("niisan", "C:\\ade", { remote: null });
+    const carbon = on("niisan", "C:\\carbon", { name: "carbon", remote: null });
+    for (const list of [[here, named, ade, carbon], [carbon, ade, named, here]]) {
+      const grouped = groupProjects(list);
+      expect(grouped.find((p) => p.machines)?.machines).toEqual([here, named]);
+      expect(grouped.filter((p) => !p.machines).map((p) => p.path).sort()).toEqual([ade.path, carbon.path].sort());
+    }
+  });
+
+  it("falls back to the first machine by name, not by server id", () => {
+    const names: Record<string, string> = { "a1": "zebra", "b2": "apple" };
+    const zebra = on("a1", "/srv/ade"), apple = on("b2", "/srv/ade");
+    const [group] = groupProjects([zebra, apple], [], {}, (id) => names[id]);
+    expect(group.path).toBe(zebra.path);
+    expect(preferredPath(group)).toBe(apple.path);
+    expect(byMachineName("local", "b2", (id) => names[id])).toBeLessThan(0);
+  });
+
+  it("matches saved order, last-used machine and edit root across a server dropping \\\\?\\", () => {
+    const old = (path: string) => qualify("\\\\?\\C:\\Users\\Mengde\\" + path, "niisan");
+    const now = on("niisan", "C:\\Users\\Mengde\\ade", { folders: [qualify("C:\\Users\\Mengde\\docs", "niisan")] });
+    const [group] = groupProjects([here, now], [old("ade")], { [old("ade")]: old("docs") });
+    expect(preferredPath(group)).toBe(now.path);
+    expect(machinesOf(group)[1].folderRoot).toBe(now.folders[0]);
+    expect(orderProjects([here, now], [old("ade"), here.path])).toEqual([now, here]);
+  });
+
+  it("refuses a remote-less link another project of that name would share", async () => {
+    const site = on("local", "/Users/me/site", { name: "site", remote: "github.com/a/site" });
+    const fork = on("niisan", "C:\\site", { name: "site", remote: "github.com/b/site" });
+    const added = on("dev", "/srv/site", { name: "site", remote: null, lastSelected: "2099-01-01" });
+    vi.mocked(invoke).mockResolvedValueOnce([]).mockResolvedValueOnce(undefined);
+    await expect(linkProjectMachine(site, "dev", async () => [added], [site, fork]))
+      .rejects.toThrow("no origin remote");
+    expect(invoke).toHaveBeenLastCalledWith("remove_project", { path: added.path }, "dev");
   });
 
   it("keeps the merged key when a machine reconnects or one is unlinked", () => {

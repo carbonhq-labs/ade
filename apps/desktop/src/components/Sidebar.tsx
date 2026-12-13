@@ -24,7 +24,7 @@ import ProjectRow from "@/components/sidebar/ProjectRow";
 import { ScrollingTitle, SessionCard } from "@/components/sidebar/SessionHover";
 import { useWarmHoverCard } from "@/hooks/useWarmHoverCard";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { machinesOf, sharedProject } from "@/lib/projectMachines";
+import { byMachineName, machinesOf, sharedProject } from "@/lib/projectMachines";
 import { projectOf } from "@/lib/projectFolders";
 import { useDragReorder } from "@/hooks/useDragReorder";
 import { useLocalStorage } from "@/hooks/useLocalStorage";
@@ -642,7 +642,8 @@ export default function Sidebar({
             }) : undefined}
             dropPinned={held ? projectRows[drag.to]?.project.pinned : undefined}
             project={project}
-            machines={project ? machinesOf(project).map((p) => describeMachine(p.path, servers)) : []}
+            machines={project ? machinesOf(project).map((p) => describeMachine(p.path, servers))
+              .sort((a, b) => byMachineName(serverOfPath(a.path), serverOfPath(b.path), serverName)) : []}
             label={project ? project.name : "Other"}
             server={project ? serverLabel(project.path) : null}
             offline={project && machinesOf(project).length === 1 ? offline(project.path) : null}

@@ -15,7 +15,7 @@ import type { Project, ServerInfo, SessionIndexItem, SessionStatus } from "@/typ
 import "../App.css";
 
 // The real sidebar and composer picker over one machine's worth of project
-// records per server (#799). Grouping is the shipping `groupProjects`; only
+// records per server (#26). Grouping is the shipping `groupProjects`; only
 // the records, servers and wake are faked. `remote` is what a server with the
 // field reports, null what an older one or a folder with no origin reports.
 

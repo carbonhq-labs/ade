@@ -100,8 +100,9 @@ it("lists every machine of a project merged by remote and tells same-named proje
   </TooltipProvider>));
   await act(async () => button("Run on, This computer").click());
   const rows = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Run on"] button[aria-pressed]')];
-  expect(rows.map((b) => b.textContent)).toEqual(["This computer", "Studio", "niisan"]);
-  expect(rows[1].disabled).toBe(true);
-  await act(async () => rows[2].click());
+  // This Mac, then by name rather than by server id.
+  expect(rows.map((b) => b.textContent)).toEqual(["This computer", "niisan", "Studio"]);
+  expect(rows[2].disabled).toBe(true);
+  await act(async () => rows[1].click());
   expect(pick).toHaveBeenCalledWith(win.path);
 });
