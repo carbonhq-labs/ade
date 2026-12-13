@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { parseChangelog } from "../src/lib/changelog-parse.ts";
+import { appChangelog, parseChangelog } from "../src/lib/changelog-parse.ts";
 
 const md = `## 1.2.0 · 2026-12-04 · notify
 
@@ -62,4 +62,18 @@ test("parses the real changelog", () => {
   const releases = parseChangelog(file);
   assert.ok(releases.length > 10);
   for (const release of releases) assert.ok(Array.isArray(release.contributors));
+});
+
+test("stable app history starts at 1.0.0 without changing the site or dropping beta history", () => {
+  const site = parseChangelog(`## 2.0.0
+## 1.2.0 · beta
+## 1.1.0-beta.1
+## 1.0.0
+## 0.33.7 · beta
+## 0.29.17 · 2026-10-01
+`);
+  const app = appChangelog(site);
+  assert.deepEqual(app.filter((r) => !r.beta).map((r) => r.version), ["2.0.0", "1.0.0"]);
+  assert.deepEqual(app.map((r) => r.version), site.map((r) => r.version));
+  assert.equal(site.at(-1).beta, false);
 });
