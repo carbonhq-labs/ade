@@ -1511,6 +1511,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink, canvas_watch: Option<Canva
         enable_automation(id: String, enabled: bool) => crate::automations::enable(id, enabled).await;
         delete_automation(id: String) => crate::automations::delete(id).await;
         run_automation(id: String) => crate::automations::run_now(id, sink).await;
+        draft_automation(session_id: String) => crate::automations::draft(session_id).await;
         board_status() => crate::board::status().await;
         board_issue_token(name: String, guest: Option<bool>) => crate::board::issue_token(name, guest).await;
         board_revoke_token(id: String) => crate::board::revoke_token(id).await;

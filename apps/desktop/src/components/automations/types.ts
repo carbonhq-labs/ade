@@ -1,4 +1,4 @@
-import type { ApprovalPolicy, Harness } from "@/types/events";
+import type { ApprovalPolicy, Effort, Harness } from "@/types/events";
 
 export type Schedule = {
   frequency: "once" | "daily" | "weekdays" | "weekly" | "interval";
@@ -18,6 +18,8 @@ export type Spec = {
   model: string;
   schedule: Schedule;
   stance: ApprovalPolicy;
+  /** `null` runs at the agent's default. */
+  effort?: Effort | null;
   /** Present when Board messages start the runs; the schedule is then parked. */
   board?: BoardTrigger | null;
 };
@@ -89,6 +91,12 @@ export type Run = {
   board?: RunBoard | null;
 };
 export type Inventory = { automations: Automation[]; runs: Run[] };
+
+/** What "Automate this session" opens the editor with. */
+export type Prefill = { spec: Partial<Spec>; sessionId: string };
+
+/** `draft_automation`'s answer: the drafted prompt, or why not and the first prompt instead. */
+export type Draft = { prompt: string | null; firstPrompt: string; error: string | null };
 
 export const frequencies = {
   once: "Once",

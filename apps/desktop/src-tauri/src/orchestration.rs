@@ -23,6 +23,7 @@ pub(crate) mod inbox;
 pub(crate) mod tasks;
 #[path = "orchestration/transcript.rs"]
 mod transcript;
+pub(crate) use transcript::conversation;
 #[path = "orchestration/questions.rs"]
 pub(crate) mod questions;
 #[cfg(any(feature = "serve", feature = "desktop"))]

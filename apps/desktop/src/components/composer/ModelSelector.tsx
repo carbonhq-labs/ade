@@ -35,19 +35,11 @@ import {
 import { invoke, type ServerId } from "@/lib/transport";
 import { fastRetired, offersFast } from "@/lib/fastMode";
 import { lockedMidTurn } from "@/lib/liveControls";
-import { FX_PROVIDERS, isUnsetModel } from "@/lib/model";
+import { EFFORT_LABELS, FX_PROVIDERS, isUnsetModel } from "@/lib/model";
 import { useEnabledAgents } from "@/hooks/useEnabledAgents";
 import { isAcp, acpLabel } from "@/lib/acpAgents";
 import type { Effort, Harness, Model, ModelId } from "@/types/events";
 
-const EFFORT_LABELS: Record<Effort, string> = {
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "Extra High",
-  ultra: "Ultra",
-  max: "Max",
-};
 
 /// Named as the reader knows them, not as the wire spells them. The label is
 /// the screen reader's alone — the row is marks, since two of them side by side

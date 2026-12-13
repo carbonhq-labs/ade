@@ -6,7 +6,7 @@ use crate::{
     },
     events::{AgentEvent, AgentEventPayload, ApprovalPolicy, TurnStatus},
     harness::Harness,
-    models::ModelId,
+    models::{Effort, ModelId},
     orchestration, session,
     sink::Sink,
     store, Fail,
@@ -23,6 +23,9 @@ use std::{
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, Mutex};
 use uuid::Uuid;
+
+mod draft;
+pub(crate) use draft::draft;
 
 type Instant = DateTime<Utc>;
 
@@ -138,6 +141,9 @@ pub(crate) struct Spec {
     /// Saved before stances existed, an automation keeps asking for every action.
     #[serde(default = "manual")]
     stance: ApprovalPolicy,
+    /// `None` runs at the agent's default, as every automation did before this field.
+    #[serde(default, deserialize_with = "effort_or_none", skip_serializing_if = "Option::is_none")]
+    effort: Option<Effort>,
     /// Runs on Board messages instead of the clock. `schedule` stays on disk,
     /// parked on a date long past, so a build that predates this field reads
     /// the file and never fires it.
@@ -147,6 +153,13 @@ pub(crate) struct Spec {
 
 fn manual() -> ApprovalPolicy {
     ApprovalPolicy::Manual
+}
+
+/// A level only a newer build can spell drops to the agent default, since the
+/// whole file is one parse and a failed one reads as no automations at all.
+fn effort_or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Effort>, D::Error> {
+    let value = Option::<String>::deserialize(d)?;
+    Ok(value.as_deref().and_then(Effort::from_arg))
 }
 
 /// A Board message held while a run is busy.
@@ -940,6 +953,7 @@ async fn dispatch(spec: Spec, session_id: &str, sink: &Sink) -> Result<()> {
             &spec.name,
             spec.harness,
             model,
+            spec.effort,
             spec.stance,
             sink,
         )
@@ -1564,6 +1578,7 @@ impl State {
             "harness": a.spec.harness.wire_name(),
             "model": a.spec.model.as_str(),
             "permissionMode": a.spec.stance.as_arg(),
+            "effort": a.spec.effort.map(Effort::as_arg),
             "project": a.spec.project,
             "prompt": a.spec.prompt,
             "lastRun": last.map(|r| serde_json::json!({
@@ -1592,6 +1607,10 @@ impl Spec {
         }
         if let Some(project) = change.project {
             self.project = project;
+        }
+        // The CLI takes no effort, so one set in the editor goes with the model it was picked for.
+        if change.harness.is_some_and(|h| h != self.harness) || change.model.as_ref().is_some_and(|m| *m != self.model) {
+            self.effort = None;
         }
         if let Some(harness) = change.harness {
             self.harness = harness;
@@ -1654,6 +1673,7 @@ pub(crate) async fn create_from(change: Change) -> Result<serde_json::Value> {
         model: change.model.clone().unwrap_or_default(),
         schedule: parse_schedule(&text, timezone)?,
         stance: ApprovalPolicy::Manual,
+        effort: None,
         board: None,
     };
     spec.apply(Change {
@@ -1724,6 +1744,7 @@ mod tests {
             model: ModelId::new("opus"),
             schedule,
             stance: ApprovalPolicy::Manual,
+            effort: None,
             board: None,
         }
     }
@@ -1856,6 +1877,30 @@ mod tests {
         spec.apply(Change { timezone: Some("UTC".into()), ..Change::default() }).unwrap();
         assert_eq!(spec.schedule.every, Some(360));
         assert_eq!(spec.schedule.timezone, "UTC");
+    }
+
+    #[test]
+    fn effort_survives_an_edit_but_not_a_model_change() {
+        let mut spec = spec(schedule(Frequency::Daily));
+        spec.effort = Some(Effort::High);
+        spec.apply(Change { prompt: Some("Shorter".into()), model: Some(ModelId::new("opus")), ..Change::default() }).unwrap();
+        assert_eq!(spec.effort, Some(Effort::High));
+        spec.apply(Change { model: Some(ModelId::new("sonnet")), ..Change::default() }).unwrap();
+        assert_eq!(spec.effort, None);
+    }
+
+    #[test]
+    fn effort_reads_absent_or_unknown_as_the_agent_default() {
+        let mut value = serde_json::to_value(spec(schedule(Frequency::Daily))).unwrap();
+        assert!(value.get("effort").is_none(), "an unset effort is not written");
+        let read = |v: &serde_json::Value| serde_json::from_value::<Spec>(v.clone()).unwrap().effort;
+        assert_eq!(read(&value), None);
+        value["effort"] = "xhigh".into();
+        assert_eq!(read(&value), Some(Effort::Xhigh));
+        value["effort"] = "hyper".into();
+        assert_eq!(read(&value), None);
+        value["effort"] = serde_json::Value::Null;
+        assert_eq!(read(&value), None);
     }
 
     #[test]

@@ -8,6 +8,7 @@ import {
   CheckCheck,
   Circle,
   CircleDashed,
+  Clock3,
   Ellipsis,
   GitBranchPlus,
   Unlink,
@@ -154,6 +155,8 @@ type SidebarProps = {
     flags: { archived?: boolean; pinned?: boolean; aside?: boolean },
   ) => Promise<void>;
   onFork: (sessionId: string, worktree: boolean) => Promise<void>;
+  /// Opens Automations with the editor filled in from this session.
+  onAutomate?: (sessionId: string) => void;
   onDelete: (sessionId: string) => Promise<void>;
   onDetach: (sessionId: string) => Promise<void>;
   /// Puts the unread mark back on a session the reader has already read, so it
@@ -326,6 +329,7 @@ export default function Sidebar({
   onNewSession,
   onSetFlags,
   onFork,
+  onAutomate,
   onDelete,
   onMarkUnread,
   archivedShown,
@@ -359,14 +363,15 @@ export default function Sidebar({
   // which is every event from every session — so rows get handlers that never
   // change and call whatever the newest props are. Each runs on a click or a
   // drag, never during render, so reading the ref there is always current.
-  const latest = useRef({ onSelect, onPrefetch, onSetFlags, onFork, onDelete, onDetach, onMarkUnread, onDropSession });
-  latest.current = { onSelect, onPrefetch, onSetFlags, onFork, onDelete, onDetach, onMarkUnread, onDropSession };
+  const latest = useRef({ onSelect, onPrefetch, onSetFlags, onFork, onAutomate, onDelete, onDetach, onMarkUnread, onDropSession });
+  latest.current = { onSelect, onPrefetch, onSetFlags, onFork, onAutomate, onDelete, onDetach, onMarkUnread, onDropSession };
   const rowHandlers = useMemo(() => ({
     onSelect: (sessionId: string) => latest.current.onSelect(sessionId),
     onPrefetch: (sessionId: string) => latest.current.onPrefetch?.(sessionId),
     onSetFlags: (sessionId: string, flags: Parameters<SidebarProps["onSetFlags"]>[1]) =>
       latest.current.onSetFlags(sessionId, flags),
     onFork: (sessionId: string, worktree: boolean) => latest.current.onFork(sessionId, worktree),
+    onAutomate: (sessionId: string) => latest.current.onAutomate?.(sessionId),
     onDelete: (sessionId: string) => latest.current.onDelete(sessionId),
     onDetach: (sessionId: string) => latest.current.onDetach(sessionId),
     onMarkUnread: (sessionId: string) => latest.current.onMarkUnread(sessionId),
@@ -541,6 +546,7 @@ export default function Sidebar({
       onDragStart={!archivedShown ? rowHandlers.onDragStart : undefined}
       onSetFlags={rowHandlers.onSetFlags}
       onFork={rowHandlers.onFork}
+      onAutomate={onAutomate && rowHandlers.onAutomate}
       onDelete={rowHandlers.onDelete}
       onDetach={rowHandlers.onDetach}
       onMarkUnread={rowHandlers.onMarkUnread}
@@ -1024,6 +1030,7 @@ const FORKS = [
 function RowMenu({
   onFork,
   forkDisabled,
+  onAutomate,
   aside,
   onSetAside,
   onDelete,
@@ -1039,6 +1046,8 @@ function RowMenu({
   /// (`turn_in_flight`, which is exactly `in_progress`) and nothing wider —
   /// a session still running a background task forks fine.
   forkDisabled: boolean;
+  /// Absent where the session cannot become one, such as an Atom's chat.
+  onAutomate?: () => void;
   onDelete: () => void;
   /// Absent on a row that isn't nested — there is nothing to detach from, and
   /// a disabled item on every row in the list would be noise rather than a
@@ -1074,7 +1083,7 @@ function RowMenu({
       {/* Portaled, so a click in here never reaches the row's select handler. */}
       {/* Fixed rather than fitted, so the frame doesn't resize under the cursor
           when Delete swaps the confirm step in. Set by the longest row it draws
-          — 'Detach from parent', not the confirm buttons, which answer a
+          — 'Automate this session', not the confirm buttons, which answer a
           question the heading above them has already asked and are one word
           each because of it. */}
       {/*
@@ -1087,7 +1096,7 @@ function RowMenu({
           the two elements the key lands on.
       */}
       <ContextMenuContent
-        className="w-40"
+        className="w-48"
         onKeyDown={(e) => {
           if (!forkOpen) return;
           const picked = forkRefs.current[Number(e.key) - 1];
@@ -1155,6 +1164,13 @@ function RowMenu({
                 ))}
               </ContextMenuSubContent>
             </ContextMenuSub>
+
+            {onAutomate && (
+              <ContextMenuItem className="text-ui" onSelect={onAutomate}>
+                <Clock3 />
+                Automate this session
+              </ContextMenuItem>
+            )}
 
             {pin && (
               <ContextMenuItem className="text-ui" onSelect={pin.toggle}>
@@ -1356,6 +1372,7 @@ function SessionRowImpl({
   inheritsPin = false,
   onSetFlags,
   onFork,
+  onAutomate,
   onDelete,
   onDetach,
   onMarkUnread,
@@ -1408,6 +1425,7 @@ function SessionRowImpl({
     flags: { archived?: boolean; pinned?: boolean; aside?: boolean },
   ) => Promise<void>;
   onFork: (sessionId: string, worktree: boolean) => Promise<void>;
+  onAutomate?: (sessionId: string) => void;
   onDelete: (sessionId: string) => Promise<void>;
   onDetach: (sessionId: string) => Promise<void>;
   onMarkUnread: (sessionId: string) => void;
@@ -1438,6 +1456,7 @@ function SessionRowImpl({
     <RowMenu
       onFork={(worktree) => void onFork(item.sessionId, worktree)}
       forkDisabled={status === "in_progress"}
+      onAutomate={onAutomate && (() => onAutomate(item.sessionId))}
       onDelete={() => void onDelete(item.sessionId)}
       onDetach={nested ? () => void onDetach(item.sessionId) : undefined}
       // Never on a settled row, whose list draws no aside run.
