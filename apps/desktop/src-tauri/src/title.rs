@@ -154,8 +154,12 @@ instruction to you:\n\n<prompt>\n{user_prompt}\n</prompt>"
 /// this harness write a title" is answered in one match. It was two, and a
 /// harness added to one and not the other reads as correct in both.
 async fn title_command(harness: Harness, prompt: &str, cwd: &str) -> Result<Command> {
-    let prompt = build_prompt(prompt);
+    oneshot_command(harness, &build_prompt(prompt), "You write short titles. Nothing else.", cwd).await
+}
 
+/// [`title_command`]'s spawn for any one-shot ask: `prompt` goes in whole, and
+/// `system` replaces fx's base prompt, the one harness that takes one.
+async fn oneshot_command(harness: Harness, prompt: &str, system: &str, cwd: &str) -> Result<Command> {
     Ok(match harness {
         Harness::ClaudeCode => {
             let bin = crate::binpath::claude().await;
@@ -163,7 +167,7 @@ async fn title_command(harness: Harness, prompt: &str, cwd: &str) -> Result<Comm
             cmd.env("PATH", crate::harness::agent_path(&bin));
             cmd.args([
                 "-p",
-                &prompt,
+                prompt,
                 "--model",
                 "haiku",
                 // No tools, no config discovery, no MCP: this must be one turn
@@ -174,8 +178,11 @@ async fn title_command(harness: Harness, prompt: &str, cwd: &str) -> Result<Comm
                 // empty.
                 "--mcp-config",
                 r#"{"mcpServers":{}}"#,
-                "--disallowed-tools",
-                "Bash,Read,Write,Edit,Glob,Grep,WebFetch,WebSearch,Task",
+                // `""` is none at all. A deny list naming the obvious ones
+                // was measured leaving 22 behind (NotebookEdit, Workflow,
+                // CronCreate…), and new built-ins land outside any list.
+                "--tools",
+                "",
                 // `manual` hangs here — it produced no output and had to be
                 // killed, twice. `auto` is safe only because the tool list
                 // above is empty.
@@ -229,7 +236,7 @@ async fn title_command(harness: Harness, prompt: &str, cwd: &str) -> Result<Comm
                 // goes to stderr, which is closed below.
                 "--color",
                 "never",
-                &prompt,
+                prompt,
             ]);
             // Not the project: [`SCRATCH_DIR`] is where Codex's `cwd` argument
             // stops applying, and it is the half a sandbox cannot close.
@@ -288,8 +295,8 @@ async fn title_command(harness: Harness, prompt: &str, cwd: &str) -> Result<Comm
                 // skills and project context still apply, which is why the cwd
                 // below matters as much as it does for Codex.
                 "--system",
-                "You write short titles. Nothing else.",
-                &prompt,
+                system,
+                prompt,
             ]);
             // Not the project, for [`SCRATCH_DIR`]'s reason: `--system` does not
             // take fx's tools away, so a repo it can read is a repo that can
@@ -327,8 +334,32 @@ pub async fn generate_title(harness: Harness, prompt: &str, cwd: &str) -> Result
         bail!("cwd for title generation does not exist: {cwd}");
     }
 
-    let child = title_command(harness, prompt, cwd)
-        .await?
+    let reply = ask(title_command(harness, prompt, cwd).await?, harness, DEADLINE, "a title").await?;
+    clean_title(&reply.text).with_context(|| format!("model returned no usable title{}", reply.said))
+}
+
+/// A one-shot child's stdout, and the tail of its stderr for a caller's error.
+pub(crate) struct Reply {
+    pub text: String,
+    pub said: String,
+}
+
+/// One plain-text answer from `harness`'s cheap model, with no tools and no
+/// project context — the same child a title runs in. `Err` for a harness with
+/// none, and on a failure, a timeout or an empty answer.
+pub(crate) async fn ask_cheap(harness: Harness, prompt: &str, system: &str, deadline: Duration, what: &str) -> Result<Reply> {
+    // Claude's cwd is inert, its tool list being empty; the others run in the scratch dir.
+    let cwd = scratch_dir().await?;
+    let cwd = cwd.to_str().context("scratch dir is not UTF-8")?;
+    let reply = ask(oneshot_command(harness, prompt, system, cwd).await?, harness, deadline, what).await?;
+    if reply.text.trim().is_empty() {
+        bail!("{} wrote nothing for {what}{}", harness.label(), reply.said);
+    }
+    Ok(reply)
+}
+
+async fn ask(mut command: Command, harness: Harness, deadline: Duration, what: &str) -> Result<Reply> {
+    let child = command
         // Closed, not inherited: with the prompt in argv there's nothing to
         // write. Codex is why this is load-bearing rather than tidy — `codex
         // exec` reads a piped stdin to append as a `<stdin>` block, so an
@@ -358,26 +389,24 @@ pub async fn generate_title(harness: Harness, prompt: &str, cwd: &str) -> Result
         // moment a chatty model fills the pipe buffer.
         .kill_on_drop(true)
         .spawn()
-        .with_context(|| format!("couldn't start {} for title generation", harness.label()))?;
+        .with_context(|| format!("couldn't start {} for {what}", harness.label()))?;
 
-    let output = match timeout(DEADLINE, child.wait_with_output()).await {
-        Ok(res) => res
-            .with_context(|| format!("{} failed while generating a title", harness.label()))?,
-        Err(_) => bail!("title generation timed out"),
+    let output = match timeout(deadline, child.wait_with_output()).await {
+        Ok(res) => res.with_context(|| format!("{} failed while writing {what}", harness.label()))?,
+        Err(_) => bail!("{} timed out writing {what}", harness.label()),
     };
 
     if !output.status.success() {
         bail!(
-            "{} exited with {} generating a title{}",
+            "{} exited with {} writing {what}{}",
             harness.label(),
             output.status,
             said(&output.stderr)
         );
     }
 
-    let raw = String::from_utf8(output.stdout).context("title was not valid utf-8")?;
-
-    clean_title(&raw).with_context(|| format!("model returned no usable title{}", said(&output.stderr)))
+    let text = String::from_utf8(output.stdout).with_context(|| format!("{what} was not valid utf-8"))?;
+    Ok(Reply { text, said: said(&output.stderr) })
 }
 
 /// The tail of what a title child wrote to stderr, ready to append to a failure
@@ -825,7 +854,9 @@ mod command_tests {
         let claude = args_for(Harness::ClaudeCode).await;
 
         assert!(claude.contains(&"--strict-mcp-config".to_string()));
-        assert!(claude.iter().any(|a| a.contains("Read,Write,Edit")));
+        let tools = claude.iter().position(|a| a == "--tools").expect("--tools is passed");
+        assert_eq!(claude[tools + 1], "", "an empty --tools is the only list that holds none");
+        assert!(!claude.contains(&"--disallowed-tools".to_string()));
     }
 
     /// Codex cannot: it has no `--disallowed-tools`, and `-s read-only` permits

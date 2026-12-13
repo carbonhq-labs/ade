@@ -31,6 +31,7 @@ import {
   weekdays,
   type Automation,
   type Inventory,
+  type Prefill,
   type Run,
 } from "./types";
 
@@ -110,10 +111,18 @@ type PageProps = {
   projects: Project[];
   scoped: boolean;
   onSession: (id: string, server: string) => void;
+  /// "Automate this session": opens the editor filled in, on the session's machine.
+  prefill?: (Prefill & { server: string }) | null;
+  /// The prefilled editor closed, saved or not.
+  onPrefillDone?: () => void;
 };
 
 export default function AutomationsPage(props: PageProps) {
-  const [server, setServer] = useState(props.server);
+  const [server, setServer] = useState(props.prefill?.server ?? props.server);
+  const prefillServer = props.prefill?.server;
+  useEffect(() => {
+    if (prefillServer) setServer(prefillServer);
+  }, [prefillServer]);
   return <AutomationList key={server} {...props} server={server} onServer={setServer} />;
 }
 
@@ -123,11 +132,16 @@ function AutomationList({
   scoped,
   onServer,
   onSession,
+  prefill,
+  onPrefillDone,
 }: PageProps & { onServer: (id: string) => void }) {
   const remotes = useServers();
   const [inventory, setInventory] = useState<Inventory>();
   const [selected, setSelected] = useState<string | null>(null);
-  const [editor, setEditor] = useState<Automation | "new" | null>(null);
+  const [editor, setEditor] = useState<Automation | "new" | null>(prefill ? "new" : null);
+  useEffect(() => {
+    if (prefill) setEditor("new");
+  }, [prefill]);
   const [deleting, setDeleting] = useState<Automation | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -367,13 +381,18 @@ function AutomationList({
       {editor && (
         <AutomationEditor
           automation={editor === "new" ? null : editor}
+          prefill={editor === "new" ? prefill : null}
           server={server}
           projects={attached}
           agents={available}
-          onClose={() => setEditor(null)}
+          onClose={() => {
+            setEditor(null);
+            onPrefillDone?.();
+          }}
           onSaved={(id) => {
             setSelected(id);
             setEditor(null);
+            onPrefillDone?.();
             void refresh();
           }}
         />

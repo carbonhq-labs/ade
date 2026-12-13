@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { Clock3, MessagesSquare } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Clock3, LoaderCircle, MessagesSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input, inputClassName } from "@/components/ui/input";
@@ -7,8 +7,9 @@ import { SelectField } from "@/components/ui/select-field";
 import { AGENT_NAMES } from "@/components/settings/agentConfig";
 import { useAgentAvailability } from "@/hooks/useAgentAvailability";
 import { displayPath, invoke } from "@/lib/transport";
+import { EFFORT_LABELS } from "@/lib/model";
 import { honoursMode } from "@/lib/permission";
-import type { Harness, Model, Project } from "@/types/events";
+import type { Effort, Harness, Model, Project } from "@/types/events";
 import BoardFields, { useBoardChannel, type ChannelReaders } from "./BoardFields";
 import TimezoneField from "./TimezoneField";
 import {
@@ -20,6 +21,8 @@ import {
   stances,
   weekdays,
   type Automation,
+  type Draft,
+  type Prefill,
   type Schedule,
   type Spec,
 } from "./types";
@@ -163,6 +166,7 @@ function postsUnchecked(spec: Spec, readers: ChannelReaders | undefined, allow: 
 
 export default function AutomationEditor({
   automation,
+  prefill,
   server,
   projects,
   agents,
@@ -170,6 +174,8 @@ export default function AutomationEditor({
   onSaved,
 }: {
   automation: Automation | null;
+  /// "Automate this session": fields taken from the session, and the prompt drafted from it.
+  prefill?: Prefill | null;
   server: string;
   projects: Project[];
   agents: Harness[];
@@ -187,10 +193,44 @@ export default function AutomationEditor({
         harness: agents.find((agent) => !missing(agent)) ?? agents[0],
         model: "",
         stance: "manual",
+        effort: null,
         schedule: defaultSchedule(),
         board: null,
+        ...prefill?.spec,
       },
   );
+  const [drafting, setDrafting] = useState(!!prefill);
+  const [draftNote, setDraftNote] = useState("");
+  /// A draft that landed after the reader had typed, offered rather than written over their text.
+  const [spare, setSpare] = useState<{ text: string; label: string } | null>(null);
+  const typed = useRef(spec.prompt);
+  typed.current = spec.prompt;
+  useEffect(() => {
+    if (!prefill) return;
+    let current = true;
+    void invoke<Draft>("draft_automation", { sessionId: prefill.sessionId }, server).then(
+      (draft) => {
+        if (!current) return;
+        const text = draft.prompt ?? draft.firstPrompt;
+        const why = draft.prompt ? "" : ` Couldn't draft one: ${draft.error ?? "no reason given"}`;
+        if (typed.current.trim()) {
+          setSpare({ text, label: draft.prompt ? "Use the drafted prompt" : "Use the session's first prompt" });
+          setDraftNote(`Kept what you typed.${why}`);
+          return;
+        }
+        setSpec((s) => ({ ...s, prompt: text }));
+        setDraftNote(draft.prompt ? "Drafted from the session. Each run starts fresh, so check it stands on its own." : `This is the session's first prompt.${why}`);
+      },
+      (e) => {
+        if (current) setDraftNote(`Couldn't draft a prompt: ${String(e)}`);
+      },
+    ).finally(() => {
+      if (current) setDrafting(false);
+    });
+    return () => {
+      current = false;
+    };
+  }, [prefill, server]);
   const board = spec.board ?? null;
   const readers = useBoardChannel(board?.channel ?? "", server);
   const [allow, setAllow] = useState(false);
@@ -247,6 +287,9 @@ export default function AutomationEditor({
   const valid = board
     ? readers.connected === true && !!board.channel.trim() && (board.mode !== "worker" || board.labels.length > 0) && !postsUnchecked(spec, readers.value, allow)
     : !!unchanged || !!next;
+  const offeredEfforts = models.find((m) => m.id === spec.model)?.efforts ?? [];
+  // Kept on screen when the list lacks it, so nothing is saved the reader cannot see.
+  const efforts = spec.effort && !offeredEfforts.includes(spec.effort) ? [...offeredEfforts, spec.effort] : offeredEfforts;
   const projectAvailable = projects.some((p) => displayPath(p.path) === spec.project);
   const agentAvailable = agents.includes(spec.harness) && !missing(spec.harness);
   async function submit(event: React.FormEvent) {
@@ -276,7 +319,7 @@ export default function AutomationEditor({
         aria-describedby={undefined}
         className="max-h-[90vh] max-w-lg overflow-y-auto"
       >
-        <DialogTitle>{automation ? "Edit automation" : "New automation"}</DialogTitle>
+        <DialogTitle>{automation ? "Edit automation" : prefill ? "Automate this session" : "New automation"}</DialogTitle>
         <form className="grid gap-4" onSubmit={submit}>
           <Field label="Name">
             <Input autoFocus required value={spec.name} onChange={(e) => update({ name: e.target.value })} />
@@ -284,12 +327,38 @@ export default function AutomationEditor({
           <Field label="Prompt">
             <textarea
               required
-              rows={3}
+              rows={prefill ? 7 : 3}
               className={inputClassName + " h-auto resize-y"}
               value={spec.prompt}
+              placeholder={drafting ? "Drafting a prompt from the session…" : undefined}
+              aria-busy={drafting}
               onChange={(e) => update({ prompt: e.target.value })}
             />
           </Field>
+          {prefill && (drafting || draftNote) && (
+            <p aria-live="polite" className="-mt-2 flex items-start gap-2 text-ui text-muted-foreground">
+              {drafting && <LoaderCircle className="mt-0.5 size-4 shrink-0 animate-spin" />}
+              <span>
+                {drafting ? "Reading the conversation…" : draftNote}
+                {spare && (
+                  <>
+                    {" "}
+                    <button
+                      type="button"
+                      className="cursor-pointer text-foreground underline underline-offset-2"
+                      onClick={() => {
+                        update({ prompt: spare.text });
+                        setSpare(null);
+                        setDraftNote("");
+                      }}
+                    >
+                      {spare.label}
+                    </button>
+                  </>
+                )}
+              </span>
+            </p>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <Field label="Project">
               <SelectField
@@ -311,7 +380,7 @@ export default function AutomationEditor({
                 value={spec.harness ?? null}
                 placeholder={agents.length ? "Choose an agent" : "Enable an agent with manual approvals"}
                 onChange={(harness) => {
-                  update({ harness, model: "", stance: honoursMode(harness, spec.stance) ? spec.stance : "manual" });
+                  update({ harness, model: "", effort: null, stance: honoursMode(harness, spec.stance) ? spec.stance : "manual" });
                 }}
                 options={[
                   ...(spec.harness && !agents.includes(spec.harness) ? [{ value: spec.harness, label: `${AGENT_NAMES[spec.harness]} (disabled)`, disabled: true }] : []),
@@ -325,11 +394,27 @@ export default function AutomationEditor({
               <SelectField
                 label="Model"
                 value={spec.model}
-                onChange={(model) => update({ model })}
+                onChange={(model) => {
+                  const offered = models.find((m) => m.id === model)?.efforts ?? [];
+                  update({ model, effort: spec.effort && offered.includes(spec.effort) ? spec.effort : null });
+                }}
                 options={[
                   { value: "", label: "Agent default" },
                   ...(spec.model && !models.some((m) => m.id === spec.model) ? [{ value: spec.model, label: spec.model }] : []),
                   ...models.map((m) => ({ value: m.id, label: m.label })),
+                ]}
+              />
+            </Field>
+          )}
+          {efforts.length > 0 && (
+            <Field label="Effort">
+              <SelectField<Effort | "">
+                label="Effort"
+                value={spec.effort ?? ""}
+                onChange={(effort) => update({ effort: effort || null })}
+                options={[
+                  { value: "", label: "Model default" },
+                  ...efforts.map((e) => ({ value: e, label: EFFORT_LABELS[e] })),
                 ]}
               />
             </Field>
@@ -343,6 +428,11 @@ export default function AutomationEditor({
               options={offered.map(({ id: value, label }) => ({ value, label }))}
             />
           </Field>
+          {spec.stance === "manual" && !spec.board && (
+            <p className="text-ui text-muted-foreground">
+              A run stops at its first approval card and waits for you.
+            </p>
+          )}
           {spec.stance === "bypassPermissions" && (
             <p className="text-ui text-muted-foreground">
               Runs every command and edit without asking. Nobody is there to stop it, so keep the prompt narrow.

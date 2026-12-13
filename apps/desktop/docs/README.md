@@ -16,6 +16,7 @@ explains how to build that site.
 | Session copies and cleanup | [Forking](forking.md), [worktrees](worktrees.md) |
 | Input, attachments and handoff buttons | [Composer](composer.md), [handoff](handoff.md) |
 | One-use secret handoffs | [Secrets](secrets.md) |
+| Scheduled automations, Automate this session | [Automations](automations.md) |
 | Vercel Board: connection, Board-triggered automations, workers | [Board](board.md) |
 | Transcript code and file links | [Rendering code](rendering-code.md), [file opening](file-opening.md) |
 | Diff, repository and file views | [Repo and Files views](repo-and-files-views.md) |

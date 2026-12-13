@@ -370,6 +370,7 @@ Detail per subsystem lives in [apps/desktop/docs/](apps/desktop/docs/). **Read t
 - [rendering-code.md](apps/desktop/docs/rendering-code.md) — Shiki/@pierre/diffs, WASM engine, worker pool, transcript backfill and paging.
 - [composer.md](apps/desktop/docs/composer.md) — Composer: drafts, slash commands per harness, @file index, attachments, contenteditable editor.
 - [harnesses.md](apps/desktop/docs/harnesses.md) — Codex, fx and grok: what runs, wire quirks, MCP, effort ladders, plan mode, todos.
+- [automations.md](apps/desktop/docs/automations.md) — Automations: effort, Automate this session and its drafted prompt.
 - [board.md](apps/desktop/docs/board.md) — Vercel Board per server: the CLI wrapper, privacy, the listener's cursor, queue, replies, worker leases.
 - [atoms.md](apps/desktop/docs/atoms.md) — Atoms: always-on bots, their folders and memory, routines and checks, handoff, keeping their chats out of the sidebar.
 

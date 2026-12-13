@@ -89,6 +89,28 @@ pub(super) async fn wait(request: WaitSession) -> Result<Response> {
     }
 }
 
+/// The main thread's prompts (`true`) and replies, oldest first: the chat an
+/// automation is drafted from. Tool calls are left out; the replies say what they found.
+pub(crate) async fn conversation(id: &str) -> Result<Vec<(bool, String)>> {
+    scan(id, said).await
+}
+
+async fn said<R: AsyncBufRead + Unpin>(mut lines: Lines<R>) -> Result<Vec<(bool, String)>> {
+    let mut said = Vec::new();
+    while let Some((_, line)) = lines.next().await? {
+        // Cheap test first: most lines are tool traffic.
+        if !line.contains("\"user_message\"") && !line.contains("\"assistant_text\"") {
+            continue;
+        }
+        match main_thread(line).map(|e| e.payload) {
+            Some(AgentEventPayload::UserMessage { text, .. }) if !text.trim().is_empty() => said.push((true, text)),
+            Some(AgentEventPayload::AssistantText { text, .. }) if !text.trim().is_empty() => said.push((false, text)),
+            _ => {}
+        }
+    }
+    Ok(said)
+}
+
 async fn indexed(id: &str) -> Result<SessionIndexItem> {
     store::get_session_index_item(id).await?.with_context(|| {
         format!("no session {id} on this server; `carbon session ls` lists them, --machine reads another machine's")
@@ -319,6 +341,21 @@ mod tests {
 
     async fn read(log: &str, after: u64, limit: usize, max: usize, activity: bool) -> (Vec<TranscriptItem>, u64, bool) {
         page(Lines::new(log.as_bytes()), after, limit, max, activity).await.unwrap()
+    }
+
+    /// The drafting reader's quick filter matches the serde tags as written,
+    /// so a renamed tag fails here rather than as "no prompt to draft from".
+    #[tokio::test]
+    async fn the_conversation_is_main_thread_prompts_and_replies() {
+        let log = log()
+            + &line(6, false, json!({"type": "user_message", "text": "  "}))
+            + &line(7, true, json!({"type": "user_message", "text": "a subagent's prompt"}))
+            + &line(8, false, json!({"type": "user_message", "text": "and the tests"}));
+        let said = said(Lines::new(log.as_bytes())).await.unwrap();
+        assert_eq!(
+            said,
+            vec![(true, "fix it".into()), (false, "Fixed. ééé".into()), (true, "and the tests".into())]
+        );
     }
 
     #[tokio::test]

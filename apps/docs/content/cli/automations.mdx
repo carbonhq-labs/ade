@@ -7,6 +7,14 @@ sidebar:
 
 An automation sends the same prompt on a schedule. Each run starts a fresh session in the project's checkout, with no worktree, and shows in the sidebar and on the **Automations** page. These are the same automations the page creates and edits.
 
+## Automate a chat
+
+To repeat a job a chat already did, right-click the session in the sidebar and pick **Automate this session**. Automations opens with the editor filled in from that session: its name, project, agent, model and effort. The schedule starts at daily 09:00.
+
+The prompt is drafted from the conversation by a cheap model, Claude Code's or Codex's, with no way to change files. Corrections you made along the way are folded in. A run starts fresh with no memory of the chat, so read the draft before saving. If drafting fails, the field holds the session's first prompt instead.
+
+The permission mode is the session's, except that **Ask every time** becomes **Auto**, since nobody is there to answer a card. An agent with no Auto keeps asking.
+
 ## Schedule a prompt
 
 ```bash
@@ -55,7 +63,7 @@ carbon automation ls
 carbon automation ls --json
 ```
 
-One line per automation: id, on or paused, schedule and timezone, agent and model, permission mode, the last run's result, and name. `--json` adds the prompt, project, next run and last run's session.
+One line per automation: id, on or paused, schedule and timezone, agent and model, permission mode, the last run's result, and name. `--json` adds the prompt, project, effort, next run and last run's session.
 
 ## Change an automation
 
@@ -64,6 +72,8 @@ carbon automation edit "Clear build output" --schedule "every 30m from 00:10"
 ```
 
 Takes the same flags as `new`, and changes only the ones given. A new `--harness` with no `--model` takes that agent's default model.
+
+Effort is set on the Automations page, not here. An edit that changes the agent or model resets it to the model's default.
 
 Name an automation by its id, an id prefix or its exact name, in every command here.
 

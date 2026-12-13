@@ -2,7 +2,7 @@ import { IS_MAC } from "@/lib/platform";
 import { useCanvasDesktop } from "@/hooks/useCanvasDesktop";
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 
-import { invoke, listen, LOCAL, noteSession, qualify, serverOfPath } from "@/lib/transport";
+import { displayPath, invoke, listen, LOCAL, noteSession, qualify, serverOfPath } from "@/lib/transport";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { ExternalLink, FileDiff, MessageSquare, Minimize2, Plus } from "lucide-react";
 import { SessionToolBody, SessionToolIcon } from "@/components/layout/SessionToolTab";
@@ -148,7 +148,8 @@ import { useBoardOverview } from "@/hooks/useBoard";
 import { useOwnerProfile } from "@/hooks/useOwnerProfile";
 import type { BoardChannel as BoardChannelData, BoardThread } from "@/lib/board/types";
 import { acknowledgeFocus, parseReferenceHref, referencedThreadView, settingsFocusFor, type ParsedReference, type SettingsFocus } from "@/lib/board/context";
-import type { Inventory as AutomationInventory } from "@/components/automations/types";
+import type { Inventory as AutomationInventory, Prefill as AutomationPrefill } from "@/components/automations/types";
+import { automationFromSession } from "@/lib/automateSession";
 
 import { expandAtomTab, showAtomLink, showAtomTool, toggleAtomDetails as atomDetailsToggled, toggleAtomPane, toggleAtomTerminal, useAtomDocks, type AtomDock, type AtomRef } from "@/components/atoms/atomDock";
 import AtomsPage, { AtomList, atomNeedsYou } from "@/components/atoms/AtomsPage";
@@ -3255,6 +3256,22 @@ function App() {
     setAutomationPlace(true);
   };
   useHotkey("automations.open", openAutomations);
+  const [automationPrefill, setAutomationPrefill] = useState<(AutomationPrefill & { server: string }) | null>(null);
+  // Leaving the page drops it, or the next visit would reopen the editor.
+  useEffect(() => {
+    if (!automationsOpen) setAutomationPrefill(null);
+  }, [automationsOpen]);
+  /// "Automate this session": Automations, with the editor filled in from the session.
+  const automateSession = async (id: string) => {
+    const item = await indexItem(id);
+    if (!item) return setError("This session is no longer available.");
+    setAutomationPrefill({
+      sessionId: id,
+      server: serverOfPath(item.cwd),
+      spec: automationFromSession(item, displayPath(item.projectPath)),
+    });
+    openAutomations();
+  };
   /// The Atoms page as its lit tab left it; from the page itself, that tab
   /// goes to the Board's Inbox, the page's base.
   const openAtoms = () => {
@@ -3914,6 +3931,7 @@ function App() {
       onDetach={detachSession}
       onSetFlags={handleSetSessionFlags}
       onFork={forkSession}
+      onAutomate={(id) => void automateSession(id)}
       onDelete={deleteSession}
       onMarkUnread={markSessionUnread}
       archivedShown={archivedShown}
@@ -4368,7 +4386,8 @@ function App() {
       page={<>
         {atomsOpen && <AtomsPage {...atomPageProps} active={atomChatOpen} fullView={atomFullView} mainHost={setAtomMainHost} boardActive={boardShown || newTabShown} boardBody={newTabShown ? atomsNewTab : boardBody} />}
         {automationsOpen && <AutomationsPage key={activeServer} server={activeServer} projects={spaceProjects}
-          scoped={!!space} onSession={openAutomationSession} />}
+          scoped={!!space} onSession={openAutomationSession}
+          prefill={automationPrefill} onPrefillDone={() => setAutomationPrefill(null)} />}
         <MountOnce when={canvasHome || preview === "design"}>
           <div className={cn("min-w-0 flex-1", canvasHome ? "flex" : "hidden")}>
             <CanvasCommentTarget.Provider value={canvasComposerKey ? {

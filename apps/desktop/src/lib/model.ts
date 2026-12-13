@@ -174,6 +174,16 @@ export function seededFxModel(
   return usableFxModel(cached, current, picks);
 }
 
+/// Effort levels as the reader knows them, not as the wire spells them.
+export const EFFORT_LABELS: Record<Effort, string> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra High",
+  ultra: "Ultra",
+  max: "Max",
+};
+
 /// The effort a model will actually run at, given what the reader last picked
 /// for it.
 ///
