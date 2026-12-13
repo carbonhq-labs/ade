@@ -159,7 +159,7 @@ export function ProjectSidebarDemo() {
             onProfileChange={() => {}}
             onNewSessionInProject={(path) => say(`New chat in ${path}`)}
             onUpdateProject={async (path, edit) => {
-              if (edit.name === "fail") throw new Error("/Users/me/Projects/nex-tech is already in nex-tech. Remove it there first.");
+              if (edit.name === "fail") throw new Error("no such directory: /Users/me/Projects/nex-tech");
               setProjects((list) =>
                 list.map((p) =>
                   p.path === path

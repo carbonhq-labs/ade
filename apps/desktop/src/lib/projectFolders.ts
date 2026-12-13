@@ -25,15 +25,25 @@ export function shortFolder(path: string): string {
 
 /// The project a session's path belongs to: the one holding the deepest
 /// folder that contains it. Matching any folder, not only the primary, is what
-/// keeps a session listed under its project after the primary changes.
+/// keeps a session listed under its project after the primary changes. A
+/// folder two projects share belongs to the one whose primary it is, so
+/// borrowing another project's folder never takes its sessions; past that, to
+/// the smaller project path, which is how `extra_folders_in` breaks it too.
 export function projectOf(projects: MachineProject[], path: string): MachineProject | undefined {
   let best: MachineProject | undefined;
   let depth = -1;
+  let primary = false;
   for (const project of projects) {
+    const primaries = new Set((project.machines ?? [project]).map((m) => m.path));
     for (const folder of project.lookupFolders ?? projectFolders(project)) {
-      if (folder.length > depth && within(path, folder)) {
+      const own = primaries.has(folder);
+      const better = folder.length !== depth ? folder.length > depth
+        : own !== primary ? own
+        : best !== undefined && project.path < best.path;
+      if (better && within(path, folder)) {
         best = project;
         depth = folder.length;
+        primary = own;
       }
     }
   }

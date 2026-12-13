@@ -157,8 +157,9 @@ pub async fn remove_project(path: &str) -> Result<Vec<Project>, Fail> {
 /// `folders` becoming the primary. A changed primary changes the project's key;
 /// sessions that ran in the old one still list under it while that folder stays.
 ///
-/// A folder already in another project is refused rather than moved, since
-/// taking it would quietly move that project's sessions too.
+/// A folder may sit in several projects, another's primary included. Sessions
+/// stay with the project whose primary it is (see [`extra_folders_in`]). Only
+/// the primary itself stays unique, since it is the project's key.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn update_project(
     path: &str,
@@ -185,15 +186,7 @@ pub async fn update_project(
     let Some(i) = projects.iter().position(|p| p.path == path) else {
         return Err(anyhow!("no such project: {path}").into());
     };
-    for (j, other) in projects.iter().enumerate() {
-        if j == i {
-            continue;
-        }
-        if let Some(taken) = wanted.iter().find(|f| other.holds(f)) {
-            return Err(anyhow!("{taken} is already in {}. Remove it there first.", other.name).into());
-        }
-    }
-
+    check_primary(&projects, i, &wanted[0])?;
     let project = &mut projects[i];
     let rest = wanted.split_off(1);
     let primary = wanted.remove(0);
@@ -290,19 +283,30 @@ impl Project {
         std::iter::once(self.path.as_str()).chain(self.folders.iter().map(String::as_str))
     }
 
-    fn holds(&self, folder: &str) -> bool {
-        self.all_folders().any(|f| {
-            #[cfg(windows)]
-            { crate::git::same_path(Path::new(f), Path::new(folder)) }
-            #[cfg(not(windows))]
-            { f == folder }
-        })
+    fn is_primary(&self, folder: &str) -> bool {
+        #[cfg(windows)]
+        { crate::git::same_path(Path::new(&self.path), Path::new(folder)) }
+        #[cfg(not(windows))]
+        { self.path == folder }
+    }
+}
+
+/// Refuses a primary that another project already has. Every write and the
+/// sidebar find a project by its primary, so two sharing one could no longer
+/// be told apart: removing one would remove both.
+fn check_primary(projects: &[Project], editing: usize, primary: &str) -> Result<()> {
+    match projects.iter().enumerate().find(|(j, p)| *j != editing && p.is_primary(primary)) {
+        Some((_, other)) => bail!("{primary} is already the primary folder of {}. Keep it as an extra folder here.", other.name),
+        None => Ok(()),
     }
 }
 
 /// Every folder of the project holding `cwd` except the one the agent runs
 /// in. Matched on path components, so a worktree inside a folder counts as it
 /// and `/x/app` never claims `/x/app2`; the deepest folder wins where they nest.
+/// A folder held by two projects belongs to the one whose primary it is, then
+/// to the smaller project path. `projectOf` breaks ties the same way, so the
+/// sidebar and the agent never disagree whatever order each lists projects in.
 pub fn extra_folders_in(projects: &[Project], cwd: &str) -> Vec<String> {
     #[cfg(windows)]
     let cwd = crate::git::resolved(Path::new(cwd));
@@ -315,7 +319,12 @@ pub fn extra_folders_in(projects: &[Project], cwd: &str) -> Vec<String> {
             #[cfg(not(windows))]
             { Path::new(cwd).starts_with(f) }
         })
-        .max_by_key(|(_, f)| f.len());
+        .max_by(|(a, f), (b, g)| {
+            f.len()
+                .cmp(&g.len())
+                .then((*f == a.path).cmp(&(*g == b.path)))
+                .then(b.path.cmp(&a.path))
+        });
     let Some((project, home)) = found else { return Vec::new() };
     project.all_folders().filter(|f| *f != home).map(str::to_string).collect()
 }
@@ -744,6 +753,40 @@ mod tests {
         assert_eq!(extra_folders_in(&projects, "/x/carbon/sub"), ["/x/carbon", "/x/t3code"]);
         assert!(extra_folders_in(&projects, "/x/carbon2").is_empty());
         assert!(extra_folders_in(&projects, "/elsewhere").is_empty());
+    }
+
+    #[test]
+    fn a_shared_folder_belongs_to_the_project_whose_primary_it_is() {
+        let mut borrower = filed("/x/b", None);
+        borrower.folders = vec!["/x/a".into()];
+        let mut owner = filed("/x/a", None);
+        owner.folders = vec!["/x/docs".into()];
+
+        for projects in [vec![borrower.clone(), owner.clone()], vec![owner, borrower]] {
+            assert_eq!(extra_folders_in(&projects, "/x/a/src"), ["/x/docs"]);
+            assert_eq!(extra_folders_in(&projects, "/x/b"), ["/x/a"]);
+        }
+    }
+
+    #[test]
+    fn a_folder_shared_by_extras_goes_to_the_smaller_project_path() {
+        let mut first = filed("/x/a", None);
+        first.folders = vec!["/x/shared".into()];
+        let mut second = filed("/x/b", None);
+        second.folders = vec!["/x/shared".into()];
+
+        for projects in [vec![first.clone(), second.clone()], vec![second, first]] {
+            assert_eq!(extra_folders_in(&projects, "/x/shared"), ["/x/a"]);
+        }
+    }
+
+    #[test]
+    fn a_primary_stays_unique() {
+        let projects = vec![filed("/x/a", None), filed("/x/b", None)];
+
+        assert!(check_primary(&projects, 1, "/x/a").is_err());
+        assert!(check_primary(&projects, 0, "/x/a").is_ok());
+        assert!(check_primary(&projects, 1, "/x/c").is_ok());
     }
 
     #[test]

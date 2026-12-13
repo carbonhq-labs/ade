@@ -66,7 +66,7 @@ Hover a project for a card with its folders and **Edit project**. The **⋯** bu
 
 The pencil beside **⋯** starts a new session in that project.
 
-**Edit project** sets the name, the icon and its colour, and the project's **source folders**. A project can hold several folders. The first one is the **primary**: new sessions run there, and the agent reads that folder's `CLAUDE.md` or `AGENTS.md`. Hover another folder and click **Make primary** to change it. The agent can also read and write the other folders: Claude Code gets each one as `--add-dir`, Codex as a writable root. Sessions started in any of the folders list under the project. A folder can belong to one project only.
+**Edit project** sets the name, the icon and its colour, and the project's **source folders**. A project can hold several folders. The first one is the **primary**: new sessions run there, and the agent reads that folder's `CLAUDE.md` or `AGENTS.md`. Hover another folder and click **Make primary** to change it. The agent can also read and write the other folders: Claude Code gets each one as `--add-dir`, Codex as a writable root. Sessions started in any of the folders list under the project. A folder can belong to several projects, even as another project's primary; its sessions then stay with the project whose primary it is. Two projects can't share the same primary folder.
 
 ## Read several sessions together
 
