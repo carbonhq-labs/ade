@@ -19,7 +19,7 @@ vi.mock("./transport", async (original) => ({
 
 const mac: Project = {
   path: "/Users/me/code/app", name: "App", folders: ["/Users/me/code/docs"], space: "Work",
-  color: "blue", icon: "folder", pinned: false, lastSelected: "2026-01-02",
+  color: "blue", icon: "folder", pinned: false, lastSelected: "2026-01-02", remote: null,
 };
 const onBox = (path: string) => qualify(path, "dev");
 const box = { ...mac, path: onBox("/srv/repo"), folders: [onBox("/srv/repo/tests")], lastSelected: "2026-01-01" };

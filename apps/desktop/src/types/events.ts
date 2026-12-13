@@ -1758,7 +1758,13 @@ space: string | null,
  * which moved every picker's rows on each pick; order is now the file's
  * own, set by the reader in Settings.
  */
-lastSelected: string, };
+lastSelected: string, 
+/**
+ * The primary folder's `origin` as `host/owner/repo`, which is how the
+ * sidebar knows two machines hold the same project. Read afresh on every
+ * list, so the saved value is only ever a stale copy.
+ */
+remote: string | null, };
 
 /**
  * How a prompt sent while a turn runs should land (#402). Absent on the wire

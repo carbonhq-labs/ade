@@ -25,6 +25,7 @@ const project = (path: string, name: string, extra: Partial<Project> = {}): Proj
   pinned: false,
   space: null,
   lastSelected: "",
+  remote: null,
   ...extra,
 });
 

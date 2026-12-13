@@ -60,9 +60,11 @@ pub struct SessionIndexItem {
     pub harness: Harness,
     /// Where the agent actually runs. Equals `project_path` for a normal
     /// session; points inside `.claude/worktrees/<name>` for a worktree one.
+    #[serde(deserialize_with = "crate::paths::plain")]
     pub cwd: String,
     /// Repo root — the grouping key, so worktree sessions still list under
     /// their project rather than each becoming a project of their own.
+    #[serde(deserialize_with = "crate::paths::plain")]
     pub project_path: String,
     /// Where the session's work lands: the branch checked out at creation, then
     /// whichever one off the default branch a turn last ended on. See
@@ -3689,6 +3691,19 @@ mod tests {
         // Reading it any other way would fork every session predating it on its
         // next send.
         assert_eq!(item.fork_from, None);
+    }
+
+    #[test]
+    fn a_windows_entry_saved_with_the_verbatim_prefix_reads_back_plain() {
+        let saved = r#"{"sessionId":"a","harness":"claude_code",
+            "cwd":"\\\\?\\C:\\ade\\.claude\\worktrees\\w","projectPath":"\\\\?\\C:\\ade",
+            "branch":null,"worktreeName":"w","title":"t","created":"c","modified":"m",
+            "archived":false,"pinned":false}"#;
+
+        let item: SessionIndexItem = serde_json::from_str(saved).unwrap();
+
+        assert_eq!(item.cwd, r"C:\ade\.claude\worktrees\w");
+        assert_eq!(item.project_path, r"C:\ade");
     }
 
     /// The whole file, not the one entry. `index.json` is parsed as a single

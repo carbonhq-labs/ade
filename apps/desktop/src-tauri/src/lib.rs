@@ -98,6 +98,7 @@ pub(crate) mod pr_watch;
 pub mod recovery;
 pub mod secrets;
 pub mod drafts;
+pub mod paths;
 pub mod projects;
 pub mod mcp_servers;
 pub mod mcp_mentions;

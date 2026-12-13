@@ -22,6 +22,7 @@ const project = (path: string, space: string | null): Project => ({
   pinned: false,
   space,
   lastSelected: "2026-08-01T00:00:00Z",
+  remote: null,
 });
 
 const projects = [

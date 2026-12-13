@@ -4,7 +4,7 @@ import type { McpSource, Project } from "@/types/events";
 
 const source: McpSource = { id: "pi", file: "pi_user", owner: "pi", readers: ["pi"], project: null,
   path: "/Users/me/.pi/agent/mcp.json", label: null, servers: [], error: null, transports: ["stdio", "http"] };
-const project = (path: string): Project => ({ path, name: "app", folders: [], icon: null, color: null, pinned: false, space: null, lastSelected: "" });
+const project = (path: string): Project => ({ path, name: "app", folders: [], icon: null, color: null, pinned: false, space: null, lastSelected: "", remote: null });
 
 describe("MCP destinations", () => {
   it("keeps remote projects out of the local writer's picker", () => {

@@ -30,7 +30,7 @@ it("chooses a qualified checkout and wakes a sleeping machine without changing t
     vi.unstubAllGlobals();
   });
   const mac: Project = {
-    name: "Carbon", path: "/app", folders: [], color: null, icon: null, pinned: false, space: null, lastSelected: "",
+    name: "Carbon", path: "/app", folders: [], color: null, icon: null, pinned: false, space: null, lastSelected: "", remote: null,
   };
   const path = qualify("/repo", "box");
   const projects = groupProjects([mac, { ...mac, path }, { ...mac, path: qualify("/code", "studio") }]);

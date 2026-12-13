@@ -30,6 +30,7 @@ pub struct Project {
     /// The primary folder: where a new session runs, and the project's key.
     /// Canonicalized at attach time, so this is the only spelling of the path
     /// that ever reaches the index.
+    #[serde(deserialize_with = "crate::paths::plain")]
     pub path: String,
     /// Folder name as of attaching, or what the reader renamed it to. Cached so
     /// a project whose directory was since renamed or removed still has a label.
@@ -37,7 +38,7 @@ pub struct Project {
     /// Further source folders, never holding `path`. The agent may work in
     /// them beside the primary, and a session that ran in one lists under
     /// this project.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::paths::plain_all")]
     pub folders: Vec<String>,
     /// A preset icon name or a small PNG data URL. Older clients fall back to
     /// their default icon while keeping the project record readable.
@@ -58,6 +59,11 @@ pub struct Project {
     /// which moved every picker's rows on each pick; order is now the file's
     /// own, set by the reader in Settings.
     pub last_selected: String,
+    /// The primary folder's `origin` as `host/owner/repo`, which is how the
+    /// sidebar knows two machines hold the same project. Read afresh on every
+    /// list, so the saved value is only ever a stale copy.
+    #[serde(default)]
+    pub remote: Option<String>,
 }
 
 static PROJECTS_LOCK: Mutex<()> = Mutex::const_new(());
@@ -81,7 +87,7 @@ async fn canonical(path: &str) -> Result<String> {
 
     #[cfg(windows)]
     crate::skills::repair_project_links(&resolved).await?;
-    Ok(resolved.to_string_lossy().into_owned())
+    Ok(crate::paths::plain_path(&resolved.to_string_lossy()))
 }
 
 fn home() -> Result<PathBuf> {
@@ -95,7 +101,11 @@ fn home() -> Result<PathBuf> {
 /// most-recent-first, so that is simply where an existing list starts.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn list_projects() -> Result<Vec<Project>, Fail> {
-    Ok(read_json(&projects_path().await?).await?)
+    let mut projects: Vec<Project> = read_json(&projects_path().await?).await?;
+    for project in &mut projects {
+        project.remote = crate::paths::project_remote(&project.path);
+    }
+    Ok(projects)
 }
 
 async fn projects_path() -> Result<std::path::PathBuf> {
@@ -131,10 +141,14 @@ pub async fn add_project(path: &str) -> Result<Vec<Project>, Fail> {
             pinned: false,
             space: None,
             last_selected: now,
+            remote: None,
         }),
     }
 
     write_projects(&projects).await?;
+    for project in &mut projects {
+        project.remote = crate::paths::project_remote(&project.path);
+    }
 
     Ok(projects)
 }
@@ -736,6 +750,7 @@ mod tests {
             pinned: false,
             space: space.map(Into::into),
             last_selected: "2026-08-01T00:00:00Z".into(),
+            remote: None,
         }
     }
 
@@ -799,6 +814,19 @@ mod tests {
         assert!(project.folders.is_empty());
         assert!(!project.pinned);
         assert_eq!(project.icon, None);
+        assert_eq!(project.remote, None);
+    }
+
+    #[test]
+    fn a_windows_record_saved_with_the_verbatim_prefix_reads_back_plain() {
+        let project: Project = serde_json::from_str(
+            r#"{"path":"\\\\?\\C:\\Users\\Mengde\\carbon\\ade","name":"ade",
+                "folders":["\\\\?\\UNC\\nas\\share\\docs"],"lastSelected":"2026-08-01T00:00:00Z"}"#,
+        )
+        .unwrap();
+
+        assert_eq!(project.path, r"C:\Users\Mengde\carbon\ade");
+        assert_eq!(project.folders, [r"\\nas\share\docs"]);
     }
 
     #[test]

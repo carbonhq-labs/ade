@@ -2562,7 +2562,7 @@ fn project_from(requested: Option<&str>, parent: Option<&SessionIndexItem>) -> O
 
     Some(
         std::fs::canonicalize(raw)
-            .map(|p| p.to_string_lossy().into_owned())
+            .map(|p| crate::paths::plain_path(&p.to_string_lossy()))
             .unwrap_or_else(|_| raw.to_string()),
     )
 }

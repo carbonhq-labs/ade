@@ -97,7 +97,7 @@ export default function Onboarding() {
   const [attached, setAttached] = useState<Project | null>(null);
   const path = repo ? `~/Projects/${repo}` : folder.trim().replace(/[\\/]+$/, "");
   const project = attached ?? {
-    name: pathBasename(path), path, folders: [], icon: null, color: null, pinned: false, space: null, lastSelected: "",
+    name: pathBasename(path), path, folders: [], icon: null, color: null, pinned: false, space: null, lastSelected: "", remote: null,
   };
   const stop = tour.find(item => item.name === step);
   const disabled = loading || (step === "Profile" && !profile.name.trim()) || (step === "Project" && !pathBasename(path))
