@@ -648,6 +648,9 @@ wrap_app! {
             };
             command_line.append_switch_with_value(Some(&enable_features), Some(&CefString::from(features.as_str())));
             command_line.append_switch(Some(&CefString::from("disable-backgrounding-occluded-windows")));
+            // DirectComposition crashes the GPU process on some Windows hosts.
+            #[cfg(windows)]
+            command_line.append_switch(Some(&CefString::from("disable-direct-composition")));
             #[cfg(target_os = "linux")]
             command_line.append_switch_with_value(Some(&CefString::from("ozone-platform")), Some(&CefString::from("x11")));
             if cfg!(debug_assertions) {

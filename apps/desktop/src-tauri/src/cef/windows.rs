@@ -7,8 +7,9 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GetClientRect, IsChild, IsWindowVisible, SetWindowPos, ShowWindow, HWND_TOP, SWP_NOACTIVATE,
-    SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WS_VISIBLE,
+    DestroyWindow, GetClientRect, GetWindowLongW, IsChild, IsWindowVisible, SetWindowLongW, SetWindowPos,
+    ShowWindow, GWL_STYLE, HWND_TOP, SWP_NOACTIVATE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WS_CLIPSIBLINGS,
+    WS_VISIBLE,
 };
 
 pub(super) fn paths() -> Option<Paths> {
@@ -56,6 +57,16 @@ pub(super) fn start() -> Option<bool> {
     {
         eprintln!("cef: initialize failed");
         return Some(false);
+    }
+    // Wry's host can paint over the CEF sibling even when Chromium is first in the Z order.
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.with_webview(|webview| unsafe {
+            let mut host = Default::default();
+            if webview.controller().ParentWindow(&mut host).is_ok() && !host.0.is_null() {
+                let style = GetWindowLongW(host.0, GWL_STYLE);
+                SetWindowLongW(host.0, GWL_STYLE, style | WS_CLIPSIBLINGS as i32);
+            }
+        });
     }
     start_pump(app.clone());
     let sweeper = app.clone();
