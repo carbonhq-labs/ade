@@ -178,8 +178,11 @@ async fn oneshot_command(harness: Harness, prompt: &str, system: &str, cwd: &str
                 // empty.
                 "--mcp-config",
                 r#"{"mcpServers":{}}"#,
-                "--disallowed-tools",
-                "Bash,Read,Write,Edit,Glob,Grep,WebFetch,WebSearch,Task",
+                // `""` is none at all. A deny list naming the obvious ones
+                // was measured leaving 22 behind (NotebookEdit, Workflow,
+                // CronCreate…), and new built-ins land outside any list.
+                "--tools",
+                "",
                 // `manual` hangs here — it produced no output and had to be
                 // killed, twice. `auto` is safe only because the tool list
                 // above is empty.
@@ -851,7 +854,9 @@ mod command_tests {
         let claude = args_for(Harness::ClaudeCode).await;
 
         assert!(claude.contains(&"--strict-mcp-config".to_string()));
-        assert!(claude.iter().any(|a| a.contains("Read,Write,Edit")));
+        let tools = claude.iter().position(|a| a == "--tools").expect("--tools is passed");
+        assert_eq!(claude[tools + 1], "", "an empty --tools is the only list that holds none");
+        assert!(!claude.contains(&"--disallowed-tools".to_string()));
     }
 
     /// Codex cannot: it has no `--disallowed-tools`, and `-s read-only` permits

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Clock3, LoaderCircle, MessagesSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -201,16 +201,25 @@ export default function AutomationEditor({
   );
   const [drafting, setDrafting] = useState(!!prefill);
   const [draftNote, setDraftNote] = useState("");
+  /// A draft that landed after the reader had typed, offered rather than written over their text.
+  const [spare, setSpare] = useState<{ text: string; label: string } | null>(null);
+  const typed = useRef(spec.prompt);
+  typed.current = spec.prompt;
   useEffect(() => {
     if (!prefill) return;
     let current = true;
-    // The reader may type while the draft runs; what they typed wins.
-    const fill = (prompt: string) => setSpec((s) => (s.prompt ? s : { ...s, prompt }));
     void invoke<Draft>("draft_automation", { sessionId: prefill.sessionId }, server).then(
       (draft) => {
         if (!current) return;
-        fill(draft.prompt ?? draft.firstPrompt);
-        setDraftNote(draft.prompt ? "Drafted from the session. Each run starts fresh, so check it stands on its own." : `Couldn't draft a prompt, so this is the session's first prompt. ${draft.error ?? ""}`.trim());
+        const text = draft.prompt ?? draft.firstPrompt;
+        const why = draft.prompt ? "" : ` Couldn't draft one: ${draft.error ?? "no reason given"}`;
+        if (typed.current.trim()) {
+          setSpare({ text, label: draft.prompt ? "Use the drafted prompt" : "Use the session's first prompt" });
+          setDraftNote(`Kept what you typed.${why}`);
+          return;
+        }
+        setSpec((s) => ({ ...s, prompt: text }));
+        setDraftNote(draft.prompt ? "Drafted from the session. Each run starts fresh, so check it stands on its own." : `This is the session's first prompt.${why}`);
       },
       (e) => {
         if (current) setDraftNote(`Couldn't draft a prompt: ${String(e)}`);
@@ -329,7 +338,25 @@ export default function AutomationEditor({
           {prefill && (drafting || draftNote) && (
             <p aria-live="polite" className="-mt-2 flex items-start gap-2 text-ui text-muted-foreground">
               {drafting && <LoaderCircle className="mt-0.5 size-4 shrink-0 animate-spin" />}
-              {drafting ? "Reading the conversation…" : draftNote}
+              <span>
+                {drafting ? "Reading the conversation…" : draftNote}
+                {spare && (
+                  <>
+                    {" "}
+                    <button
+                      type="button"
+                      className="cursor-pointer text-foreground underline underline-offset-2"
+                      onClick={() => {
+                        update({ prompt: spare.text });
+                        setSpare(null);
+                        setDraftNote("");
+                      }}
+                    >
+                      {spare.label}
+                    </button>
+                  </>
+                )}
+              </span>
             </p>
           )}
           <div className="grid grid-cols-2 gap-3">

@@ -11,7 +11,7 @@ An automation sends the same prompt on a schedule. Each run starts a fresh sessi
 
 To repeat a job a chat already did, right-click the session in the sidebar and pick **Automate this session**. Automations opens with the editor filled in from that session: its name, project, agent, model and effort. The schedule starts at daily 09:00.
 
-The prompt is drafted from the conversation by the agent's own cheap model, folding in corrections you made along the way. A run starts fresh with no memory of the chat, so read the draft before saving. If drafting fails, the field holds the session's first prompt instead.
+The prompt is drafted from the conversation by a cheap model, Claude Code's or Codex's, with no way to change files. Corrections you made along the way are folded in. A run starts fresh with no memory of the chat, so read the draft before saving. If drafting fails, the field holds the session's first prompt instead.
 
 The permission mode is the session's, except that **Ask every time** becomes **Auto**, since nobody is there to answer a card. An agent with no Auto keeps asking.
 
