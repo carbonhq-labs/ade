@@ -28,6 +28,13 @@ describe("projectOf", () => {
     expect(projectOf([borrower, owner], "/x/b")).toBe(borrower);
   });
 
+  it("gives a folder shared only as an extra to the smaller project path", () => {
+    const first = project("/x/a", ["/x/shared"]);
+    const second = project("/x/b", ["/x/shared"]);
+    expect(projectOf([first, second], "/x/shared")).toBe(first);
+    expect(projectOf([second, first], "/x/shared")).toBe(first);
+  });
+
   it("reads a project from a server too old to send folders", () => {
     expect(projectOf([project("/a")], "/a/b")?.path).toBe("/a");
   });
