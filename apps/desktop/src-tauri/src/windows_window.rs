@@ -3,7 +3,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager,
+    AppHandle, Manager, WebviewWindow,
 };
 use windows_sys::Win32::{
     Foundation::{GetLastError, ERROR_ALREADY_EXISTS, WAIT_OBJECT_0},
@@ -44,12 +44,18 @@ fn restore(app: &AppHandle) {
     }
 }
 
+/// Drop the native menu bar row Tauri gives every window built without a menu of its own.
+/// Ctrl+Q no longer reaches the menu after this, so `QuitDialog` binds it itself.
+pub fn hide_menu_bar(window: &WebviewWindow) {
+    if let Err(e) = window.hide_menu() {
+        eprintln!("[menu] could not hide the menu bar on {}: {e}", window.label());
+    }
+}
+
 /// Keep a way back to Carbon when the main window is hidden.
 pub fn install(app: &AppHandle, event: OwnedHandle) -> anyhow::Result<()> {
-    // Hidden, not removed: the menu's accelerator table stays live, so Ctrl+Q
-    // still reaches the quit dialog without a menu bar row under the title.
     if let Some(window) = app.get_webview_window("main") {
-        window.hide_menu()?;
+        hide_menu_bar(&window);
     }
     let open = MenuItem::with_id(app, "tray-open", "Open Carbon", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "tray-quit", "Quit Carbon…", true, None::<&str>)?;
