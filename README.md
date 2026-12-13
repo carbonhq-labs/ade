@@ -156,6 +156,15 @@ matching section in `apps/desktop/CHANGELOG.md`.
 version in `apps/cli/Cargo.toml` exactly. Cut one beside every app release, beta
 included, so a server can run the core that release expects.
 
+## Sponsors
+
+Carbon is free and open source. [Sponsor Carbon][sponsor] to keep it that way.
+Monthly sponsors at $250 or more get their logo and name here.
+
+<!-- sponsors: add each $250+ monthly sponsor's logo and name below -->
+
+[Become the first sponsor][sponsor]
+
 ## Credits
 
 Full licence texts are in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
@@ -191,3 +200,4 @@ Handy's name and brand assets are not used here.
 [trackers]: https://carbonhq.sh/docs/settings/issues
 [automations]: https://carbonhq.sh/docs/cli/automations
 [issues]: https://github.com/carbonhq-labs/ade/issues
+[sponsor]: https://github.com/sponsors/carbonhq-labs
