@@ -130,8 +130,8 @@ export function compactTokens(n: number): string {
   return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
 }
 
-/// How long something has run, in words — "23s", "1m 23s", "1h 2m". Seconds go
-/// past an hour, where they only make the row flicker.
+/// How long something has run, in words — "23s", "1m 23s", "1h 2m". Seconds drop
+/// off past an hour, where they only make the row flicker.
 export function elapsedWords(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(s / 3600);

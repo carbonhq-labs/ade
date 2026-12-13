@@ -34,9 +34,9 @@ export default function WorkingIndicator({
 
   return (
     <OrbLine state="working" label={atom ? ATOM_PRESENCE_LABEL[atom.presence] : label}>
-      {/* Dimmer than the label and deliberately unshimmered: the count is the
-          one part of this row that is really moving, so it doesn't need the
-          animation to say so, and pairing the two just made the row noisy. */}
+      {/* The clock and the count are dimmer than the label and deliberately
+          unshimmered: they are the parts of this row that really move, so they
+          don't need the animation to say so, and pairing the two was noisy. */}
       {startedAt && <TurnClock startedAt={startedAt} />}
       {tokens > 0 && (
         <span className="text-chat text-muted-foreground/60 tabular-nums">
