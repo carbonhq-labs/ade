@@ -1,0 +1,22 @@
+.welcome[data-intro="true"] > :not(canvas) {
+  opacity: 0;
+}
+
+.demo-tools[data-intro="true"] {
+  visibility: hidden;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .onboarding-step, .demo-tools[data-intro="false"] {
+    animation: welcome-in .38s cubic-bezier(.25,.8,.2,1) both;
+  }
+}
+
+@keyframes welcome-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; }
+}
+
+.first-run :is(form, .demo-tools) button {
+  border-radius: 999px;
+}
