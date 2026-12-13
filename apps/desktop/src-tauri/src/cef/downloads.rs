@@ -442,7 +442,7 @@ impl Destination {
             };
             match error.kind() {
                 io::ErrorKind::AlreadyExists => copy += 1,
-                _ if name_too_long(&error) && copy > 0 => {
+                _ if copy > 0 && name_too_long(&error, &path) => {
                     if let Some((end, _)) = stem.char_indices().next_back() {
                         stem = &stem[..end];
                     } else if let Some(ext) = extension {
@@ -484,11 +484,21 @@ fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-fn name_too_long(error: &io::Error) -> bool {
+fn name_too_long(error: &io::Error, _path: &Path) -> bool {
     #[cfg(unix)]
     { error.raw_os_error() == Some(libc::ENAMETOOLONG) }
     #[cfg(target_os = "windows")]
-    { error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_FILENAME_EXCED_RANGE as i32) }
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{ERROR_FILENAME_EXCED_RANGE, ERROR_INVALID_NAME};
+
+        // MoveFileExW can report INVALID_NAME for a component over NTFS's UTF-16 limit.
+        match error.raw_os_error().map(|code| code as u32) {
+            Some(ERROR_FILENAME_EXCED_RANGE) => true,
+            Some(ERROR_INVALID_NAME) => _path.file_name().is_some_and(|name| name.encode_wide().count() > 255),
+            _ => false,
+        }
+    }
 }
 
 /// A server's suggested filename cannot name a DOS device or an alternate data stream.
@@ -682,6 +692,16 @@ mod tests {
         assert_eq!(fs::read_to_string(first_path).unwrap(), "first");
         assert_eq!(fs::read_to_string(second_path).unwrap(), "second");
     }
+    #[cfg(windows)]
+    #[test]
+    fn invalid_names_only_trigger_shortening_above_the_utf16_limit() {
+        let error = io::Error::from_raw_os_error(windows_sys::Win32::Foundation::ERROR_INVALID_NAME as i32);
+        assert!(!name_too_long(&error, Path::new("bad?.txt")));
+        let stem = "🦀".repeat(127);
+        assert!(!name_too_long(&error, Path::new(&format!("{stem}a"))));
+        assert!(name_too_long(&error, Path::new(&format!("{stem}ab"))));
+    }
+
     #[test]
     fn adding_a_suffix_to_a_max_length_name_keeps_the_extension() {
         let dir = tempfile::tempdir().unwrap();
