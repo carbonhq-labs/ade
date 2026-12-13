@@ -105,7 +105,7 @@ function ProjectRemotesDemo() {
   const [selected, setSelected] = useState<string | null>(null);
   const [lastUsed, setLastUsed] = useState<string | null>(null);
   const PROJECTS = useMemo(() => groupProjects(RECORDS, lastUsed ? [lastUsed] : []), [lastUsed]);
-  const [value, setValue] = useState<string>(() => preferredPath(groupProjects(RECORDS)[0]));
+  const [value, setValue] = useState<string | null>(() => preferredPath(groupProjects(RECORDS)[0]));
   const picked = PROJECTS.flatMap(machinesOf).find((p) => p.path === value);
 
   return (
@@ -141,7 +141,7 @@ function ProjectRemotesDemo() {
               <ProjectSelector projects={PROJECTS} value={value} onSelect={setValue} onAttached={() => {}} />
             </div>
             <p className="text-muted-foreground">
-              Runs in <span className="text-foreground">{picked ? readablePath(picked.path) : "—"}</span> on {serverName(serverOfPath(value))}.
+              Runs in <span className="text-foreground">{picked ? readablePath(picked.path) : "—"}</span> on {serverName(serverOfPath(value ?? ""))}.
               It opens on the machine last used for ade, or on This Mac when there is none. boat and boat2 are asleep
               and wake on start.
             </p>

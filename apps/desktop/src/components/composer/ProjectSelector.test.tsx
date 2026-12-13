@@ -45,7 +45,7 @@ it("chooses a qualified checkout and wakes a sleeping machine without changing t
     expect(button, label).toBeDefined();
     await act(async () => button!.click());
   };
-  await click("Project and machine, Carbon, This Mac");
+  await click("Run on, This computer");
   await click("Wake Studio");
   expect(invoke).toHaveBeenCalledWith("wake_server", { server: "studio" }, "local");
   expect(pick).not.toHaveBeenCalled();
@@ -91,13 +91,17 @@ it("lists every machine of a project merged by remote and tells same-named proje
   await act(async () => root.render(<TooltipProvider>
     <ProjectSelector projects={projects} value={mac.path} onSelect={pick} onAttached={vi.fn()} />
   </TooltipProvider>));
-  const trigger = [...document.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Project and machine, ade, This Mac");
-  await act(async () => trigger!.click());
-  const rows = [...document.querySelectorAll('[aria-label="Project and machine"] section:last-child button[aria-pressed]')];
-  expect(rows.map((b) => b.textContent)).toEqual(["This Mac~/ade", "Studio/code/ade", "niisan~\\ade"]);
-  expect(rows[1].hasAttribute("disabled")).toBe(true);
-  expect([...document.querySelectorAll('[aria-label="Project and machine"] section:first-child button[aria-pressed]')]
-    .map((b) => b.textContent)).toEqual(["ade", "site", "site-Devbox"]);
-  await act(async () => (rows[2] as HTMLButtonElement).click());
+  const button = (label: string) => [...document.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === label)!;
+  await act(async () => button("Project, ade").click());
+  expect([...document.querySelectorAll('[role="option"]')].map((o) => o.querySelector("span")?.textContent))
+    .toEqual(["ade", "site", "site-Devbox"]);
+  await act(async () => root.render(<TooltipProvider>
+    <ProjectSelector key="again" projects={projects} value={mac.path} onSelect={pick} onAttached={vi.fn()} />
+  </TooltipProvider>));
+  await act(async () => button("Run on, This computer").click());
+  const rows = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Run on"] button[aria-pressed]')];
+  expect(rows.map((b) => b.textContent)).toEqual(["This computer", "Studio", "niisan"]);
+  expect(rows[1].disabled).toBe(true);
+  await act(async () => rows[2].click());
   expect(pick).toHaveBeenCalledWith(win.path);
 });

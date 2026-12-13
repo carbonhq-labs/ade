@@ -123,6 +123,8 @@ pub mod machines;
 pub mod wake;
 #[cfg(feature = "desktop")]
 pub mod servers;
+#[cfg(feature = "desktop")]
+mod cloud;
 pub mod session;
 pub mod worktree_setup;
 pub mod share;
@@ -280,6 +282,14 @@ async fn send_msg(
     if !harness.names_a_cli() {
         fail!("invalid harness");
     }
+
+    // A projectless task needs a stable working directory of its own on resume.
+    let scratch;
+    let cwd = if is_new_session && cwd.is_empty() {
+        let Ok(id) = uuid::Uuid::parse_str(session_id) else { fail!("Invalid task id."); };
+        scratch = store::app_subdir(&format!("tasks/{id}")).await?;
+        scratch.to_str().ok_or_else(|| anyhow::anyhow!("Invalid task folder."))?
+    } else { cwd };
 
     // Reported here rather than inside `SessionManager::send_msg`, which is the
     // chokepoint for *prompts* and not for people: the orchestration socket
@@ -1100,6 +1110,8 @@ pub fn run() {
             // the two lists together.
             servers::list_servers,
             servers::local_server,
+            cloud::prepare_cloud,
+            cloud::discard_cloud,
             servers::add_server,
             servers::remove_server,
             servers::reconnect_servers,

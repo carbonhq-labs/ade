@@ -101,3 +101,11 @@ it("does not check after Try again on a plain connection error", async () => {
   await act(async () => button()!.click());
   expect(host.textContent).not.toContain("Checking");
 });
+
+it("resumes an existing Cloud machine only on explicit request", async () => {
+  await act(async () => root.render(<ServerOfflineNotice server={boat({ id: "cloud-123", name: "Cloud", wake: null })} />));
+  expect(button()?.textContent).toBe("Resume Cloud");
+  expect(invoke).not.toHaveBeenCalled();
+  await act(async () => button()!.click());
+  expect(invoke).toHaveBeenCalledWith("wake_server", { server: "cloud-123" }, "local");
+});

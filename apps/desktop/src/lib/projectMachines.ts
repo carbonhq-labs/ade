@@ -68,6 +68,7 @@ export function sameProject(a: MachineProject, b: MachineProject): boolean {
 export function canLinkTo(project: MachineProject, projects: MachineProject[]): boolean {
   return !projects.some((p) => p !== project && nameKey(p) === nameKey(project) && !(remoteOf(p) && remoteOf(project)));
 }
+
 const oneEach = (group: Project[]) => new Set(group.map((p) => serverOfPath(p.path))).size === group.length;
 
 /// Which records are one project: equal `origin` remotes, whatever their names;
@@ -91,11 +92,21 @@ function cluster(projects: Checkout[]): Project[][] {
 export function groupProjects(
   projects: Checkout[], recent: string[] = [], roots: Record<string, string> = {},
 ): MachineProject[] {
+  // A task checkout contributes session history, never a destination for the next task.
+  const isTask = (p: Project) => serverOfPath(p.path).startsWith("cloud-");
+  const groups = cluster(projects.filter((p) => !isTask(p)));
+  const tasks = projects.filter(isTask);
   const rank = new Map(recent.map((path, i) => [path, i]));
   const result = new Map<string, MachineProject>();
-  for (const group of cluster(projects)) {
+  for (const group of groups) {
+    const history = tasks.filter((t) => group.some((p) => sameProject(t, p))).map((t) => t.path);
+    if (group.length === 1) {
+      const [p] = group;
+      result.set(p.path, history.length ? { ...p, lookupFolders: [...projectFolders(p), ...history] } : p);
+      continue;
+    }
     // Two checkouts on the same machine make the name ambiguous.
-    if (group.length < 2 || !oneEach(group)) {
+    if (!oneEach(group)) {
       for (const p of group) result.set(p.path, p);
       continue;
     }
@@ -115,7 +126,7 @@ export function groupProjects(
       (rank.get(b.path) ?? Infinity) < (rank.get(a.path) ?? Infinity) ? b : a);
     result.set(primary.path, {
       ...primary, machines, preferredPath: preferred.path,
-      lookupFolders: machines.flatMap(projectFolders),
+      lookupFolders: [...machines.flatMap(projectFolders), ...history],
     });
   }
   return projects.flatMap((p) => result.get(p.path) ?? []);

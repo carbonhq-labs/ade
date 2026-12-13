@@ -159,6 +159,8 @@ export const APP_COMMANDS = new Set([
   "list_font_families",
   "list_servers",
   "local_server",
+  "prepare_cloud",
+  "discard_cloud",
   "add_server",
   "remove_server",
   "reconnect_servers",
