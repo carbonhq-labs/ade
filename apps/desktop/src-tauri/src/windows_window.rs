@@ -46,6 +46,11 @@ fn restore(app: &AppHandle) {
 
 /// Keep a way back to Carbon when the main window is hidden.
 pub fn install(app: &AppHandle, event: OwnedHandle) -> anyhow::Result<()> {
+    // Hidden, not removed: the menu's accelerator table stays live, so Ctrl+Q
+    // still reaches the quit dialog without a menu bar row under the title.
+    if let Some(window) = app.get_webview_window("main") {
+        window.hide_menu()?;
+    }
     let open = MenuItem::with_id(app, "tray-open", "Open Carbon", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "tray-quit", "Quit Carbon…", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
