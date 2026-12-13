@@ -20,6 +20,14 @@ describe("projectOf", () => {
     expect(projectOf(projects, "/x/carbon/sub")?.path).toBe("/x/carbon");
   });
 
+  it("gives a shared folder to the project whose primary it is", () => {
+    const owner = project("/x/a", ["/x/docs"]);
+    const borrower = project("/x/b", ["/x/a"]);
+    expect(projectOf([borrower, owner], "/x/a/src")).toBe(owner);
+    expect(projectOf([owner, borrower], "/x/a")).toBe(owner);
+    expect(projectOf([borrower, owner], "/x/b")).toBe(borrower);
+  });
+
   it("reads a project from a server too old to send folders", () => {
     expect(projectOf([project("/a")], "/a/b")?.path).toBe("/a");
   });
