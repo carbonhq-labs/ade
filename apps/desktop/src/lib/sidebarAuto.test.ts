@@ -16,17 +16,22 @@ const pane = (over: Partial<Parameters<typeof panelMove>[0]>) =>
 describe("panelMove", () => {
   it("hides on arriving at the browser and gives it back off it", () => {
     expect(pane({})).toBe("hide");
-    expect(pane({ from: "browser", to: "chat", claimed: true })).toBe("restore");
+    expect(pane({ from: "browser", to: "chat", claimed: true, open: false })).toBe("restore");
   });
 
   it("hides on arriving at Diff or Files too", () => {
     expect(pane({ to: "changes" })).toBe("hide");
     expect(pane({ to: "files" })).toBe("hide");
-    expect(pane({ from: "files", to: "chat", claimed: true })).toBe("restore");
+    expect(pane({ from: "files", to: "chat", claimed: true, open: false })).toBe("restore");
   });
 
   it("leaves a pane opened beside the page alone", () => {
     expect(pane({ from: "browser" })).toBeNull();
+  });
+
+  it("forgets the auto-hidden tab when the reader opens a pane and then closes it", () => {
+    expect(pane({ from: "files", to: "files", claimed: true })).toBe("forget");
+    expect(pane({ from: "files", to: "chat", open: false })).toBeNull();
   });
 
   // Diff → Files is neither leaving nor arriving: no restore and re-hide in
@@ -50,7 +55,7 @@ describe("panelMove", () => {
   });
 
   it("gives back a claim when its session is reached on another view", () => {
-    expect(pane({ from: "browser", to: "chat", keyMoved: true, claimed: true })).toBe("restore");
+    expect(pane({ from: "browser", to: "chat", keyMoved: true, claimed: true, open: false })).toBe("restore");
   });
 
   it("does not hide when the setting is off", () => {

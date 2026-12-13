@@ -11,7 +11,7 @@ import type { ViewTab } from "@/components/layout/ViewTabs";
 /// key is on screen on Chat, and a hide fires only on a key that stayed put — a
 /// session reached already on Diff, pane open, is the reader returning to it
 /// rather than arriving.
-export type SidebarMove = "hide" | "restore" | null;
+export type SidebarMove = "hide" | "restore" | "forget" | null;
 
 export function panelMove({
   from,
@@ -30,6 +30,8 @@ export function panelMove({
   /// Leaving Chat is what closed this key's pane.
   claimed: boolean;
 }): SidebarMove {
+  // A manual pick supersedes the auto-hidden tab, even if the reader hides the pane again.
+  if (claimed && open) return "forget";
   if (to === "chat") return claimed ? "restore" : null;
   return enabled && open && from === "chat" && !keyMoved ? "hide" : null;
 }
