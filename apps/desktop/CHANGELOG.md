@@ -33,6 +33,17 @@ reads:
   roadmap's vote store from `apps/web/.env.local` (`vercel env pull`) and
   freezes the counts here.
 
+## 1.0.0 · 2026-12-13 · notify
+
+### New
+
+- **Carbon for Mac and the CLI are stable.** Both ship as 1.0.0. The Mac app includes the CLI. On a standalone machine, run `carbon update`.
+- **Beta updates are optional.** Everyone starts on stable. Turn on Beta updates in Settings → About to get early builds. Turn it off to wait for the next stable release without downgrading.
+
+### Contributors
+
+@matthieu-pm
+
 ## 0.33.7 · 2026-12-12 · beta · notify
 
 ### New

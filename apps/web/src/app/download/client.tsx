@@ -2,14 +2,13 @@
 
 import { useEffect, useState } from "react";
 import { AppleGlyph } from "@/components/AppleGlyph";
-import { RELEASE_REPO } from "@/lib/links";
 import { LINUX_ARCHES, LINUX_BETA, LINUX_FORMATS, type LinuxDownloads } from "@/lib/linux-download";
 
 type Platform = "macos" | "linux" | "windows";
 
 const ARCH_LABEL = { x86_64: "Intel / AMD · x86_64", aarch64: "ARM64 · aarch64" } as const;
 const FORMAT_LABEL = { appimage: "AppImage", deb: ".deb", rpm: ".rpm" } as const;
-const WINDOWS_BETA = `${RELEASE_REPO}/releases/download/windows-v0.33.7-beta.1`;
+const WINDOWS_BETA = `https://github.com/matthieu-pm/carbonhq/releases/download/windows-v0.33.7-beta.1`;
 
 const primary =
   "inline-flex h-10 items-center justify-center gap-2 self-start rounded-[6px] bg-white px-4 text-[14px] leading-5 font-medium text-[#0B0B0F] shadow-[inset_0_-1px_0_#4D4C4C,0_1px_2px_#00000040] transition-opacity hover:opacity-90 light:bg-[#0A0A0A] light:text-white light:shadow-[inset_0_-1px_0_#000,0_1px_2px_#00000040] [&>svg]:-mt-0.5";
@@ -18,7 +17,7 @@ const secondary =
 
 /// Three platforms side by side, the reader's own marked. Architecture stays an explicit
 /// choice: browser user agents often hide ARM hardware.
-export function PlatformDownloads({ macos, macosBeta, linux }: { macos: string; macosBeta: boolean; linux: LinuxDownloads }) {
+export function PlatformDownloads({ macos, linux }: { macos: string; linux: LinuxDownloads }) {
   const linuxBeta = Object.keys(linux).length === 0;
   const packages = linuxBeta ? LINUX_BETA : linux;
   const [platform, setPlatform] = useState<Platform | null>(null);
@@ -32,7 +31,7 @@ export function PlatformDownloads({ macos, macosBeta, linux }: { macos: string; 
   return (
     <div className="mt-10 font-sans">
       <div className="grid divide-y divide-white/20 border-y border-white/20 bg-white/[0.04] md:grid-cols-3 md:divide-x md:divide-y-0 md:border-x light:divide-black/10 light:border-black/10 light:bg-white">
-        <Column name="macOS" beta={macosBeta} mine={platform === "macos"} note="Apple silicon and Intel">
+        <Column name="macOS" beta={false} mine={platform === "macos"} note="Apple silicon and Intel">
           <a href={macos} className={primary}>
             <AppleGlyph className="size-4" />
             Download for macOS

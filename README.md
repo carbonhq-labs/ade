@@ -46,6 +46,41 @@ Report bugs or request features in [GitHub Issues][issues].
 
 Carbon is licensed under the [Apache License 2.0](LICENSE).
 
+## Atoms
+
+Give an [Atom][atoms] a recurring job, like preparing release notes. It keeps
+its own chat, memory and routines, so it can remember your preferred format
+and delegate work to project sessions. Open **Activity** to review its tasks.
+
+## Canvas
+
+Open **Design → New canvas** to [design alongside an agent][design]. Draw a
+frame, add text and shapes, then use **Ask** to pin feedback to a layer or
+area. Carbon saves the editable design in your project’s `canvases/` folder.
+
+## Spaces
+
+Keep [Pages, slide decks and videos][spaces] together. Link one project brief
+to several projects and choose **Use in task** to share a specific revision
+with an agent. The conversation keeps that revision even as the brief changes.
+
+## Issues
+
+[Connect GitHub or Linear][trackers] to browse issues and save filtered views.
+Type `#` in a prompt to pick an issue. The linked issue stays in the session’s
+right panel while you work. You can also draft a new issue with an agent and
+review it before publishing.
+
+## Automations
+
+[Schedule a prompt][automations] to run in a fresh session in your project’s
+checkout. For example, run a link check every morning and review the results
+from **Automations**. You can pause the schedule or run it on demand.
+
+```bash
+carbon automation new "Run the link checker and list broken links" --schedule "daily 09:00"
+```
+
 ## Layout
 
 | Path                | What                                                   |
@@ -146,9 +181,13 @@ Handy's name and brand assets are not used here.
 [website]: https://carbonhq.sh/
 [docs]: https://carbonhq.sh/docs
 [changelog]: https://carbonhq.sh/changelog
-[releases]: https://github.com/matthieu-pm/carbonhq/releases
+[releases]: https://github.com/carbonhq-labs/ade/releases
 [agents]: https://carbonhq.sh/docs/using-carbon/agents
 [install]: https://carbonhq.sh/docs/get-started/install
 [server]: https://carbonhq.sh/docs/server
+[atoms]: https://carbonhq.sh/docs/using-carbon/atoms
 [design]: https://carbonhq.sh/docs/using-carbon/canvases
+[spaces]: https://carbonhq.sh/docs/using-carbon/spaces
+[trackers]: https://carbonhq.sh/docs/settings/issues
+[automations]: https://carbonhq.sh/docs/cli/automations
 [issues]: https://github.com/carbonhq-labs/ade/issues

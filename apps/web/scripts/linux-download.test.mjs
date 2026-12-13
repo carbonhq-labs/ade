@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { linuxDownloads } from "../src/lib/linux-download.ts";
 
 const version = "1.2.3";
-const url = `https://github.com/matthieu-pm/carbonhq/releases/download/v${version}/Carbon_${version}_x86_64.AppImage`;
+const url = `https://github.com/carbonhq-labs/ade/releases/download/v${version}/Carbon_${version}_x86_64.AppImage`;
 const entry = { url, signature: "signed-by-release" };
 function fixture({ platforms = { "linux-x86_64-appimage": entry }, assets, signature = entry.signature, status = 200, prerelease = false, releaseVersion = version } = {}) {
   const published = (name, url) => ({ name, browser_download_url: url, size: 100, state: "uploaded" });

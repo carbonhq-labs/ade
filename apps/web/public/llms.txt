@@ -8,7 +8,7 @@
 - Install and sign in to a supported agent CLI. Each agent uses its own provider account, subscription, or API key. Carbon itself is free under Apache License 2.0. Provider access and billing depend on the agent.
 - Git enables branch and worktree features. You can also attach a folder without Git. Sign in to the GitHub CLI (`gh`) for GitHub repository discovery and pull request features.
 - The five built-in integrations are Anthropic Claude Code, OpenAI Codex, pi, Vercel fx, and xAI Grok Build. Settings → Agents also lets you enable agents from the public Agent Client Protocol (ACP) registry or add a custom ACP executable. Model, effort, fast mode, permissions, and attachment support depend on the agent and model.
-- The Mac app currently updates from beta with no channel switch. Standalone Carbon CLI and server releases have stable and beta channels. Update provider agent CLIs separately.
+- The Mac app defaults to stable. Enable beta releases in Settings → About → Beta updates. Standalone Carbon CLI and server releases have stable and beta channels. Update provider agent CLIs separately.
 
 ### Projects, sessions, and review
 
@@ -57,7 +57,7 @@
 - [Changelog](https://carbonhq.sh/changelog): Published changes by release.
 - [Roadmap](https://carbonhq.sh/roadmap): Shipped and planned work by area.
 - [Source repository](https://github.com/carbonhq-labs/ade): Project source, build instructions, and contribution history.
-- [GitHub releases](https://github.com/matthieu-pm/carbonhq/releases): App and CLI releases and artifacts.
+- [GitHub releases](https://github.com/carbonhq-labs/ade/releases): App and CLI releases and artifacts.
 - [GitHub issues](https://github.com/carbonhq-labs/ade/issues): Project bug reports and feature requests.
 - [Apache License 2.0](https://github.com/carbonhq-labs/ade/blob/main/LICENSE): Carbon's software license.
 

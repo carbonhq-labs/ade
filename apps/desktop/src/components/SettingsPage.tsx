@@ -89,6 +89,7 @@ import { cn } from "@/lib/utils";
 import type {
   ExternalApp,
   Project,
+  UpdateChannel,
   UpdateStatus,
 } from "@/types/events";
 
@@ -139,6 +140,8 @@ export default function SettingsPage({
   updateBlocked,
   onCheckUpdates,
   onInstallUpdate,
+  updateChannel,
+  onBetaUpdatesChange,
   cwd,
 }: {
   open: boolean;
@@ -180,8 +183,8 @@ export default function SettingsPage({
   updateBlocked: boolean;
   onCheckUpdates: () => void;
   onInstallUpdate: () => void;
-  /// Owned by `useUpdater`, for the reason its own doc comment gives: a second
-  /// `useLocalStorage` here would write a value the checking effect never sees.
+  updateChannel: UpdateChannel;
+  onBetaUpdatesChange: (enabled: boolean) => void;
   /// Where the Accounts tab asks its questions: every probe runs here and the
   /// login terminal opens here, since a CLI resolves its own config against the
   /// directory it is started in.
@@ -285,6 +288,17 @@ export default function SettingsPage({
                 onInstall={onInstallUpdate}
               />
               <SettingRow
+                id="beta-updates"
+                label="Beta updates"
+                description="Get early releases before they’re fully tested."
+              >
+                <Switch
+                  id="beta-updates"
+                  checked={updateChannel === "beta"}
+                  onCheckedChange={onBetaUpdatesChange}
+                />
+              </SettingRow>
+              <SettingRow
                 id="changelog"
                 label="What's new"
                 description="Every release, with what changed in each."
@@ -304,7 +318,7 @@ export default function SettingsPage({
             </Section>
           </>
         ),
-        changelog: <ChangelogSettings />,
+        changelog: <ChangelogSettings channel={updateChannel} />,
       })}
     </SettingsTabs>
   );

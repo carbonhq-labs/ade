@@ -17,7 +17,7 @@
 
 set -eu
 
-REPO="matthieu-pm/carbonhq"
+REPO="carbonhq-labs/ade"
 INSTALL_DIR="${CARBON_INSTALL_DIR:-$HOME/.local/bin}"
 CHANNEL="${CARBON_CHANNEL:-stable}"
 
@@ -227,6 +227,10 @@ if [ -z "$VERSION" ] || [ "$VERSION" = "latest" ]; then
   fi
 fi
 
+# Explicit pins from before the repository move still live at their original URLs.
+case "$VERSION" in
+  cli-v0.*) REPO="matthieu-pm/carbonhq" ;;
+esac
 URL="https://github.com/$REPO/releases/download/$VERSION/carbon-$TARGET.tar.gz"
 
 TMP=$(mktemp -d)

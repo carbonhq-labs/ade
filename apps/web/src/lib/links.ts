@@ -1,6 +1,4 @@
 export const REPO = "https://github.com/carbonhq-labs/ade";
-// Published installers still live in the original release repository.
-export const RELEASE_REPO = "https://github.com/matthieu-pm/carbonhq";
 export const X_PROFILE = "https://x.com/carbonhq_";
 export const INSTAGRAM = "https://www.instagram.com/carbonhq/";
 export const LINKEDIN = "https://www.linkedin.com/company/carbonhq-global/";
