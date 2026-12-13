@@ -136,3 +136,10 @@ export function parseChangelog(md: string, mediaBase = MEDIA_BASE): Release[] {
   flush();
   return releases.filter((release) => release.version !== "Unreleased");
 }
+
+/// Installed 1.0.0 clients use only the beta flag to filter the shared feed.
+export function appChangelog(releases: Release[]): Release[] {
+  return releases.map((release) =>
+    release.version.startsWith("0.") ? { ...release, beta: true } : release,
+  );
+}
