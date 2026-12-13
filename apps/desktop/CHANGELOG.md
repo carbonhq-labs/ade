@@ -33,6 +33,29 @@ reads:
   roadmap's vote store from `apps/web/.env.local` (`vercel env pull`) and
   freezes the counts here.
 
+## 1.0.1 · 2026-12-13
+
+### New
+
+- **Start a task in an existing worktree.** Choose your machine and checkout above the prompt. You can also start a fresh Cloud machine from a branch you’ve pushed to GitHub.
+- **Turn a chat into an automation.** Right-click a chat and choose Automate this session. Review the draft, pick a schedule and save it.
+
+### Improved
+
+- **One project across machines.** The sidebar groups copies of the same Git remote and remembers which machine you used last.
+- Carbon asks before reading Claude Code and Codex session records for token counts. You can change this in Settings → Accounts.
+- Ask pins include the source file and line when Carbon can find them. The working indicator shows how long the turn has been running.
+- Run `carbon update` on standalone servers to use existing worktrees and draft automations remotely.
+
+### Fixed
+
+- Task activity no longer opens the tools panel on its own.
+- Multiple projects can share a source folder.
+
+### Contributors
+
+@matthieu-pm
+
 ## 1.0.0 · 2026-12-13 · notify
 
 ### New
