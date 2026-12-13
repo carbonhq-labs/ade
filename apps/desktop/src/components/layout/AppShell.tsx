@@ -1,3 +1,4 @@
+import WorkspaceBackdrop from "@/components/home/WorkspaceBackdrop";
 import { createPortal } from "react-dom";
 import { setBrowserSidebarRect } from "@/lib/browser";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
@@ -179,9 +180,10 @@ export default function AppShell({
             // Auto margins center the composer when it fits and collapse when
             // it does not, keeping the top reachable in a short window.
             <div
-              className="relative flex min-h-0 flex-1 flex-col items-center overflow-y-auto"
+              className="relative isolate flex min-h-0 flex-1 flex-col items-center overflow-y-auto"
               {...{ [DROP_ATTR]: EMPTY_VIEW }}
             >
+              {home && <WorkspaceBackdrop />}
               <div className="my-auto w-full shrink-0 py-8">
                 {footer}
                 {home && <ActivityPanel open={home.open}>{home.cards}</ActivityPanel>}

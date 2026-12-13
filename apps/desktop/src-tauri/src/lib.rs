@@ -266,9 +266,9 @@ async fn send_msg(
     branch: Option<&str>,
     use_worktree: bool,
     worktree_name: Option<&str>,
-    // A draft `carbon draft new --base` saved, opened and sent from the
-    // composer. `None` for everything else the composer sends.
+    // The selected starting ref, or a session id saved by `carbon draft new --base`.
     base_ref: Option<&str>,
+    existing_worktree: Option<&str>,
     is_new_session: bool,
     // Steer or queue, for a prompt sent while a turn runs. Optional so the iOS
     // app and older clients still send; absent keeps each harness's default.
@@ -310,6 +310,15 @@ async fn send_msg(
         _ => None,
     };
 
+    let checkout = match (existing_worktree, use_worktree) {
+        (Some(path), false) if is_new_session && worktree_name.is_none() && base_ref.is_none() =>
+            session::Checkout::Existing(path),
+        (Some(_), _) => fail!("An existing worktree is only valid for a new task without a base."),
+        (None, true) => session::Checkout::New { name: worktree_name, base: base_ref.as_deref() },
+        (None, false) if base_ref.is_some() => fail!("A base ref needs a new worktree."),
+        (None, false) => session::Checkout::Current,
+    };
+
     let canvas_target = canvas_prompt.as_ref().map(|canvas| serde_json::json!(&canvas.target).to_string());
     let prompt = canvas_prompt.as_ref().map_or(prompt, |canvas| canvas.text.as_str());
     let mut outcome = manager()
@@ -331,13 +340,7 @@ async fn send_msg(
             fast,
             cwd,
             branch,
-            use_worktree,
-            worktree_name,
-            // The composer offers no base ref of its own: a worktree session
-            // created there is one the reader is starting fresh, and the picker
-            // hides the branch list in worktree mode because `-w` would not
-            // honour it. Only a draft carrying one hands it through.
-            base_ref.as_deref(),
+            checkout,
             is_new_session,
             // The composer never has a parent, and its prompts are the user's
             // own; only the orchestration socket sets either — or hides one.
@@ -658,7 +661,11 @@ async fn worktree_disposition(session_id: &str) -> Result<git::WorktreeDispositi
 
     let path = store::worktree_path(&item.project_path, item.worktree_name.as_deref().unwrap());
 
-    Ok(git::worktree_disposition(&path, &item.project_path).await)
+    let mut disposition = git::worktree_disposition(&path, &item.project_path).await;
+    if disposition.locked_by.is_none() && session::shared_worktree(&item).await? {
+        disposition.locked_by = Some("Another task is using this worktree.".into());
+    }
+    Ok(disposition)
 }
 
 /// Deletes the session's worktree and its branch, and moves the session to its

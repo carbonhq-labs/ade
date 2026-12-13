@@ -80,6 +80,45 @@ pub async fn checkout_roots(cwd: &str) -> Vec<PathBuf> {
     roots
 }
 
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct ExistingWorktree {
+    pub path: String,
+    pub branch: Option<String>,
+}
+
+/// Git reports the main checkout first. A prunable record can still name a directory on disk.
+pub async fn list_worktrees(cwd: &str) -> Result<Vec<ExistingWorktree>, Fail> {
+    let raw = exec(cwd, &[], &["worktree", "list", "--porcelain", "-z"]).await?;
+    let mut trees = Vec::new();
+    for record in raw.split("\0\0").skip(1) {
+        let mut fields = record.split('\0');
+        let Some(path) = fields.next().and_then(|line| line.strip_prefix("worktree ")) else { continue };
+        if fields.clone().any(|f| f == "bare" || f.starts_with("prunable"))
+            || !Path::new(path).join(".git").is_file() || same_path(Path::new(path), Path::new(cwd)) {
+            continue;
+        }
+        let branch = fields.find_map(|f| f.strip_prefix("branch refs/heads/")).map(str::to_owned);
+        trees.push(ExistingWorktree { path: path.into(), branch });
+    }
+    Ok(trees)
+}
+
+/// Recheck the selection at launch, including drafts restored after a checkout was replaced.
+pub async fn check_worktree(project: &str, path: &str, branch: Option<&str>) -> Result<()> {
+    let valid = list_worktrees(project).await?.into_iter()
+        .any(|tree| tree.path == path && tree.branch.as_deref() == branch);
+    if !valid {
+        bail!("The selected worktree changed or is no longer available. Choose a worktree again.");
+    }
+    let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    let root = exec(project, &[], &common).await?;
+    let tree = exec(path, &[], &common).await?;
+    if !same_path(Path::new(root.trim_end()), Path::new(tree.trim_end())) {
+        bail!("The selected worktree no longer belongs to this project.");
+    }
+    Ok(())
+}
+
 /// [`git`]'s stdout trimmed, and `None` where that leaves nothing.
 async fn git_line(cwd: &str, args: &[&str]) -> Option<String> {
     let out = git(cwd, args).await?;
@@ -2282,6 +2321,28 @@ mod tests {
         }
 
         path
+    }
+
+    #[tokio::test]
+    async fn existing_worktrees_are_checked_against_git_at_launch() {
+        let repo = scratch_repo().await;
+        let at = repo.to_str().unwrap();
+        let tree = scratch_worktree(&repo, "shared", None).await;
+        let other = repo.join("detached tree");
+        run(at, &["worktree", "add", "--detach", other.to_str().unwrap()]).await.unwrap();
+        let listed = list_worktrees(at).await.unwrap();
+        assert_eq!(listed.len(), 2);
+        let pick = listed.iter().find(|w| w.branch.is_some()).unwrap();
+        assert!(same_path(&tree, Path::new(&pick.path)));
+        assert_eq!(pick.branch.as_deref(), Some("worktree-shared"));
+        check_worktree(at, &pick.path, pick.branch.as_deref()).await.unwrap();
+        assert!(check_worktree(at, &pick.path, Some("wrong")).await.is_err());
+        assert!(check_worktree(at, at, None).await.is_err());
+        let detached = listed.iter().find(|w| w.branch.is_none()).unwrap();
+        check_worktree(at, &detached.path, None).await.unwrap();
+        std::fs::remove_dir_all(other).unwrap();
+        assert!(check_worktree(at, &detached.path, None).await.is_err());
+        std::fs::remove_dir_all(repo).unwrap();
     }
 
     /// The whole point of the function: the tree holds the commits of the ref

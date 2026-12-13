@@ -47,6 +47,8 @@ pub struct StoredDraft {
     pub permission_mode: ApprovalPolicy,
     pub fast: bool,
     pub use_worktree: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_worktree: Option<crate::git::ExistingWorktree>,
     /// Where the worktree starts, from `carbon draft new --base`: a session id,
     /// branch or ref, resolved when the draft starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]

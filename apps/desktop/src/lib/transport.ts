@@ -91,6 +91,7 @@ function qualifyRecord(value: unknown, server: ServerId): unknown {
 /// Commands whose answer names project or session paths. A remote answer to one
 /// is qualified before any caller sees it.
 const QUALIFIED = new Set([
+  "list_worktrees",
   "list_projects",
   "add_project",
   "github_repos",

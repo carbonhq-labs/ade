@@ -9,6 +9,7 @@ const row = "flex h-[27px] w-full cursor-pointer items-center gap-[7px] rounded-
 const action = cn(row, "hover:bg-foreground/[0.065] focus-visible:bg-foreground/[0.065]");
 
 type Props<T extends Item> = {
+  workspace?: boolean;
   icon: (item: T) => React.ReactNode;
   items: T[];
   current: T | null;
@@ -16,7 +17,7 @@ type Props<T extends Item> = {
   onCreate: (name: string) => void;
 };
 
-export default function ProjectMenu<T extends Item>({ items, current, icon, onPick, onCreate }: Props<T>) {
+export default function ProjectMenu<T extends Item>({ items, current, icon, onPick, onCreate, workspace }: Props<T>) {
   const id = useId();
   const activeRow = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
@@ -30,7 +31,7 @@ export default function ProjectMenu<T extends Item>({ items, current, icon, onPi
 
   return (
     <Popover.Portal>
-      <Popover.Content side="top" align="start" sideOffset={0} collisionPadding={8} aria-label="Project"
+      <Popover.Content side="top" align="start" sideOffset={workspace ? 4 : 0} data-workspace={workspace || undefined} collisionPadding={8} aria-label="Project"
         onCloseAutoFocus={(event) => {
           // Switching menus already moved focus to the machine picker.
           if (document.activeElement !== document.body) event.preventDefault();

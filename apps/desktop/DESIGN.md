@@ -223,9 +223,9 @@ Hover delay symmetric (150ms): keep cursor merely passing through from popping r
 
 ## New task home
 
-**The new task page is a home: headline, composer, then five cards.** A bare composer in an empty window said nothing about what was going on. The cards are Activity, Recent sessions, Usage, Pull requests and This week ([HomeCards](src/components/home/HomeCards.tsx)). **They draw with no sessions in scope too, each in its empty state.** Hiding them was the first version, on the reasoning that five empty cards under a first prompt are chrome about work that has not happened. It read as the page breaking instead: switch to an empty profile or filter to an empty project and the home turned back into a bare composer, with nothing saying why.
+**Workspace is the main new-task composer.** [WorkspaceBar](src/components/composer/WorkspaceBar.tsx) puts the project, machine, checkout and branch above the prompt. Choosing an existing worktree keeps its branch in place. “Ask Carbon to set up” adds an editable prompt for `carbon.json`. Activity opens the [home cards](src/components/home/HomeCards.tsx) below the composer.
 
-**The headline asks where the task will run: Carbon's mark over "What should we build in <project>?"** ([NewTaskHeading](src/components/home/NewTaskHeading.tsx)). The project's name opens the composer's own project menu, so the place a task lands is named and changed where the eye starts. The "Carbon" wordmark stood there first and said nothing the window's title did not. With no project the question has nothing to name, so it reads "Build what's next".
+**A monochrome halftone fades from the top of the new-task page.** [WorkspaceBackdrop](src/components/home/WorkspaceBackdrop.tsx) draws dots in the theme foreground. Their sizes change slowly and stay fixed with reduced motion.
 
 **Every figure is one the app already holds.** Session index, the sidebar's PR marks, subscription usage. So what is absent is absent on purpose: no lines changed, no merged-PR count, since neither is recorded anywhere and a number guessed from partial marks is worse than no number.
 
@@ -235,7 +235,7 @@ Hover delay symmetric (150ms): keep cursor merely passing through from popping r
 
 **The composer is the narrower block, the grid the wider one.** `max-w-3xl` over `max-w-5xl`, both centred. Same width read as one tall form; the step in is what makes the composer the page's subject and the cards its footnotes. The grid is a container query, not a media query: sidebar and panel both take width from the column, and the window knows about neither.
 
-**The new-task composer takes the cards' surface: `--card`, `--hairline`, `--shadow-card`.** It shipped on `--composer` first, the float veil and blur it wears in a session, on the reading that it is the one thing floating on the page. It is not: nothing scrolls under it here, so it sits *in* the page as the cards do, and one float veil above five card veils read as a sixth card in the wrong colour. The session composer keeps `--composer`, where a transcript does pass under it.
+**Workspace uses a rounded card and pill-shaped menu rows.** The card mixes `--surface-card` with `--background` and uses `--shadow-surface`. Menu labels use `--text-ui` (13px by default) in 27px rows. Session and floating composers keep their own layout.
 
 **The heatmap is `--primary` at four strengths, not green.** `--accent-add` means added line, open PR, unread session; a contribution-graph green would be a fourth meaning. Primary is near-white on dark palettes and the palette's own mark on Default light, so the map follows the theme. Empty days are `foreground/7`, days after today are not drawn. Levels are against the busiest day *shown*, so one large day does not flatten a quiet half-year into a single shade more than it has to.
 

@@ -3,11 +3,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { ApprovalPolicy, Effort, Harness, ModelId } from "@/types/events";
 
+export type ExistingWorktree = { path: string; branch: string | null };
+
 /// A task written and saved but not started: the prompt plus the composer picks
 /// it will start with. Stored whole in `~/.carbon/drafts.json`, which Rust keeps
 /// untyped — this is the only statement of the shape.
 ///
-/// No branch: picking one checks it out, so restoring it would move the tree.
+/// An existing worktree records its branch for validation. Restoring never checks it out.
 export type Draft = {
   id: string;
   prompt: string;
@@ -18,6 +20,7 @@ export type Draft = {
   permissionMode: ApprovalPolicy;
   fast: boolean;
   useWorktree: boolean;
+  existingWorktree?: ExistingWorktree;
   /// A worktree base can also be a session ID from `carbon draft new --base`.
   base?: string | null;
   created: string;
