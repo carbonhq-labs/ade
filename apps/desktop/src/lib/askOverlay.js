@@ -156,9 +156,12 @@ function mountAsk(surface) {
   let pendingShot = null;
   let sendAfterRequest = false;
   /// Source reads still running, by annotation id. Send and close wait a
-  /// moment for them, since a dev server answers its source maps quickly.
+  /// moment for the saved ones' reads, since a dev server answers its source
+  /// maps quickly. `finished` is set once the last line is said, so a read
+  /// outliving that wait never overwrites a note edited since.
   const sourcing = new Map();
   let sending = false;
+  let finished = false;
 
   const inUi = (ev) => ev.composedPath().includes(host);
   const currentUrl = () => surface?.url ?? location.href;
@@ -349,7 +352,7 @@ function mountAsk(surface) {
   function track(id, node) {
     const job = sourceOf(node).catch(() => null).then((source) => {
       sourcing.delete(id);
-      if (!source) return;
+      if (!source || finished) return;
       if (draft?.id === id) draft.source = source;
       const item = items.find((i) => i.id === id);
       if (item) {
@@ -360,7 +363,22 @@ function mountAsk(surface) {
     sourcing.set(id, job);
   }
 
-  const sourced = () => Promise.race([Promise.all(sourcing.values()), new Promise((r) => setTimeout(r, 3000))]);
+  const sourced = () => {
+    const saved = [...sourcing].filter(([id]) => items.some((i) => i.id === id)).map(([, job]) => job);
+    return saved.length ? Promise.race([Promise.all(saved), new Promise((r) => setTimeout(r, 3000))]) : null;
+  };
+  /// Takes the overlay down and tells Carbon Ask is off at once, then says
+  /// `last` once the saved pins' sources have landed.
+  async function finish(last) {
+    stop();
+    const waiting = sourced();
+    if (waiting) {
+      say({ type: "closing" });
+      await waiting;
+    }
+    finished = true;
+    say(last);
+  }
 
   function shown(id) {
     if (capturing !== id) return;
@@ -523,9 +541,7 @@ function mountAsk(surface) {
       return;
     }
     sending = true;
-    if (sourcing.size) await sourced();
-    say({ type: "send" });
-    stop();
+    await finish({ type: "send" });
   }
   sendButton.addEventListener("click", send);
   closeButton.addEventListener("click", () => close());
@@ -599,8 +615,7 @@ function mountAsk(surface) {
     if (shot && items.some((item) => item.id === shot.id)) shot.request();
     // Carbon stops listening at this close line, so a source still on its
     // way must be saved before it.
-    if (sourcing.size) await sourced();
-    say({ type: "close" });
+    await finish({ type: "close" });
   }
 
   const api = { stop, close, shot: shown, render };
@@ -627,10 +642,12 @@ function* ancestors(node) {
 }
 
 function located(file, line, column, components = []) {
-  if (!file || !SOURCE_FILE.test(file.replace(/[?#].*$/, ""))) return null;
-  const n = (v) => (v != null && /^\d+$/.test(String(v)) && Number(v) > 0 ? Number(v) : null);
+  file = typeof file === "string" ? file.replace(/[?#].*$/, "") : "";
+  if (!SOURCE_FILE.test(file)) return null;
+  const n = (v) => (v != null && /^\d{1,7}$/.test(String(v)) && Number(v) > 0 ? Number(v) : null);
   const at = n(line);
-  return { file, line: at, column: at ? n(column) : null, components: components.filter(Boolean).slice(0, 4) };
+  const names = components.filter((c) => typeof c === "string" && c).map((c) => c.slice(0, 100)).slice(0, 4);
+  return { file, line: at, column: at ? n(column) : null, components: names };
 }
 
 /// Inspector plugins write the location onto the element itself.
@@ -688,10 +705,10 @@ function ownerNames(owner) {
   return names;
 }
 
-function reactName(type) {
-  if (!type || typeof type === "string") return "";
-  if (typeof type === "function") return type.displayName || type.name || "";
-  return type.displayName || reactName(type.render) || reactName(type.type);
+function reactName(type, depth = 0) {
+  if (!type || typeof type === "string" || depth > 5) return "";
+  const own = [type.displayName, typeof type === "function" ? type.name : null].find((n) => typeof n === "string" && n);
+  return own || (typeof type === "object" ? reactName(type.render, depth + 1) || reactName(type.type, depth + 1) : "");
 }
 
 /// `_debugSource` as given, unless its line does not open this element's tag
@@ -851,7 +868,10 @@ function sourcePath(map, index, base) {
   const bundler = /^(?:webpack:\/\/[^/]*|turbopack:\/\/\/?\[project\])\/(?:\.\/)?(.*)$/.exec(raw);
   if (bundler) return bundler[1].replace(/\?.*$/, "");
   if (raw.startsWith("file://")) return decodeURIComponent(new URL(raw).pathname);
-  if (raw.startsWith("/") && !/^\/(?:src|app|pages|@fs)\//.test(raw)) return raw;
+  if (raw.startsWith("/@fs/")) return raw.slice(4);
+  // Disk path or server path, the text cannot say; Carbon decides against
+  // the repository's checkouts.
+  if (raw.startsWith("/")) return raw;
   const root = map.sourceRoot ? map.sourceRoot.replace(/\/?$/, "/") : "";
   let url;
   try { url = new URL(root + raw, base); } catch { return null; }
@@ -870,18 +890,18 @@ function fromVue(node) {
   for (const e of ancestors(node)) {
     if (e.__vueParentComponent) {
       let c = e.__vueParentComponent;
-      while (c && (!c.type?.__file || vendored(c.type.__file))) c = c.parent;
-      if (!c) return null;
+      for (let hops = 0; c && hops < 30 && (!c.type?.__file || vendored(c.type.__file)); hops++) c = c.parent;
+      if (!c?.type?.__file || vendored(c.type.__file)) return null;
       const names = [];
-      for (let p = c; p && names.length < 4; p = p.parent) names.push(vueName(p.type?.name || p.type?.__name, p.type?.__file));
+      for (let p = c, hops = 0; p && names.length < 4 && hops < 30; p = p.parent, hops++) names.push(vueName(p.type?.name || p.type?.__name, p.type?.__file));
       return located(c.type.__file, null, null, names);
     }
     if (e.__vue__) {
       let c = e.__vue__;
-      while (c && (!c.$options?.__file || vendored(c.$options.__file))) c = c.$parent;
-      if (!c) return null;
+      for (let hops = 0; c && hops < 30 && (!c.$options?.__file || vendored(c.$options.__file)); hops++) c = c.$parent;
+      if (!c?.$options?.__file || vendored(c.$options.__file)) return null;
       const names = [];
-      for (let p = c; p && names.length < 4; p = p.$parent) names.push(vueName(p.$options?.name || p.$options?._componentTag, p.$options?.__file));
+      for (let p = c, hops = 0; p && names.length < 4 && hops < 30; p = p.$parent, hops++) names.push(vueName(p.$options?.name || p.$options?._componentTag, p.$options?.__file));
       return located(c.$options.__file, null, null, names);
     }
   }
@@ -898,7 +918,7 @@ function fromSvelte(node) {
     if (!meta?.loc?.file || vendored(meta.loc.file)) continue;
     const { file, line, column, char } = meta.loc;
     const names = [];
-    for (let p = meta.parent; p && names.length < 4; p = p.parent) if (p.type === "component" && p.componentTag) names.push(p.componentTag);
+    for (let p = meta.parent, hops = 0; p && names.length < 4 && hops < 30; p = p.parent, hops++) if (p.type === "component" && p.componentTag) names.push(p.componentTag);
     return located(file, char === undefined ? line : line + 1, column + 1, names);
   }
   return null;

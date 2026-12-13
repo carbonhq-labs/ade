@@ -752,43 +752,37 @@ pub async fn prepare_annotations(
 }
 
 /// `file` from the root of the session's repository, or `None` to leave it
-/// as the page gave it. An absolute path counts when its checkout shares a
-/// repository with `cwd`: the dev server may run from the main checkout
-/// while the agent works in a worktree, and the path would send it to edit
-/// the other copy. A relative one is from the dev server's root, and counts
-/// when exactly one tracked file ends with it.
+/// as the page gave it. Decided on the path's text alone, never by looking at
+/// where it points, since the page chose it.
+///
+/// An absolute path counts when it lies in one of the repository's checkouts:
+/// the dev server may run from the main checkout while the agent works in a
+/// worktree, and the path would send it to edit the other copy. Any other
+/// path is from the dev server's root, and counts when exactly one file in
+/// the repository ends with it, since a monorepo app's root is not the
+/// repository's.
 async fn repo_relative(file: &str, cwd: &Path) -> Option<String> {
     let path = Path::new(file.strip_prefix("file://").unwrap_or(file));
-    let ours = cwd.ancestors().find(|dir| dir.join(".git").exists())?;
-    if path.is_absolute() {
-        let checkout = path.ancestors().skip(1).find(|dir| dir.join(".git").exists())?;
-        if common_git_dir(checkout)? != common_git_dir(ours)? {
-            return None;
+    let plain = |p: &Path| p.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    let cwd = cwd.to_string_lossy();
+    let suffix = match path.strip_prefix("/") {
+        Ok(rest) => {
+            let roots = crate::git::checkout_roots(&cwd).await;
+            let inside = roots.iter().filter_map(|root| path.strip_prefix(root).ok()).min_by_key(|rest| rest.as_os_str().len());
+            if let Some(inside) = inside {
+                return plain(inside).then(|| inside.to_string_lossy().into_owned());
+            }
+            rest
         }
-        return Some(path.strip_prefix(checkout).ok()?.to_string_lossy().into_owned());
-    }
-    if path.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        Err(_) => path,
+    };
+    if suffix.as_os_str().is_empty() || !plain(suffix) {
         return None;
     }
-    let found = crate::git::tracked_ending_with(&ours.to_string_lossy(), file).await;
+    let found = crate::git::tracked_ending_with(&cwd, &suffix.to_string_lossy()).await;
     match found.as_slice() {
         [only] => Some(only.clone()),
         _ => None,
-    }
-}
-
-/// The repository a checkout belongs to: `.git` itself, or for a worktree,
-/// the directory its `.git` file's `gitdir` names through `commondir`.
-fn common_git_dir(checkout: &Path) -> Option<PathBuf> {
-    let dot_git = checkout.join(".git");
-    if dot_git.is_dir() {
-        return dot_git.canonicalize().ok();
-    }
-    let pointer = std::fs::read_to_string(&dot_git).ok()?;
-    let gitdir = checkout.join(pointer.strip_prefix("gitdir:")?.trim());
-    match std::fs::read_to_string(gitdir.join("commondir")) {
-        Ok(common) => gitdir.join(common.trim()).canonicalize().ok(),
-        Err(_) => gitdir.canonicalize().ok(),
     }
 }
 
@@ -1021,49 +1015,59 @@ mod tests {
         assert_eq!(page, AnnotationTarget::Page);
     }
 
-    /// A path into the main checkout reaches a worktree session relative,
-    /// a path into another repository stays whole, and so does one already
-    /// relative.
-    #[tokio::test]
-    async fn source_paths_are_relative_to_the_sessions_repository() {
+    /// A repository with a worktree, its files committed: `apps/web/src/Hero.tsx`,
+    /// a bracketed route, and `Same.tsx` twice.
+    fn repo_with_worktree() -> (PathBuf, PathBuf) {
         let root = std::env::temp_dir().join(format!("carbon-source-{}", Uuid::now_v7()));
         let main = root.join("proj");
-        let tree = main.join(".claude/worktrees/x");
-        let other = root.join("other");
-        for dir in [main.join(".git/worktrees/x"), tree.join("src"), other.join(".git"), main.join("src")] {
-            std::fs::create_dir_all(dir).unwrap();
+        for file in ["apps/web/src/Hero.tsx", "apps/web/app/[slug]/page.tsx", "a/src/Same.tsx", "b/src/Same.tsx"] {
+            std::fs::create_dir_all(main.join(file).parent().unwrap()).unwrap();
+            std::fs::write(main.join(file), "").unwrap();
         }
-        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/x").display())).unwrap();
-        std::fs::write(main.join(".git/worktrees/x/commondir"), "../..\n").unwrap();
-
-        let hero = main.join("src/Hero.tsx");
-        assert_eq!(repo_relative(hero.to_str().unwrap(), &tree.join("src")).await.as_deref(), Some("src/Hero.tsx"));
-        assert_eq!(repo_relative(&format!("file://{}", hero.display()), &main).await.as_deref(), Some("src/Hero.tsx"));
-        let ours = tree.join("src/App.tsx");
-        assert_eq!(repo_relative(ours.to_str().unwrap(), &main).await.as_deref(), Some("src/App.tsx"));
-        assert_eq!(repo_relative(other.join("a.ts").to_str().unwrap(), &tree).await, None);
-        std::fs::remove_dir_all(root).unwrap();
+        let git = |at: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git").args(args).current_dir(at).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&main, &["init", "-q"]);
+        git(&main, &["add", "-A"]);
+        git(&main, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]);
+        let tree = root.join("tree");
+        git(&main, &["worktree", "add", "-q", tree.to_str().unwrap()]);
+        (main, tree)
     }
 
-    /// A path from a dev server's root is placed by the one tracked file it
-    /// ends with, and left alone where none or several do.
+    /// A path into the main checkout reaches a worktree session relative, and
+    /// the reverse; a path in no checkout of it is read as server-relative;
+    /// one that climbs out is left alone.
     #[tokio::test]
-    async fn server_relative_source_paths_find_their_tracked_file() {
-        let repo = std::env::temp_dir().join(format!("carbon-source-{}", Uuid::now_v7()));
-        for file in ["apps/web/src/Hero.tsx", "apps/web/app/[slug]/page.tsx", "a/src/Same.tsx", "b/src/Same.tsx"] {
-            std::fs::create_dir_all(repo.join(file).parent().unwrap()).unwrap();
-            std::fs::write(repo.join(file), "").unwrap();
-        }
-        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&repo).output().unwrap().status.success());
-        git(&["init", "-q"]);
-        git(&["add", "-A"]);
+    async fn absolute_source_paths_are_relative_to_the_sessions_repository() {
+        let (main, tree) = repo_with_worktree();
+        let hero = main.join("apps/web/src/Hero.tsx");
+        assert_eq!(repo_relative(hero.to_str().unwrap(), &tree).await.as_deref(), Some("apps/web/src/Hero.tsx"));
+        let real = std::fs::canonicalize(&hero).unwrap();
+        assert_eq!(repo_relative(&format!("file://{}", real.display()), &tree).await.as_deref(), Some("apps/web/src/Hero.tsx"));
+        let ours = tree.join("apps/web/src/Hero.tsx");
+        assert_eq!(repo_relative(ours.to_str().unwrap(), &main).await.as_deref(), Some("apps/web/src/Hero.tsx"));
+        assert_eq!(repo_relative("/src/Hero.tsx", &tree).await.as_deref(), Some("apps/web/src/Hero.tsx"));
+        assert_eq!(repo_relative("/elsewhere/repo/x.ts", &tree).await, None);
+        let climbing = format!("{}/apps/../../x.ts", main.display());
+        assert_eq!(repo_relative(&climbing, &tree).await, None);
+        std::fs::remove_dir_all(main.parent().unwrap()).unwrap();
+    }
 
-        assert_eq!(repo_relative("src/Hero.tsx", &repo).await.as_deref(), Some("apps/web/src/Hero.tsx"));
-        assert_eq!(repo_relative("app/[slug]/page.tsx", &repo.join("a")).await.as_deref(), Some("apps/web/app/[slug]/page.tsx"));
-        assert_eq!(repo_relative("src/Same.tsx", &repo).await, None);
-        assert_eq!(repo_relative("src/Missing.tsx", &repo).await, None);
-        assert_eq!(repo_relative("../src/Hero.tsx", &repo).await, None);
-        std::fs::remove_dir_all(repo).unwrap();
+    /// A path from a dev server's root is placed by the one file it ends
+    /// with, an untracked one included, and left alone where none or several do.
+    #[tokio::test]
+    async fn server_relative_source_paths_find_their_file() {
+        let (main, tree) = repo_with_worktree();
+        assert_eq!(repo_relative("src/Hero.tsx", &main).await.as_deref(), Some("apps/web/src/Hero.tsx"));
+        assert_eq!(repo_relative("app/[slug]/page.tsx", &tree).await.as_deref(), Some("apps/web/app/[slug]/page.tsx"));
+        assert_eq!(repo_relative("src/Same.tsx", &main).await, None);
+        assert_eq!(repo_relative("src/Missing.tsx", &main).await, None);
+        assert_eq!(repo_relative("../src/Hero.tsx", &main).await, None);
+        std::fs::write(main.join("apps/web/src/New.tsx"), "").unwrap();
+        assert_eq!(repo_relative("src/New.tsx", &main).await.as_deref(), Some("apps/web/src/New.tsx"));
+        std::fs::remove_dir_all(main.parent().unwrap()).unwrap();
     }
 }
 

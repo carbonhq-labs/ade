@@ -54,6 +54,7 @@ test("names sources the way each bundler writes them", () => {
   expect(path("Hero.jsx")).toBe("src/Hero.jsx");
   expect(path("Hero.jsx", { file: "/Users/me/app/src/Hero.jsx" })).toBe("/Users/me/app/src/Hero.jsx");
   expect(path("/@fs/Users/me/lib/Card.tsx")).toBe("/Users/me/lib/Card.tsx");
+  expect(path("/components/Hero.tsx")).toBe("/components/Hero.tsx");
   expect(path("webpack://_N_E/./app/page.tsx?abc")).toBe("app/page.tsx");
   expect(path("turbopack:///[project]/app/[slug]/page.tsx")).toBe("app/[slug]/page.tsx");
   expect(path("file:///Users/me/app/a%20b.tsx")).toBe("/Users/me/app/a b.tsx");
@@ -77,6 +78,13 @@ test("reads each inspector plugin's attribute, from the nearest ancestor carryin
     .toEqual({ file: "/repo/src/pages/index.astro", line: 8, column: 3, components: [] });
   expect(fromAttributes(inner({ "data-locatorjs": "/repo/src/App.tsx:3:4" })))
     .toEqual({ file: "/repo/src/App.tsx", line: 3, column: 5, components: [] });
+});
+
+test("drops a query, and anything but short string names", () => {
+  expect(fromAttributes(element({ "data-v-inspector": "src/Hero.vue?vue&type=template:4:5" })))
+    .toEqual({ file: "src/Hero.vue", line: 4, column: 5, components: [] });
+  expect(fromAttributes(element({ "data-source": "src/Hero.tsx:99999999999:1" })))
+    .toEqual({ file: "src/Hero.tsx", line: null, column: null, components: [] });
 });
 
 test("an attribute that does not name a source file is not a location", () => {

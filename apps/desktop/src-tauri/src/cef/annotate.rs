@@ -60,7 +60,7 @@ struct Item {
     title: String,
     target: AnnotationTarget,
     rect: AnnotationRect,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "crate::events::lenient_source", skip_serializing_if = "Option::is_none")]
     source: Option<AnnotationSource>,
     /// The selection and its marker in page coordinates, for drawing it
     /// again after a reload.
@@ -108,6 +108,9 @@ enum Line {
     Remove { id: u32 },
     Clear,
     Bar { at: Point },
+    /// The overlay is gone and a `send` or `close` follows once its source
+    /// reads land. Ask is off from here, so a reload must not bring it back.
+    Closing,
     Send,
     Close,
 }
@@ -227,6 +230,13 @@ pub(super) fn receive(tab: i32, rest: &str) {
             state.crops.clear();
         }
         Line::Bar { at } => state.bar = Some(at),
+        Line::Closing => {
+            if state.mode == Mode::Active {
+                state.mode = Mode::Pausing { reopen: false };
+                drop(guard);
+                if let Some(session) = session_of(tab) { emit(session, None); }
+            }
+        }
         Line::Send => {
             let Some(mut state) = guard.as_mut().and_then(|m| m.remove(&tab)) else { return };
             drop(guard);
@@ -362,6 +372,30 @@ mod tests {
             assert_eq!((source.file.as_str(), source.line, source.components.len()), ("src/Hero.tsx", Some(11), 4));
             assert_eq!(state.crops.keys().copied().collect::<Vec<_>>(), [1]);
         }
+        forget(TAB, "test");
+    }
+
+    /// A source the page got wrong costs the source, never the note.
+    #[test]
+    fn a_malformed_source_keeps_its_note() {
+        const TAB: i32 = -2;
+        start(TAB);
+        let rect = json!({"x": 0, "y": 0, "width": 4, "height": 4});
+        receive(TAB, &json!({
+            "type": "save", "item": { "id": 7, "note": "Still here", "url": "https://example.com",
+                "target": {"kind": "region"}, "rect": rect, "area": rect, "marker": {"x": 0, "y": 0},
+                "source": { "file": "src/Hero.tsx", "line": 1e10, "components": [{}] } }
+        }).to_string());
+        receive(TAB, r#"{"type":"closing"}"#);
+        {
+            let guard = ANNOTATING.lock().unwrap();
+            let state = &guard.as_ref().unwrap()[&TAB];
+            assert_eq!(state.items[0].note, "Still here");
+            assert!(state.items[0].source.is_none());
+            assert!(state.mode == Mode::Pausing { reopen: false }, "closing turns Ask off before the final line");
+        }
+        receive(TAB, r#"{"type":"close"}"#);
+        assert!(!active(TAB));
         forget(TAB, "test");
     }
 

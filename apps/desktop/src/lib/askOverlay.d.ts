@@ -9,7 +9,7 @@ type Message =
   | { type: "save"; item: AskItem }
   | { type: "remove"; id: number }
   | { type: "bar"; at: Point }
-  | { type: "clear" | "send" | "close" };
+  | { type: "clear" | "closing" | "send" | "close" };
 
 export default function mountAsk(surface: {
   board: HTMLElement;
