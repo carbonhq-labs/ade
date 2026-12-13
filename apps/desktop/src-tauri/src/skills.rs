@@ -151,7 +151,7 @@ fn home() -> Result<PathBuf> {
 
 async fn known_roots() -> Result<Vec<Known>> {
     let home = home()?;
-    let projects: Vec<PathBuf> = crate::projects::list_projects()
+    let projects: Vec<PathBuf> = crate::projects::read_projects()
         .await
         .map(|projects| {
             projects

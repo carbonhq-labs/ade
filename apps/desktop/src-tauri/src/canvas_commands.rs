@@ -203,7 +203,8 @@ fn evaluate_here(raw: &str, command: &Cmd, input: &str) -> Result<Outcome> {
 }
 
 async fn asset(project: String, path: &str) -> Result<PathBuf> {
-    let root = library::document_root(project).await?;
+    // Canonical like `resolved`, or a project path without Windows' `\\?\` never prefixes it.
+    let root = tokio::fs::canonicalize(library::document_root(project).await?).await?;
     let resolved = tokio::fs::canonicalize(root.join(path)).await?;
     ensure!(
         resolved.starts_with(&root) && resolved.is_file(),
@@ -916,7 +917,7 @@ async fn dispatch(req: CanvasRequest, sink: &Sink) -> Result<Value> {
         }
         Projects => {
             return Ok(serde_json::to_value(
-                crate::projects::list_projects().await?,
+                crate::projects::read_projects().await?,
             )?)
         }
         Attach => {

@@ -515,7 +515,7 @@ fn apply(project: &Path, action: Action) -> Result<String> {
 
 pub(crate) async fn attached(path: String) -> Result<PathBuf> {
     ensure!(
-        crate::projects::list_projects()
+        crate::projects::read_projects()
             .await?
             .iter()
             .any(|p| {

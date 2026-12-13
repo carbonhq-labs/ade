@@ -643,7 +643,7 @@ async fn localize(request: &mut Request, origin: Option<&str>) -> Result<()> {
     let Some(path) = slot.clone() else {
         return Ok(());
     };
-    let projects = crate::projects::list_projects()
+    let projects = crate::projects::read_projects()
         .await
         .map_err(anyhow::Error::from)?;
     if let Some(origin) = origin {

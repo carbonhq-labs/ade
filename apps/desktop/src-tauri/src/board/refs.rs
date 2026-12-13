@@ -155,7 +155,7 @@ async fn issues(query: &str) -> Vec<Reference> {
 }
 
 async fn canvases(query: &str) -> Vec<Reference> {
-    let Ok(projects) = crate::projects::list_projects().await else { return vec![] };
+    let Ok(projects) = crate::projects::read_projects().await else { return vec![] };
     let mut out = Vec::new();
     for project in projects {
         let Ok(library) = crate::canvas_library::list(project.path.clone()).await else { continue };

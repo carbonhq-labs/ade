@@ -60,8 +60,8 @@ pub struct Project {
     /// own, set by the reader in Settings.
     pub last_selected: String,
     /// The primary folder's `origin` as `host/owner/repo`, which is how the
-    /// sidebar knows two machines hold the same project. Read afresh on every
-    /// list, so the saved value is only ever a stale copy.
+    /// sidebar knows two machines hold the same project. Filled only on what
+    /// a client receives, read afresh each time; the saved file holds `null`.
     #[serde(default)]
     pub remote: Option<String>,
 }
@@ -101,11 +101,30 @@ fn home() -> Result<PathBuf> {
 /// most-recent-first, so that is simply where an existing list starts.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn list_projects() -> Result<Vec<Project>, Fail> {
+    with_remotes(read_projects().await?).await
+}
+
+/// `projects.json` as saved, with `remote` left empty: the internal readers
+/// never need it, and a spawn should not wait on every project's git config.
+pub async fn read_projects() -> Result<Vec<Project>, Fail> {
     let mut projects: Vec<Project> = read_json(&projects_path().await?).await?;
     for project in &mut projects {
-        project.remote = crate::paths::project_remote(&project.path);
+        project.remote = None;
     }
     Ok(projects)
+}
+
+/// Fills each project's `remote` off the runtime, since a folder on a slow
+/// mount can hold a stat for seconds.
+async fn with_remotes(mut projects: Vec<Project>) -> Result<Vec<Project>, Fail> {
+    Ok(tokio::task::spawn_blocking(move || {
+        for project in &mut projects {
+            project.remote = crate::paths::project_remote(&project.path);
+        }
+        projects
+    })
+    .await
+    .context("could not read the projects' git remotes")?)
 }
 
 async fn projects_path() -> Result<std::path::PathBuf> {
@@ -127,7 +146,7 @@ pub async fn add_project(path: &str) -> Result<Vec<Project>, Fail> {
 
     let _guard = PROJECTS_LOCK.lock().await;
     let _across = crate::store::lock_across_processes("projects.json").await;
-    let mut projects = list_projects().await?;
+    let mut projects = read_projects().await?;
     let now = now_rfc3339();
 
     match projects.iter_mut().find(|p| p.path == path) {
@@ -146,11 +165,8 @@ pub async fn add_project(path: &str) -> Result<Vec<Project>, Fail> {
     }
 
     write_projects(&projects).await?;
-    for project in &mut projects {
-        project.remote = crate::paths::project_remote(&project.path);
-    }
 
-    Ok(projects)
+    with_remotes(projects).await
 }
 
 /// Detaches a project. Sessions that ran in it are untouched — they keep their
@@ -159,12 +175,12 @@ pub async fn add_project(path: &str) -> Result<Vec<Project>, Fail> {
 pub async fn remove_project(path: &str) -> Result<Vec<Project>, Fail> {
     let _guard = PROJECTS_LOCK.lock().await;
     let _across = crate::store::lock_across_processes("projects.json").await;
-    let mut projects = list_projects().await?;
+    let mut projects = read_projects().await?;
 
     projects.retain(|p| p.path != path);
     write_projects(&projects).await?;
 
-    Ok(projects)
+    with_remotes(projects).await
 }
 
 /// What the Edit project dialog saves: name, mark and folders, the first of
@@ -196,7 +212,7 @@ pub async fn update_project(
 
     let _guard = PROJECTS_LOCK.lock().await;
     let _across = crate::store::lock_across_processes("projects.json").await;
-    let mut projects = list_projects().await?;
+    let mut projects = read_projects().await?;
     let Some(i) = projects.iter().position(|p| p.path == path) else {
         return Err(anyhow!("no such project: {path}").into());
     };
@@ -211,7 +227,7 @@ pub async fn update_project(
     project.folders = rest;
     write_projects(&projects).await?;
 
-    Ok(projects)
+    with_remotes(projects).await
 }
 
 /// Updates the mark without touching the project's name or source folders.
@@ -223,7 +239,7 @@ pub async fn set_project_appearance(
 ) -> Result<(), Fail> {
     let _guard = PROJECTS_LOCK.lock().await;
     let _across = crate::store::lock_across_processes("projects.json").await;
-    let mut projects = list_projects().await?;
+    let mut projects = read_projects().await?;
     let project = projects
         .iter_mut()
         .find(|p| p.path == path)
@@ -279,16 +295,16 @@ fn validate_project_icon(icon: Option<&str>) -> Result<()> {
 pub async fn set_project_pinned(path: &str, pinned: bool) -> Result<Vec<Project>, Fail> {
     let _guard = PROJECTS_LOCK.lock().await;
     let _across = crate::store::lock_across_processes("projects.json").await;
-    let mut projects = list_projects().await?;
+    let mut projects = read_projects().await?;
     let Some(project) = projects.iter_mut().find(|p| p.path == path) else {
-        return Ok(projects);
+        return with_remotes(projects).await;
     };
     if project.pinned != pinned {
         project.pinned = pinned;
         write_projects(&projects).await?;
     }
 
-    Ok(projects)
+    with_remotes(projects).await
 }
 
 impl Project {
@@ -346,7 +362,7 @@ pub fn extra_folders_in(projects: &[Project], cwd: &str) -> Vec<String> {
 /// [`extra_folders_in`] over the projects file. An unreadable file is no extra
 /// folders, never a refused spawn.
 pub async fn extra_folders(cwd: &str) -> Vec<String> {
-    let mut folders = list_projects().await.map(|projects| extra_folders_in(&projects, cwd)).unwrap_or_default();
+    let mut folders = read_projects().await.map(|projects| extra_folders_in(&projects, cwd)).unwrap_or_default();
     if let Some(shared) = crate::atoms::shared_folder_for(cwd).await.filter(|path| !folders.contains(path)) {
         folders.push(shared);
     }
@@ -360,7 +376,7 @@ pub async fn extra_folders(cwd: &str) -> Vec<String> {
 pub async fn set_last_selected_project(path: &str) -> Result<(), Fail> {
     let _guard = PROJECTS_LOCK.lock().await;
     let _across = crate::store::lock_across_processes("projects.json").await;
-    let mut projects = list_projects().await?;
+    let mut projects = read_projects().await?;
 
     let Some(project) = projects.iter_mut().find(|p| p.path == path) else {
         return Ok(());
@@ -378,18 +394,18 @@ pub async fn set_last_selected_project(path: &str) -> Result<(), Fail> {
 pub async fn set_project_space(path: &str, space: Option<String>) -> Result<Vec<Project>, Fail> {
     let _guard = PROJECTS_LOCK.lock().await;
     let _across = crate::store::lock_across_processes("projects.json").await;
-    let mut projects = list_projects().await?;
+    let mut projects = read_projects().await?;
 
     // By index, not `iter_mut().find()`: the borrow checker will not let the
     // not-found arm hand the list back while a mutable borrow of it is alive.
     let Some(i) = projects.iter().position(|p| p.path == path) else {
-        return Ok(projects);
+        return with_remotes(projects).await;
     };
 
     projects[i].space = normalize_space(space);
     write_projects(&projects).await?;
 
-    Ok(projects)
+    with_remotes(projects).await
 }
 
 /// Steps a project `delta` places in the order every picker draws. Past either
@@ -398,13 +414,13 @@ pub async fn set_project_space(path: &str, space: Option<String>) -> Result<Vec<
 pub async fn move_project(path: &str, delta: isize) -> Result<Vec<Project>, Fail> {
     let _guard = PROJECTS_LOCK.lock().await;
     let _across = crate::store::lock_across_processes("projects.json").await;
-    let mut projects = list_projects().await?;
+    let mut projects = read_projects().await?;
 
     if move_by(&mut projects, path, delta) {
         write_projects(&projects).await?;
     }
 
-    Ok(projects)
+    with_remotes(projects).await
 }
 
 /// The edit [`move_project`] makes, split from the file so it can be tested.
@@ -457,7 +473,7 @@ fn retag(projects: &mut [Project], from: &str, to: Option<String>) -> bool {
 pub async fn retag_space(from: &str, to: Option<String>) -> Result<Vec<Project>, Fail> {
     let _guard = PROJECTS_LOCK.lock().await;
     let _across = crate::store::lock_across_processes("projects.json").await;
-    let mut projects = list_projects().await?;
+    let mut projects = read_projects().await?;
 
     // A space nobody had filled yet carries no tag, so changing nothing is the
     // ordinary path for renaming one — and a rewrite that moves no value is one
@@ -466,7 +482,7 @@ pub async fn retag_space(from: &str, to: Option<String>) -> Result<Vec<Project>,
         write_projects(&projects).await?;
     }
 
-    Ok(projects)
+    with_remotes(projects).await
 }
 
 // ── attaching from GitHub ─────────────────────────────────────────────────────
@@ -544,7 +560,7 @@ pub async fn github_repos() -> Result<Vec<GithubRepo>, PrUnavailable> {
 /// Lowercased `owner/name` → where that repo already lives here. Attached
 /// projects are read first and win, being the copy the reader chose.
 async fn local_copies(home: &Path) -> HashMap<String, String> {
-    let mut dirs: Vec<String> = list_projects()
+    let mut dirs: Vec<String> = read_projects()
         .await
         .unwrap_or_default()
         .into_iter()

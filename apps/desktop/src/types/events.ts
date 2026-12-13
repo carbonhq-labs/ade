@@ -1761,8 +1761,8 @@ space: string | null,
 lastSelected: string, 
 /**
  * The primary folder's `origin` as `host/owner/repo`, which is how the
- * sidebar knows two machines hold the same project. Read afresh on every
- * list, so the saved value is only ever a stale copy.
+ * sidebar knows two machines hold the same project. Filled only on what
+ * a client receives, read afresh each time; the saved file holds `null`.
  */
 remote: string | null, };
 

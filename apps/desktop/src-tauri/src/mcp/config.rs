@@ -61,7 +61,7 @@ fn write(path: &Path, catalog: &Catalog) -> Result<()> {
 
 /// Imports user definitions without changing any agent's own files.
 async fn discover(catalog: &mut Catalog, home: &Path) -> Result<bool> {
-    let projects: Vec<_> = crate::projects::list_projects()
+    let projects: Vec<_> = crate::projects::read_projects()
         .await?
         .into_iter()
         .filter(|p| !p.path.starts_with("carbon://"))
@@ -518,7 +518,7 @@ async fn catalog() -> Result<Catalog> {
 /// One definition per name, with this project's overrides applied for every agent.
 pub async fn effective(cwd: &str) -> Result<Vec<Definition>> {
     let catalog = catalog().await?;
-    let projects = crate::projects::list_projects().await?;
+    let projects = crate::projects::read_projects().await?;
     let scope = projects
         .iter()
         .map(|p| p.path.as_str())
@@ -632,7 +632,7 @@ pub async fn save(
 ) -> Result<()> {
     crate::mcp_servers::validate(&target, original.as_deref(), &server)?;
     if let Some(project) = &target.project {
-        if !crate::projects::list_projects()
+        if !crate::projects::read_projects()
             .await?
             .iter()
             .any(|p| &p.path == project)

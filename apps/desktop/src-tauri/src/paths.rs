@@ -72,7 +72,10 @@ pub fn normalize_remote(url: &str) -> Option<String> {
         None => host.split_once(':').map_or(host, |(host, _)| host),
     };
     let valid = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | ':');
-    if host.len() < 2 || !host.chars().all(valid) {
+    // A dotless host is an `insteadOf` or ssh-config alias (`gh:owner/repo`),
+    // which names a different machine's setup, not a host.
+    let real = host.contains('.') || host.contains(':') || host.eq_ignore_ascii_case("localhost");
+    if host.len() < 2 || !real || !host.chars().all(valid) {
         return None;
     }
 
@@ -134,14 +137,17 @@ fn config_file(folder: &Path) -> Option<PathBuf> {
     Some(common.join("config"))
 }
 
-static REMOTES: Mutex<Option<HashMap<PathBuf, (SystemTime, Option<String>)>>> = Mutex::new(None);
+type Seen = (SystemTime, u64);
+static REMOTES: Mutex<Option<HashMap<PathBuf, (Seen, Option<String>)>>> = Mutex::new(None);
 
 /// The folder's normalized `origin`, read from its git config with no git
 /// process and no network. Cached on the config's mtime, since the project
 /// list is read on every sidebar refresh.
 pub fn project_remote(folder: &str) -> Option<String> {
     let config = config_file(Path::new(folder))?;
-    let mtime = std::fs::metadata(&config).and_then(|m| m.modified()).ok()?;
+    // Length too: FAT and some SMB shares keep mtime to the second or two.
+    let meta = std::fs::metadata(&config).ok()?;
+    let mtime = (meta.modified().ok()?, meta.len());
     let mut cache = REMOTES.lock().unwrap_or_else(|e| e.into_inner());
     let cache = cache.get_or_insert_with(HashMap::new);
     if let Some((seen, remote)) = cache.get(&config) {
@@ -191,6 +197,13 @@ mod tests {
     }
 
     #[test]
+    fn localhost_and_ip_hosts_still_count() {
+        assert_eq!(normalize_remote("ssh://git@localhost/o/r.git").as_deref(), Some("localhost/o/r"));
+        assert_eq!(normalize_remote("git@10.0.0.2:o/r.git").as_deref(), Some("10.0.0.2/o/r"));
+        assert_eq!(normalize_remote("ssh://git@[::1]:22/o/r").as_deref(), Some("::1/o/r"));
+    }
+
+    #[test]
     fn path_case_is_kept_and_subgroups_survive() {
         assert_eq!(
             normalize_remote("git@GitLab.Example.com:Group/Sub/Repo.git").as_deref(),
@@ -220,6 +233,8 @@ mod tests {
             "git@:owner/repo",
             "ftp://github.com/o/r",
             "https://gith ub.com/o/r",
+            "gh:carbonhq-labs/ade",
+            "myalias:owner/repo",
         ] {
             assert_eq!(normalize_remote(url), None, "{url}");
         }
@@ -263,6 +278,33 @@ mod tests {
         assert_eq!(project_remote(repo.to_str().unwrap()), want);
         assert_eq!(project_remote(tree.to_str().unwrap()), want);
         assert_eq!(project_remote(dir.to_str().unwrap()), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_submodule_reads_its_own_config_through_a_relative_gitdir() {
+        let dir = std::env::temp_dir().join(format!("carbon-remote-{}", uuid::Uuid::now_v7()));
+        let modules = dir.join(".git/modules/sub");
+        std::fs::create_dir_all(&modules).unwrap();
+        std::fs::write(modules.join("config"), "[remote \"origin\"]\n\turl = https://gitlab.com/g/sub.git\n").unwrap();
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/.git"), "gitdir: ../.git/modules/sub\n").unwrap();
+
+        assert_eq!(project_remote(dir.join("sub").to_str().unwrap()).as_deref(), Some("gitlab.com/g/sub"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_remote_added_after_the_first_read_shows_up() {
+        let dir = std::env::temp_dir().join(format!("carbon-remote-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        let config = dir.join(".git/config");
+        std::fs::write(&config, "[core]\n\tbare = false\n").unwrap();
+        let folder = dir.to_str().unwrap();
+        assert_eq!(project_remote(folder), None);
+
+        std::fs::write(&config, "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = git@github.com:o/r.git\n").unwrap();
+        assert_eq!(project_remote(folder).as_deref(), Some("github.com/o/r"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
