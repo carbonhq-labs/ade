@@ -378,7 +378,7 @@ mod tests {
         let sink = Sink::new(|_, _| {});
         let result=async {
             manager().send_msg(&session_id,"Reply exactly BLUE. Do not use tools.",None,&[],&[],&[],Harness::Codex,
-                default_model_for(Harness::Codex).unwrap(),Some(Effort::Low),ApprovalPolicy::Manual,false,at,None,false,None,None,true,None,true,Some("Message edit integration test"),None,None,None,&sink).await?;
+                default_model_for(Harness::Codex).unwrap(),Some(Effort::Low),ApprovalPolicy::Manual,false,at,None,crate::session::Checkout::Current,true,None,true,Some("Message edit integration test"),None,None,None,&sink).await?;
             wait_turn(&session_id,false).await?;
             let events=active_events(&store::list_session_events(&session_id).await?);
             let first=events.iter().find(|e|matches!(e.payload,AgentEventPayload::UserMessage{..})).unwrap();
@@ -388,7 +388,7 @@ mod tests {
             assert!(!events.iter().any(|e|e.id==first.id));
             assert!(events.iter().any(|e|matches!(&e.payload,AgentEventPayload::AssistantText{text,..} if text.contains("GREEN"))));
             manager().send_msg(&session_id,"Think carefully through the first 1000 prime numbers. Do not use tools. Explain your reasoning in detail.",None,&[],&[],&[],Harness::Codex,
-                default_model_for(Harness::Codex).unwrap(),Some(Effort::Low),ApprovalPolicy::Manual,false,at,None,false,None,None,false,None,true,None,None,None,None,&sink).await?;
+                default_model_for(Harness::Codex).unwrap(),Some(Effort::Low),ApprovalPolicy::Manual,false,at,None,crate::session::Checkout::Current,false,None,true,None,None,None,None,&sink).await?;
             wait_turn(&session_id,true).await?;
             let events=active_events(&store::list_session_events(&session_id).await?);
             let running=events.iter().rev().find(|e|matches!(e.payload,AgentEventPayload::UserMessage{..})).unwrap();

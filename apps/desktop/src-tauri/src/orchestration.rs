@@ -1706,14 +1706,10 @@ async fn create_session(
             fast,
             &project_path,
             None,
-            // Always. Sessions created this way are meant to run at the same
-            // time, and several agents writing to one checkout overwrite each
-            // other — the changes panel cannot even tell them apart.
-            true,
-            // A keyed create reserves its tree name too, so a crash before the
-            // index write still leaves an identifiable checkout to inspect.
-            receipt.and_then(|r| r.worktree_name.as_deref()),
-            base_ref.as_deref(),
+            crate::session::Checkout::New {
+                name: receipt.and_then(|r| r.worktree_name.as_deref()),
+                base: base_ref.as_deref(),
+            },
             true,
             create.parent_session_id.as_deref(),
             create.hidden,
@@ -1975,6 +1971,7 @@ async fn create_draft(
         permission_mode: resolve_mode(None, parent.as_ref(), ceiling.map(|c| c.mode), harness)?,
         fast: resolve_fast(create.fast, parent.as_ref(), harness),
         use_worktree: true,
+        existing_worktree: None,
         base: create.base,
         created: crate::events::now_rfc3339(),
     };
@@ -2093,10 +2090,12 @@ async fn start_session(draft: &StoredDraft, parent: Option<&str>, app: &Sink) ->
             draft.permission_mode,
             draft.fast,
             &draft.project_path,
-            None,
-            draft.use_worktree,
-            None,
-            base_ref.as_deref(),
+            draft.existing_worktree.as_ref().and_then(|tree| tree.branch.as_deref()),
+            match &draft.existing_worktree {
+                Some(tree) => crate::session::Checkout::Existing(&tree.path),
+                None if draft.use_worktree => crate::session::Checkout::New { name: None, base: base_ref.as_deref() },
+                None => crate::session::Checkout::Current,
+            },
             true,
             parent,
             false,
@@ -2419,9 +2418,7 @@ async fn deliver_message(
             target.fast,
             &target.cwd,
             None,
-            false,
-            None,
-            None,
+            crate::session::Checkout::Current,
             false,
             None,
             false,

@@ -1628,11 +1628,11 @@ async fn dispatch_core(cmd: &str, args: Value, sink: Sink, canvas_watch: Option<
             harness: Harness, model: ModelId, effort: Option<Effort>,
             permission_mode: ApprovalPolicy, fast: bool, cwd: String,
             branch: Option<String>, use_worktree: bool, worktree_name: Option<String>,
-            base_ref: Option<String>, is_new_session: bool, delivery: Option<crate::session::PromptDelivery>,
+            base_ref: Option<String>, existing_worktree: Option<String>, is_new_session: bool, delivery: Option<crate::session::PromptDelivery>,
         ) => crate::send_msg(
             &session_id, &prompt, canvas_prompt, attachment_paths, annotations, harness, model, effort,
             permission_mode, fast, &cwd, branch.as_deref(), use_worktree,
-            worktree_name.as_deref(), base_ref.as_deref(), is_new_session, delivery, sink,
+            worktree_name.as_deref(), base_ref.as_deref(), existing_worktree.as_deref(), is_new_session, delivery, sink,
         ).await;
         interrupt_session(session_id: String) => crate::interrupt_session(&session_id, sink).await;
         list_work_recovery(session_id: Option<String>) => crate::recovery::list_work_recovery(session_id).await;
@@ -1748,6 +1748,7 @@ async fn dispatch_core(cmd: &str, args: Value, sink: Sink, canvas_watch: Option<
         island_opened() => ok(());
 
         // Git and files.
+        list_worktrees(cwd: String) => git::list_worktrees(&cwd).await;
         list_branches(cwd: String) => git::list_branches(&cwd).await;
         fetch_branches(cwd: String) => git::fetch_branches(&cwd).await;
         checkout_branch(cwd: String, branch: String, stash: bool) => git::checkout_branch(&cwd, &branch, stash).await;

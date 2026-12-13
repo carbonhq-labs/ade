@@ -429,6 +429,22 @@ impl StatusTracker {
     }
 }
 
+/// Borrowers have no cleanup handle of their own, including forks made in place.
+fn worktree_in_use(owner: &SessionIndexItem, name: &str, items: &[SessionIndexItem]) -> bool {
+    let path = worktree_path(&owner.project_path, name);
+    items.iter().any(|other| {
+        !other.archived && other.session_id != owner.session_id
+            && (other.cwd == path || (other.worktree_name.is_none() && other.cwd != other.project_path
+                && git::same_path(std::path::Path::new(&other.cwd), std::path::Path::new(&path))))
+    })
+}
+
+/// Check before cleanup too, since a project can remove files in its cleanup command.
+pub(crate) async fn shared_worktree(item: &SessionIndexItem) -> Result<bool> {
+    let Some(name) = item.worktree_name.as_deref() else { return Ok(false) };
+    Ok(worktree_in_use(item, name, crate::store::cached_index().await?.as_slice()))
+}
+
 /// Deletes the worktree an index entry names, if it names one.
 ///
 /// A session that never had a worktree is a no-op rather than an error: this
@@ -742,6 +758,12 @@ enum PromptTarget {
     Automation,
 }
 
+pub enum Checkout<'a> {
+    Current,
+    New { name: Option<&'a str>, base: Option<&'a str> },
+    Existing(&'a str),
+}
+
 impl SessionManager {
     /// This session's slot, made on first use. Slots are never removed: one is
     /// a few words, and removing it under a send still holding it would strand
@@ -879,13 +901,7 @@ impl SessionManager {
         // Recorded, not acted on: the picker checks the branch out when the
         // user picks it, so by here the tree is already on it.
         branch: Option<&str>,
-        use_worktree: bool,
-        worktree_name: Option<&str>,
-        // Where the worktree starts from, already resolved to a git ref by the
-        // caller — the orchestration socket turns a session id into one, and
-        // nothing below here knows sessions. `None` is the ordinary case and
-        // hands the tree to `claude -w`, which forks it from `origin/<default>`.
-        base_ref: Option<&str>,
+        checkout: Checkout<'_>,
         is_new_session: bool,
         // Set only for a session created over the orchestration socket. The
         // composer never has one, and it is recorded rather than acted on —
@@ -914,7 +930,7 @@ impl SessionManager {
     ) -> Result<SendOutcome> {
         self.send_msg_inner(
             session_id, prompt, canvas_target, annotations, attachment_paths, issue_ids, harness, model, effort,
-            permission_mode, fast, cwd, branch, use_worktree, worktree_name, base_ref,
+            permission_mode, fast, cwd, branch, checkout,
             if is_new_session { PromptTarget::New } else { PromptTarget::Existing },
             parent_session_id, hidden, title, from, claim_continue, delivery, app, None, None,
         ).await
@@ -927,7 +943,7 @@ impl SessionManager {
     ) -> Result<SendOutcome> {
         self.send_msg_inner(
             id, prompt, None, &[], &[], &[], harness, model, effort,
-            stance, false, project, None, false, None, None,
+            stance, false, project, None, Checkout::Current,
             PromptTarget::Automation, None, false, Some(title), None, None, None, sink, None, None,
         ).await
     }
@@ -948,9 +964,7 @@ impl SessionManager {
         fast: bool,
         cwd: &str,
         branch: Option<&str>,
-        use_worktree: bool,
-        worktree_name: Option<&str>,
-        base_ref: Option<&str>,
+        checkout: Checkout<'_>,
         target: PromptTarget,
         parent_session_id: Option<&str>,
         hidden: bool,
@@ -1088,31 +1102,24 @@ impl SessionManager {
                 );
             }
 
-            // Only Claude Code's `-w` makes its own tree. For everything else
-            // the tree has to be one Carbon makes — the same route `--from`
-            // already takes, started where the CLI would have started it.
-            // Without this the tree is never created, and the session bails
-            // inside `Session::init` with its row already in the index: a
-            // sidebar row pointing at a directory that never existed and can
-            // never start. `HEAD` where there is no remote, matching what the
-            // CLI itself falls back to when the fetch fails.
-            let resolved_base = match (harness.caps().creates_own_worktree, use_worktree, base_ref) {
-                (false, true, None) => {
-                    Some(git::default_base(cwd).await.unwrap_or_else(|| "HEAD".into()))
+            // Only a new tree belongs to this session. Borrowed checkouts must never
+            // acquire a cleanup handle or run setup over an existing working directory.
+            let (worktree_name, base_ref, session_cwd) = match checkout {
+                Checkout::Current => (None, None, cwd.to_owned()),
+                Checkout::Existing(path) => {
+                    git::check_worktree(cwd, path, branch).await?;
+                    (None, None, path.to_owned())
                 }
-                _ => None,
-            };
-            let base_ref = base_ref.or(resolved_base.as_deref());
-
-            let worktree_name = if use_worktree {
-                Some(resolve_unclaimed_worktree_name(cwd, worktree_name).await?)
-            } else {
-                None
-            };
-
-            let session_cwd = match &worktree_name {
-                Some(name) => worktree_path(cwd, name),
-                None => cwd.to_string(),
+                Checkout::New { name, base } => {
+                    let name = resolve_unclaimed_worktree_name(cwd, name).await?;
+                    let path = worktree_path(cwd, &name);
+                    let base = match base {
+                        Some(base) => Some(base.to_owned()),
+                        None if harness.caps().creates_own_worktree => None,
+                        None => Some(git::default_base(cwd).await.unwrap_or_else(|| "HEAD".into())),
+                    };
+                    (Some(name), base, path)
+                }
             };
 
             // Read back rather than taken from the caller: the picker sends
@@ -1126,6 +1133,7 @@ impl SessionManager {
             // cover, and the shortest window is the one least able to go wrong.
             let branch = match branch {
                 Some(b) => Some(b.to_string()),
+                None if matches!(checkout, Checkout::Existing(_)) => None,
                 None => git::list_branches(cwd).await?.current,
             };
 
@@ -1140,7 +1148,7 @@ impl SessionManager {
             // Ahead of the index write, unlike the spawn below: a base git
             // cannot resolve has left nothing behind at all and the caller is
             // getting the error.
-            let owned_worktree = match (base_ref, &worktree_name) {
+            let owned_worktree = match (base_ref.as_deref(), &worktree_name) {
                 (Some(base), Some(name)) => {
                     git::create_worktree(cwd, name, base).await?;
                     true
@@ -1241,12 +1249,8 @@ impl SessionManager {
                 _ => git::snapshot_tree(&session_cwd).await,
             };
 
-            // A tree we made is a directory that already exists and a checkout
-            // already on the right commit, so the child starts in it and is told
-            // nothing about worktrees at all. Every other creation spawns at the
-            // project root, because the directory `-w` is about to make cannot
-            // be `chdir`ed into before it exists.
-            let (spawn_cwd, spawn_worktree) = if owned_worktree {
+            // Only a CLI creating its own tree needs to start at the project root.
+            let (spawn_cwd, spawn_worktree) = if owned_worktree || worktree_name.is_none() {
                 (session_cwd.as_str(), None)
             } else {
                 (cwd, worktree_name.as_deref())
@@ -1800,7 +1804,7 @@ impl SessionManager {
         let from = dispatch.sender().cloned();
         self.send_msg_inner(
             &id, &prompt, None, &[], &[], &[], target.harness, target.model, target.effort,
-            target.permission_mode, target.fast, &target.cwd, None, false, None, None,
+            target.permission_mode, target.fast, &target.cwd, None, Checkout::Current,
             PromptTarget::Existing, None, false, None, from, None, None, app, Some(locked), Some(dispatch),
         ).await?;
         Ok(true)
@@ -2385,6 +2389,10 @@ impl SessionManager {
             bail!("that session is not running in a worktree");
         }
 
+        if shared_worktree(&item).await? {
+            bail!("Another task is using this worktree. Settle it before removing the worktree.");
+        }
+
         // A hidden child is drawn in this session's crew alone, so nothing on
         // screen offers to remove its tree: it goes with this one. First, and a
         // refusal stops here — this session's own button is then still there to
@@ -2478,7 +2486,11 @@ impl SessionManager {
     pub async fn settle(&self, session_id: &str) -> Result<()> {
         let stopped = self.stop_everything(session_id).await;
         if let Ok(Some(item)) = get_session_index_item(session_id).await {
-            tokio::spawn(async move { crate::worktree_setup::cleanup(&item, true).await });
+            tokio::spawn(async move {
+                if matches!(shared_worktree(&item).await, Ok(false)) {
+                    crate::worktree_setup::cleanup(&item, true).await;
+                }
+            });
         }
         stopped
     }
@@ -2563,10 +2575,12 @@ impl SessionManager {
         // naming the orphaned path with no session behind it, which is a
         // channel of its own and not this one.
         if let Some(item) = get_session_index_item(session_id).await? {
-            // Silent: the log it would be filed in is about to go.
-            crate::worktree_setup::cleanup(&item, false).await;
-            if let Err(e) = remove_session_worktree(&item).await {
-                eprintln!("could not remove worktree for {session_id}: {e}");
+            if !shared_worktree(&item).await? {
+                // Silent: the log it would be filed in is about to go.
+                crate::worktree_setup::cleanup(&item, false).await;
+                if let Err(e) = remove_session_worktree(&item).await {
+                    eprintln!("could not remove worktree for {session_id}: {e}");
+                }
             }
         }
 
@@ -4866,6 +4880,20 @@ pub async fn strand_queue_on_exit(
 mod tests {
     use super::*;
     use crate::harness::claude_code::{mapper::Mapper, parser};
+
+    #[test]
+    fn active_borrower_protects_the_owners_worktree() {
+        let path = worktree_path("/project", "shared");
+        let owner = SessionIndexItem::new(
+            "owner", Harness::ClaudeCode, &path, "/project", Some("shared"), None,
+            "task", ModelId::new("opus"), None, ApprovalPolicy::Auto, false, None,
+        );
+        let mut borrower = owner.fork("borrower", None);
+        assert!(worktree_in_use(&owner, "shared", &[borrower.clone()]));
+        assert!(!worktree_in_use(&owner, "different", &[borrower.clone()]));
+        borrower.archived = true;
+        assert!(!worktree_in_use(&owner, "shared", &[owner.clone(), borrower]));
+    }
 
     /// `steer` tells a send that failed after the bubble was logged from one
     /// that failed before it by the marker alone, so it has to survive as

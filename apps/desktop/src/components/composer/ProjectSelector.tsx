@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Check, Cloud, FolderClosed, Laptop, Link2 } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { Check, ChevronDown, Cloud, FolderClosed, Laptop, Link2 } from "lucide-react";
 import { Popover } from "radix-ui";
 import AttachProjectDialog from "@/components/composer/AttachProjectDialog";
 import ProfileIcon from "@/components/ProfileIcon";
@@ -12,6 +12,7 @@ import { projectAppearance } from "@/lib/projectAppearance";
 import { byMachineName, canLinkTo, machinesOf, preferredPath, type MachineProject } from "@/lib/projectMachines";
 import { serverName, useServers } from "@/lib/servers";
 import { LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
+import { LOCAL_MACHINE } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import type { Project } from "@/types/events";
 
@@ -19,10 +20,11 @@ const trigger = "gap-1.5 rounded-full px-2 text-xs font-normal aria-expanded:bg-
 const row = "flex h-[27px] w-full min-w-0 items-center gap-[7px] rounded-full px-[9px] text-left text-xs outline-none enabled:hover:bg-foreground/[0.065] focus-visible:bg-foreground/[0.065] disabled:text-muted-foreground [&_svg]:size-3.5";
 
 export default function ProjectSelector({
-  projects, value, onSelect, onAttached, headline = false, cloud,
+  projects, value, onSelect, onAttached, headline = false, cloud, workspace,
 }: {
   projects: MachineProject[];
   headline?: boolean;
+  workspace?: { checkout: string; controls: (close: () => void) => ReactNode };
   value: string | null;
   onSelect: (path: string | null) => void;
   onAttached: (server: ServerId, list: Project[]) => void;
@@ -53,7 +55,9 @@ export default function ProjectSelector({
   const current = options.find((o) => o.machines.some((m) => m.path === value)) ?? null;
   const device = current?.machines.find((m) => m.path === value);
   const local = !device || serverOfPath(device.path) === LOCAL;
-  const name = cloud?.state ? "Cloud" : local ? "This computer" : device.name;
+  const localName = workspace ? LOCAL_MACHINE : "This computer";
+  const name = cloud?.state ? "Cloud" : local ? localName : device.name;
+  const destination = workspace && !cloud?.state ? `${name} · ${workspace.checkout}` : name;
   const Icon = cloud?.state ? Cloud : local ? Laptop : device.icon;
   const toggle = (menu: "project" | "machine") => (show: boolean) =>
     setOpen((active) => show ? menu : active === menu ? null : active);
@@ -70,22 +74,39 @@ export default function ProjectSelector({
     else cloud?.cancel();
   }
 
+  const projectPicker = (
+    <Popover.Root open={open === "project"} onOpenChange={toggle("project")}>
+      <Popover.Trigger asChild>
+        <Button type="button" variant="ghost" size="sm"
+          className={cn(workspace ? "destination-picker" : trigger, "min-w-0 max-w-52 shrink", !current && "text-muted-foreground/80")}
+          aria-label={current ? `Project, ${current.name}` : "Choose project"}>
+          {current ? mark(current) : <FolderClosed />}<span className="truncate">{current?.name ?? "Choose project"}</span>
+          {workspace && current && <ChevronDown />}
+        </Button>
+      </Popover.Trigger>
+      {open === "project" && <ProjectMenu workspace={!!workspace} items={options} current={current} icon={mark} onPick={pick}
+        onCreate={() => { setOpen(null); setAttaching(true); }} />}
+    </Popover.Root>
+  );
+
   return (
     <>
       {headline ? (
         <ProjectDestination headline options={options} value={value} open={open === "project"} onOpen={toggle("project")}
           onPick={onSelect} onAttach={() => setAttaching(true)} onLink={setLink} />
       ) : <>
-        <Popover.Root open={open === "machine"} onOpenChange={toggle("machine")}>
+        {workspace && projectPicker}
+        {(!workspace || current) && <Popover.Root open={open === "machine"} onOpenChange={toggle("machine")}>
           <Popover.Trigger asChild>
-            <Button type="button" variant="ghost" size="sm" className={cn(trigger, "min-w-0 max-w-44")} aria-label={`Run on, ${name}`}>
-              <Icon /><span className="truncate">{name}</span>
+            <Button type="button" variant="ghost" size="sm" className={cn(workspace ? "destination-picker" : trigger, "min-w-0 max-w-44")} aria-label={`Run on, ${destination}`}>
+              <Icon /><span className="truncate">{destination}</span>
+              {workspace && <ChevronDown />}
             </Button>
           </Popover.Trigger>
           <Popover.Portal>
-            <Popover.Content aria-label="Run on" side="top" align="start" sideOffset={0} collisionPadding={8}
+            <Popover.Content data-workspace={workspace ? true : undefined} aria-label="Run on" side="top" align="start" sideOffset={workspace ? 4 : 0} collisionPadding={8}
               className="z-50 max-h-(--radix-popover-content-available-height) w-[303px] max-w-(--radix-popover-content-available-width) overflow-y-auto rounded-2xl bg-popover p-1.5 text-popover-foreground shadow-lg ring-1 ring-foreground/10 backdrop-blur-xl">
-              <h2 className="mx-2 mb-1 border-b border-hairline px-px py-2 text-xs text-muted-foreground">Run on</h2>
+              <h2 className="mx-2 mb-1 border-b border-hairline px-px py-2 text-xs text-muted-foreground">{workspace ? "Machine" : "Run on"}</h2>
               {!current && <button type="button" className={row} aria-pressed onClick={() => setOpen(null)}>
                 <Laptop />This computer<Check className="ml-auto" />
               </button>}
@@ -94,7 +115,7 @@ export default function ProjectSelector({
                 return <div className="flex items-center" key={machine.path}>
                   <button type="button" className={row} disabled={machine.disabled} aria-pressed={active}
                     onClick={() => { setOpen(null); cloud?.cancel(); onSelect(machine.path); }}>
-                    <machine.icon /><span className="truncate">{serverOfPath(machine.path) === LOCAL ? "This computer" : machine.name}</span>
+                    <machine.icon /><span className="truncate">{serverOfPath(machine.path) === LOCAL ? localName : machine.name}</span>
                     {active && <Check className="ml-auto" />}
                   </button>
                   <MachineAction machine={machine} />
@@ -115,20 +136,11 @@ export default function ProjectSelector({
               {current?.canLink && <button type="button" className={row} onClick={() => { setOpen(null); setLink(current.project); }}>
                 <Link2 />Link another machine
               </button>}
+              {current && !cloud?.state && workspace?.controls(() => setOpen(null))}
             </Popover.Content>
           </Popover.Portal>
-        </Popover.Root>
-        <Popover.Root open={open === "project"} onOpenChange={toggle("project")}>
-          <Popover.Trigger asChild>
-            <Button type="button" variant="ghost" size="sm"
-              className={cn(trigger, "min-w-0 max-w-52 shrink", !current && "text-muted-foreground/80")}
-              aria-label={current ? `Project, ${current.name}` : "Choose project"}>
-              {current ? mark(current) : <FolderClosed />}<span className="truncate">{current?.name ?? "Choose project"}</span>
-            </Button>
-          </Popover.Trigger>
-          {open === "project" && <ProjectMenu items={options} current={current} icon={mark} onPick={pick}
-            onCreate={() => { setOpen(null); setAttaching(true); }} />}
-        </Popover.Root>
+        </Popover.Root>}
+        {!workspace && projectPicker}
       </>}
       <AttachProjectDialog
         open={attaching || !!link}

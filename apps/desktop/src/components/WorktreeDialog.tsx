@@ -63,14 +63,15 @@ export default function WorktreeDialog({
   // prompt is already null by then — without this the text swaps to the empty
   // state for the frame the eye is still on.
   const cost = prompt && worktreeCost(prompt.disposition);
+  const locked = prompt?.disposition.lockedBy;
 
   return (
     <AlertDialog open={prompt !== null} onOpenChange={(next) => !next && onClose()}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Delete this worktree?</AlertDialogTitle>
+          <AlertDialogTitle>{locked ? "Worktree in use" : "Delete this worktree?"}</AlertDialogTitle>
           <AlertDialogDescription>
-            {cost ? (
+            {locked ? "Finish the other task using this worktree before deleting it." : cost ? (
               <>
                 <span className="text-destructive">{cost}</span> will be deleted with{" "}
                 <span className="font-medium text-foreground">{prompt?.worktreeName}</span> and its
@@ -86,12 +87,12 @@ export default function WorktreeDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Keep it</AlertDialogCancel>
+          <AlertDialogCancel>{locked ? "Close" : "Keep it"}</AlertDialogCancel>
           {/* Red whether or not anything is lost: this deletes a directory
               either way, and a button that only turns red sometimes teaches
               the reader to read the colour instead of the sentence. What the
               cost changes is the label. */}
-          <AlertDialogAction
+          {!locked && <AlertDialogAction
             destructive
             // No `preventDefault`. Radix's `Action` closes the dialog itself
             // through `composeEventHandlers`, which used to be the thing held
@@ -99,7 +100,7 @@ export default function WorktreeDialog({
             onClick={() => prompt && onConfirm(prompt.sessionId)}
           >
             {cost ? "Delete anyway" : "Delete worktree"}
-          </AlertDialogAction>
+          </AlertDialogAction>}
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

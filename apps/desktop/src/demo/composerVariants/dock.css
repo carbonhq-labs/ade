@@ -1,0 +1,102 @@
+.composer-preview[data-layout="dock"] .composer-card {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.composer-preview[data-layout="dock"] .composer-input-row {
+  flex-wrap: wrap;
+  padding: 16px;
+  border-radius: var(--radius-2xl, 16px);
+  background: var(--composer);
+  box-shadow: var(--shadow-card);
+  outline: 1px solid var(--hairline);
+}
+.composer-preview[data-layout="dock"] .composer-text {
+  order: -1;
+  flex-basis: 100%;
+}
+.composer-preview[data-layout="dock"] .composer-card > div:not(.composer-input-row):not(.absolute):not(:has([data-composer-toolbar])) {
+  background: var(--composer);
+  &:first-child { border-radius: var(--radius-2xl) var(--radius-2xl) 0 0; }
+}
+.composer-preview[data-layout="dock"] .composer-input-row:not(:first-child) {
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+  outline: none;
+}
+.composer-preview[data-layout="dock"] :is(.composer-input-row + div:has([data-composer-toolbar]), form > div:has(> [data-composer-toolbar])) {
+  width: fit-content;
+  max-width: 100%;
+  margin: 10px auto 0;
+  padding: 5px;
+  gap: 4px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xl);
+  background: var(--popover);
+  box-shadow: var(--shadow-surface);
+}
+.composer-preview[data-layout="dock"] [data-composer-toolbar] { gap: 2px; padding-inline: 0; }
+.composer-preview[data-layout="dock"] .composer-input-row:focus-within {
+  outline-color: color-mix(in oklab, var(--ring) 45%, transparent);
+}
+.composer-preview[data-layout="console"] {
+  --console-paper: var(--background);
+  --console-ink: var(--foreground);
+}
+.composer-preview[data-layout="console"] .composer-card {
+  border: 1px solid var(--console-ink);
+  border-left-width: 4px;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  background: var(--background);
+  box-shadow: none;
+  backdrop-filter: none;
+}
+.composer-preview[data-layout="console"] .composer-input-row {
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 12px;
+}
+.composer-preview[data-layout="console"] .composer-text {
+  flex-basis: 100%;
+  order: -1;
+  padding-left: 24px;
+}
+.composer-preview[data-layout="console"] .composer-text::before {
+  content: ">";
+  position: absolute;
+  left: 2px;
+  top: 4px;
+  font: 600 14px/1.5 var(--font-mono);
+  color: var(--accent-add);
+  pointer-events: none;
+}
+.composer-preview[data-layout="console"] :is([contenteditable], [data-composer-toolbar], [data-composer-toolbar] button) {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.composer-preview[data-layout="console"] :is(.composer-input-row + div:has([data-composer-toolbar]), form > div:has(> [data-composer-toolbar])) {
+  --foreground: var(--console-paper);
+  --muted-foreground: color-mix(in oklab, var(--console-paper) 75%, transparent);
+  --muted: color-mix(in oklab, var(--console-paper) 15%, transparent);
+  margin-top: 0;
+  padding: 6px;
+  background: var(--console-ink);
+  color: var(--console-paper);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+}
+.composer-preview[data-layout="console"] .composer-card:has(.composer-input-row + div [data-composer-toolbar]) {
+  border-bottom: 0;
+  border-radius: var(--radius-md);
+}
+.composer-preview[data-layout="console"] [data-composer-toolbar] { gap: 1px; }
+.composer-preview[data-layout="console"] [data-composer-toolbar] button { color: var(--console-paper); }
+.composer-preview[data-layout="console"] [data-composer-toolbar] button:hover {
+  background: color-mix(in oklab, var(--console-paper) 15%, transparent);
+}
+.composer-preview[data-layout="console"][data-state="busy"] .composer-card { border-left-color: var(--accent-add); }
+.composer-preview[data-layout="console"] .composer-card:focus-within { outline: 1px solid var(--ring); outline-offset: 3px; }
+@container (max-width: 480px) {
+  .composer-preview[data-layout="dock"] .composer-input-row { padding: 12px; }
+  .composer-preview[data-layout="dock"] :is(.composer-input-row + div:has([data-composer-toolbar]), form > div:has(> [data-composer-toolbar])) { width: 100%; }
+  .composer-preview:is([data-layout="dock"], [data-layout="console"]) .composer-input-row > div:has(button):not(.composer-text) { flex-wrap: wrap; max-width: 100%; min-width: 0; }
+}

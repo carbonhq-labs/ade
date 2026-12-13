@@ -86,7 +86,7 @@ import { usePrReady } from "@/hooks/usePrReady";
 import { useWorkStatus } from "@/hooks/useWorkStatus";
 import HandoffRow from "@/components/composer/HandoffRow";
 import HomeCards, { type ProfileHeatmap } from "@/components/home/HomeCards";
-import NewTaskHeading from "@/components/home/NewTaskHeading";
+import WorkspaceBar, { type DestinationProps } from "@/components/composer/WorkspaceBar";
 import { trackFeature } from "@/lib/analytics";
 import { handoffActions } from "@/lib/handoff";
 import { prTabVisible, usePullRequest } from "@/hooks/usePullRequest";
@@ -339,6 +339,8 @@ function App() {
     branches,
     branch,
     worktreeBase,
+    existingWorktree,
+    selectExistingWorktree,
     setWorktreeBase,
     useWorktree,
     busy,
@@ -446,10 +448,11 @@ function App() {
       permissionMode,
       fast,
       useWorktree,
+      existingWorktree: existingWorktree ?? undefined,
       base: useWorktree ? worktreeBase ?? undefined : undefined,
       projectPath,
     });
-  }, [openDraftId, harness, modelId, effort, permissionMode, fast, useWorktree, worktreeBase, projectPath, updateDraft]);
+  }, [openDraftId, harness, modelId, effort, permissionMode, fast, useWorktree, worktreeBase, existingWorktree, projectPath, updateDraft]);
 
   // A draft emptied and then left says nothing, so it goes rather than sitting
   // in the list as an empty row. Every way out lands here, since each one
@@ -468,7 +471,7 @@ function App() {
   const sendFromComposer = async (message: string, attachments: Attachment[], annotations: PendingAnnotation[] = [], delivery?: PromptDelivery) => {
     const id = openDraftRef.current;
     if (!id || selectedSessionId) {
-      const trayKey = attachmentKey(selectedSessionId, composerCwd);
+      const trayKey = attachmentKey(selectedSessionId, composerProject);
       const quote = readAtomReply(selectedSessionId);
       const inAtom = !!selectedSessionId && isAtomSession({ projectPath: composerCwd ?? "" }, atomRoot);
       const prompt = quote || inAtom ? formatAtomReply(quote, message) : message;
@@ -540,6 +543,7 @@ function App() {
       effort,
       permissionMode,
       fast,
+      existingWorktree: source ? undefined : existingWorktree ?? undefined,
       base: source || !useWorktree ? undefined : worktreeBase ?? undefined,
       useWorktree: source ? !!source.worktreeName || source.worktreeRemoved : useWorktree,
       created: new Date().toISOString(),
@@ -1091,7 +1095,7 @@ function App() {
     // space the reader has moved to since settling the session — and it names
     // the session's own title. The dialog route above is deliberately not
     // guarded: the reader pressed a button and is owed its answer.
-    if (!canAnnounce(sessionId)) return;
+    if (!canAnnounce(sessionId) || disposition.lockedBy) return;
 
     pushNotice({
       sessionId,
@@ -1928,7 +1932,7 @@ function App() {
   // pointed — a worktree, or a project switched away from since. The `@` picker
   // resolves against the same directory for the same reason, and off the same
   // expression so the two can't answer for different trees.
-  const composerCwd = selectedSession?.cwd ?? projectPath;
+  const composerCwd = selectedSession?.cwd ?? (!selectedSessionId && !cloud.state ? existingWorktree?.path : null) ?? projectPath;
   // What the `&` picker offers: the space's sessions in the repo this composer
   // is aimed at. The **space** is the same outer scope `visibleSessions` takes,
   // and for the same reason — a session another space is running must not be
@@ -2405,14 +2409,14 @@ function App() {
   useEffect(() => {
     setAnnotateHandler((sessionId, annotations) => {
       const active = sessionId === browserSessionId;
-      void addAnnotations(active ? attachmentKey(composerKey, composerCwd) : sessionId, annotations);
+      void addAnnotations(active ? attachmentKey(composerKey, composerProject) : sessionId, annotations);
       if (!active) return;
       if (!fullBrowserHasCard) return openBrowserChat();
       revealFloatingComposer();
       focusComposerOnMount();
     });
     return () => setAnnotateHandler(null);
-  }, [browserSessionId, composerKey, composerCwd, openBrowserChat, fullBrowserHasCard]);
+  }, [browserSessionId, composerKey, composerProject, openBrowserChat, fullBrowserHasCard]);
 
   // Every way of arriving at a session, so none of them can forget to leave the
   // issues page. The two sidebar buttons closed it and the chords beside them
@@ -3128,7 +3132,7 @@ function App() {
   useHotkey("worktree.toggle", () => setUseWorktree((v) => !v), {
     // A worktree has nothing to fork from until a project is picked, which is
     // the same condition the toggle itself is drawn under.
-    enabled: composingNewSession && projectPath !== null && !pendingBranch,
+    enabled: composingNewSession && projectPath !== null && !pendingBranch && !cloud.state,
   });
   // No accelerator: Shift+Tab on its own, and the model gets it because the
   // model is the pick reached for most often. The CLI spends this chord on
@@ -3660,18 +3664,39 @@ function App() {
     />
   );
 
+  const destination: DestinationProps = {
+    projects: sidebarProjects,
+    projectPath,
+    cloud: "__TAURI_INTERNALS__" in window ? cloud : undefined,
+    onSelectProject: (path) => {
+      if (!path && space) changeSpace(null);
+      handleSelectProject(path);
+    },
+    onAttachProject: (server, list) => handleAttachProject(server, list, space),
+    branches,
+    branch: useWorktree ? worktreeBase : branch,
+    onSelectBranch: useWorktree ? setWorktreeBase : handleSelectBranch,
+    onOpenBranches: refreshBranches,
+    pendingBranch,
+    onConfirmBranchSwitch: stash => pendingBranch && runCheckout(pendingBranch, stash),
+    onCancelBranchSwitch: () => setPendingBranch(null),
+    useWorktree,
+  };
+
   // One composer, drawn under the transcript on Chat and in the floating card
   // everywhere else. Draft and tray are module stores, so moving between the
   // two mounts loses nothing.
   const composer = (floating: boolean) => (
     <ChatInput
       floating={floating}
-      placeholder={!selectedSessionId && pendingIssue ? "Describe an issue. @files. /skills." : undefined}
+      placeholder={!selectedSessionId && pendingIssue ? "Describe an issue. @files. /skills."
+        : !floating && !shownSession ? "Ask anything, / for commands, @ for context" : undefined}
       onSend={(message, attachments, annotations, delivery) => void sendFromComposer(message, attachments, annotations, delivery)}
       commands={slashCommands}
       commandsLoading={slashCommandsLoading}
       mcpServers={mcpServers}
       cwd={composerCwd}
+      attachmentProject={composerProject}
       onStop={handleInterrupt}
       onCancelQueued={handleCancelQueued}
       onCancelRecording={cancelRecording}
@@ -3682,14 +3707,10 @@ function App() {
       busy={busy}
       sessionId={composerKey}
       isNewTask={!shownSession}
-      heading={
-        <NewTaskHeading
-          projects={sidebarProjects}
-          projectPath={projectPath}
-          onSelectProject={handleSelectProject}
-          onAttachProject={(server, list) => handleAttachProject(server, list, space)}
-        />
-      }
+      workspace={!floating && !shownSession}
+      heading={!selectedSessionId && <WorkspaceBar {...destination} draftKey={composerKey}
+        existingWorktree={existingWorktree} selectExistingWorktree={selectExistingWorktree}
+        setUseWorktree={setUseWorktree} />}
       target={composerTarget}
       issuesConnected={issuesConnected}
       issueTrackers={integrations.connected}
@@ -3801,27 +3822,12 @@ function App() {
           loadingModels={loadingModels}
           permissionMode={permissionMode}
           onPermissionModeChange={setPermissionMode}
-          projects={sidebarProjects}
-          projectPath={projectPath}
-          cloud={"__TAURI_INTERNALS__" in window ? cloud : undefined}
-          onSelectProject={(path) => {
-            if (!path && space) changeSpace(null);
-            handleSelectProject(path);
-          }}
-          onAttachProject={(server, list) => handleAttachProject(server, list, space)}
-          branches={branches}
-          branch={useWorktree ? worktreeBase : branch}
-          onSelectBranch={useWorktree ? setWorktreeBase : handleSelectBranch}
-          onOpenBranches={refreshBranches}
-          pendingBranch={pendingBranch}
-          onConfirmBranchSwitch={(stash) =>
-            pendingBranch && runCheckout(pendingBranch, stash)
-          }
-          onCancelBranchSwitch={() => setPendingBranch(null)}
-          useWorktree={useWorktree}
-          onToggleWorktree={() => setUseWorktree((v) => !v)}
+          {...destination}
+          onToggleWorktree={() => setUseWorktree(v => !v)}
+          existingCheckout={existingWorktree ? existingWorktree.branch ?? "Detached HEAD" : undefined}
+          destinationAbove={!floating && !shownSession}
           onMentionPage={pagesEnabled ? () => setPagePickerOpen(true) : undefined}
-          onAttach={() => void pickAttachments(attachmentKey(composerKey, composerCwd))}
+          onAttach={() => void pickAttachments(attachmentKey(composerKey, composerProject))}
           contextUsage={contextUsage}
           sessionId={selectedSessionId}
           isNewSession={!selectedSessionId}

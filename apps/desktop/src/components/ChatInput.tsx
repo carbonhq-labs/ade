@@ -8,6 +8,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { DropdownMenuClass } from "@/components/ui/dropdown-menu";
 import { Popover } from "radix-ui";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ArrowUp, ChevronDown, CornerDownLeft, Plus, Paperclip, Square, X } from "lucide-react";
@@ -109,6 +110,7 @@ type ChatInputProps = {
   /// worktree session mentions paths inside its tree — the CLI resolves `@path`
   /// against the directory it was spawned in, and those are the same one.
   cwd?: string | null;
+  attachmentProject?: string | null;
   /// An issue tracker is connected, so `#` opens a picker. Drawn in the
   /// placeholder and nowhere else — the picker itself simply finds nothing
   /// without one.
@@ -199,7 +201,8 @@ type ChatInputProps = {
   /// and the toolbar, dictation and Send share the row under it — in a session
   /// the toolbar sits below the card and Send rides the text's line.
   isNewTask?: boolean;
-  /// Drawn above the card on a new task: the home's headline.
+  workspace?: boolean;
+  /// Drawn above the card on the main new-task screen.
   heading?: ReactNode;
   /// The title of the session this box sends into, named in the placeholder.
   /// Only while a split view is up: one composer under several transcripts is
@@ -263,6 +266,7 @@ export default function ChatInput({
   commandsLoading = false,
   mcpServers = NO_MCP,
   cwd = null,
+  attachmentProject = cwd,
   issuesConnected = false,
   issueTrackers = { linear: false, github: false },
   sessions = [],
@@ -288,6 +292,7 @@ export default function ChatInput({
   sessionId = null,
   draftKey = sessionId,
   isNewTask = false,
+  workspace = false,
   heading,
   target = null,
   placeholder,
@@ -364,7 +369,7 @@ export default function ChatInput({
 
   const [recent, recordCommand] = useRecentCommands();
 
-  const attachKey = attachmentKey(draftKey, cwd);
+  const attachKey = attachmentKey(draftKey, attachmentProject);
   const attachments = useAttachments(attachKey);
   const annotations = useAnnotations(attachKey);
   const server = serverOfPath(cwd ?? "");
@@ -774,7 +779,7 @@ export default function ChatInput({
   /// copies of a submit button is two things to keep in step, and the one that
   /// is wrong is the one nobody is looking at.
   const controls = (
-    <div ref={controlsRef} className="ml-auto flex shrink-0 items-center gap-1">
+    <div ref={controlsRef} className="ml-auto flex shrink-0 items-center gap-1" data-composer-actions>
       {dictation}
 
       {/* One button, two jobs, and what is typed decides which. Stopping is what
@@ -786,7 +791,7 @@ export default function ChatInput({
           Enter-to-send lives in `onKeyDown`, not in this button being the form's
           submitter. On a new task it only ever sends: neither `busy` nor a
           queue is reachable before a session exists. */}
-      {!dictating &&
+      {!dictating && !(workspace && dictation && !canSend && !busy && !held && !notice && !preparingAnnotations) &&
         (() => {
           const stopping = busy && !canSend && !preparingAnnotations;
 
@@ -923,8 +928,9 @@ export default function ChatInput({
 
   return (
     <div className={cn(!floating && "px-4 pb-4", isNewTask && activity && "pb-0")}>
+      <DropdownMenuClass.Provider value={workspace ? "workspace-menu" : undefined}>
       <form
-        className={floating ? undefined : "mx-auto max-w-3xl"}
+        className={floating ? undefined : cn("mx-auto max-w-3xl", workspace && "workspace-composer")}
         onSubmit={(e) => {
           e.preventDefault();
           submit();
@@ -1353,6 +1359,7 @@ export default function ChatInput({
           <div className={floating ? "px-1.5 pb-1.5" : "pt-1.5"}>{toolbar}</div>
         )}
       </form>
+      </DropdownMenuClass.Provider>
     </div>
   );
 }

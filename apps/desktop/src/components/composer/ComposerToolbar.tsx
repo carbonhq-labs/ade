@@ -28,7 +28,7 @@ import type {
   Project,
 } from "@/types/events";
 
-type ComposerToolbarProps = {
+export type ComposerToolbarProps = {
   /// The server sends go to — the session's, else the picked project's.
   server: ServerId;
   /// Creation-time only, like project and branch: it decides which child runs.
@@ -55,6 +55,8 @@ type ComposerToolbarProps = {
   onPermissionModeChange: (mode: ApprovalPolicy) => void;
 
   cloud?: CloudPicker;
+  destinationAbove?: boolean;
+  existingCheckout?: string;
   projectPicker?: ReactNode;
   projects: Project[];
   projectPath: string | null;
@@ -129,6 +131,8 @@ export default function ComposerToolbar({
   permissionMode,
   onPermissionModeChange,
   cloud,
+  destinationAbove,
+  existingCheckout,
   projectPicker,
   projects,
   projectPath,
@@ -207,7 +211,7 @@ export default function ComposerToolbar({
 
       {!modelLast && model}
 
-      {isNewSession && (projectPicker ?? (
+      {isNewSession && !destinationAbove && (projectPicker ?? (
         <ProjectSelector
           cloud={cloud}
           projects={projects}
@@ -235,13 +239,14 @@ export default function ComposerToolbar({
         />
       )}
 
-      {isNewSession && projectPath && !cloud?.state && (
+      {isNewSession && !destinationAbove && projectPath && !cloud?.state && (
         <div className="relative flex items-center">
+          {existingCheckout && <span className="max-w-32 truncate text-ui text-muted-foreground">{existingCheckout}</span>}
           <WorktreeMenu
             key={projectPath}
             useWorktree={useWorktree}
             onToggleWorktree={onToggleWorktree}
-            branches={branches}
+            branches={existingCheckout ? null : branches}
             branch={branch}
             onSelectBranch={onSelectBranch}
             onOpenBranches={onOpenBranches}

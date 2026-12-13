@@ -54,7 +54,7 @@ import { playNotification } from "@/lib/sound";
 import { activeSpace, allowedInSpace, moveSpace, orderProjects, PROJECT_ORDER_KEY, SPACE_KEY, SPACE_LIST_KEY } from "@/lib/space";
 import { FIRST_MOUNT } from "@/lib/turnWindow";
 import { forget, stopWaiting, upload, waitFor } from "@/lib/uploads";
-import type { Draft } from "./useDrafts";
+import type { Draft, ExistingWorktree } from "./useDrafts";
 import { AgentEvent, Annotation, ApprovalPolicy, Attachment, BackgroundTask, BranchList, Effort, Harness, ImageRef, IssueRef, IssuesChangedEvent, Model, ModelId, Project, PromptDelivery, QueueChangedEvent, QueuedMessage, SendOutcome, SessionIndexItem, SessionPage, SessionSnapshot, SessionStatus, SessionStatusEvent, SessionTitleEvent } from "../types/events";
 
 type AskRef = { requestId: string; replyAsMessage?: boolean };
@@ -378,6 +378,7 @@ export function useSessions() {
     const [pendingBranch, setPendingBranch] = useState<string | null>(null);
     const [worktreeBase, setWorktreeBase] = useState<string | null>(null);
     const [useWorktree, setUseWorktreeState] = useState(() => prefs.useWorktree);
+    const [existingWorktree, setExistingWorktree] = useState<ExistingWorktree | null>(null);
     const cloud = useCloud(selectedSessionId ? null : projectPath, useWorktree ? worktreeBase ?? branches?.defaultBase ?? null : null, projects,
       (server, list) => setProjects((prev) => mergeFrom(prev, server, list, pathOfProject)));
     // The server the composer talks to: the open session's, else the picked
@@ -567,6 +568,12 @@ const setPermissionMode = (mode: ApprovalPolicy) => {
   if (!selectedSessionId) setPrefs({ permissionMode: mode });
 };
 
+const selectExistingWorktree = (tree: ExistingWorktree) => {
+  pickedProject.current = true;
+  setUseWorktreeState(false);
+  setExistingWorktree(tree);
+};
+
 // Sticky, unlike before. Someone who works in worktrees works in worktrees; the
 // old reset-to-off made them re-toggle it for every single task.
 //
@@ -575,6 +582,7 @@ const setPermissionMode = (mode: ApprovalPolicy) => {
 // the side effect twice with it.
 const setUseWorktree = (next: boolean | ((prev: boolean) => boolean)) => {
   const resolved = typeof next === "function" ? next(useWorktree) : next;
+  setExistingWorktree(null);
   setUseWorktreeState(resolved);
   setPrefs({ useWorktree: resolved });
 };
@@ -753,6 +761,8 @@ const retagSpace = async (from: string, to: string | null) => {
 const handleSelectProject = (path: string | null) => {
   pickedProject.current = true;
   if (path !== projectPath) {
+    if (existingWorktree) setUseWorktreeState(prefs.useWorktree);
+    setExistingWorktree(null);
     setWorktreeBase(null);
     setPendingBranch(null);
     setBranch(null);
@@ -985,6 +995,7 @@ const handleSendMsg = async (
   // replaces the map entry, and must survive this send landing.
   const sentPick = !target && sessionId ? unsentPicks.current.get(sessionId) : undefined;
 
+  const tree = isNewSession && !target && !machine ? existingWorktree : null;
   const existing = sessionId ? sessions.find((s) => s.sessionId === sessionId) : undefined;
   // The backend reads the recorded cwd on resume, so this only has to be right
   // for a new session.
@@ -1046,9 +1057,9 @@ const handleSendMsg = async (
       olderBefore: null,
       sessionId,
       harness,
-      cwd,
+      cwd: tree?.path ?? cwd,
       projectPath: projectPath ?? cwd,
-      branch: !useWorktree ? branch : null,
+      branch: tree ? tree.branch : !useWorktree ? branch : null,
       worktreeName: null,
       worktreeRemoved: false,
       // Provisional. The backend truncates its own way and `session_title`
@@ -1115,6 +1126,13 @@ const handleSendMsg = async (
     // A stopped machine with a wake command is woken before the uploads and
     // agent options below ask anything of it, or they fail first (#417).
     if (isNewSession && server !== LOCAL) await invoke("wake_server", { server }, LOCAL);
+    // Older servers ignore extra send arguments. Check support before sending a restored draft.
+    if (tree) {
+      const trees = await invoke<ExistingWorktree[]>("list_worktrees", { cwd });
+      if (!trees.some(t => t.path === tree.path && t.branch === tree.branch)) {
+        throw new Error("Choose an available worktree on this machine.");
+      }
+    }
     // A crop goes over like an attachment does: it is a file on this Mac.
     const crops = annotations.flatMap((a) => (a.crop ? [a.crop] : []));
     const files = [...attachments, ...crops];
@@ -1186,9 +1204,8 @@ const handleSendMsg = async (
       // disk than on screen.
       fast,
       cwd,
-      // Recorded, not acted on — the picker already checked it out. Null for a
-      // worktree session, whose branch the CLI names itself.
-      branch: isNewSession && !useWorktree ? branch : null,
+      existingWorktree: tree?.path ?? null,
+      branch: tree ? tree.branch : isNewSession && !useWorktree ? branch : null,
       useWorktree: isNewSession && useWorktree,
       worktreeName: null,
       baseRef: isNewSession && useWorktree ? baseRef : null,
@@ -1541,6 +1558,7 @@ const handleNewSession = () => {
   setPermissionModeState(prefs.permissionMode);
   setFastState(prefs.fast);
   setUseWorktreeState(prefs.useWorktree);
+  setExistingWorktree(null);
   setWorktreeBase(null);
   setBranch(branches?.current ?? null);
 };
@@ -1591,8 +1609,9 @@ const restoreSessionControls = (
 const restoreDraftControls = (draft: Draft) => {
   handleNewSession();
   restoreSessionControls({ ...draft, sessionId: draft.id });
-  setUseWorktreeState(draft.useWorktree);
   handleSelectProject(draft.projectPath);
+  setUseWorktreeState(!draft.existingWorktree && draft.useWorktree);
+  setExistingWorktree(draft.existingWorktree ?? null);
   setWorktreeBase(draft.base ?? null);
 };
 
@@ -3655,6 +3674,6 @@ const fastNote = useSessionDerived(selectedSessionId, fastNotice);
 
 const contextUsage = useSessionDerived(selectedSessionId, contextUsageOf, similar);
 
-return {cloud, harness, setHarness, sessions, selectedSessionId, selectedSession, newTaskId, sessionIndexItems, statusBySession, askingSessions, asksBySession, archivedShown, archivedRequested: showArchived, setShowArchived, models, refreshModels, reloadModels, seedFxModels, loadingModels, modelId, effort, fast, setFast, fastNote, permissionMode, projects: orderedProjects, machineProjects, projectPath, branches, branch, worktreeBase, setWorktreeBase, useWorktree, busy, backgroundTasks, liveTaskIds, tasksBySession, contextUsage, error, setError, handleModelChange, loadModelsFor, setPermissionMode, handleAttachProject, handleSelectProject, handleRemoveProject, updateProject, setProjectAppearance, setProjectPinned, setProjectSpace, moveProject, retagSpace, canAnnounce, handleSelectBranch, refreshBranches, pendingBranch, setPendingBranch, runCheckout, setUseWorktree, handleSendMsg, sendCanvasMessage, canvasModelFor, handleInterrupt, handleStopTask, queuedMessages, handleCancelQueued, handleSteerQueued, handleRespondPermission, handleAnswerQuestions, handleSelectSessionIndexItem, handleNewSession, restoreDraftControls, markSessionUnread, setSessionFlags, forkSession, unlinkIssue, detachSession, deleteSession, removeWorktree, ensureLoaded, setNeighbours, dropNeighbours, setOnScreen, setCrewSeen, setQuietSessions, paneState, indexSide, navGen, activeServer};
+return {cloud, existingWorktree, selectExistingWorktree, harness, setHarness, sessions, selectedSessionId, selectedSession, newTaskId, sessionIndexItems, statusBySession, askingSessions, asksBySession, archivedShown, archivedRequested: showArchived, setShowArchived, models, refreshModels, reloadModels, seedFxModels, loadingModels, modelId, effort, fast, setFast, fastNote, permissionMode, projects: orderedProjects, machineProjects, projectPath, branches, branch, worktreeBase, setWorktreeBase, useWorktree, busy, backgroundTasks, liveTaskIds, tasksBySession, contextUsage, error, setError, handleModelChange, loadModelsFor, setPermissionMode, handleAttachProject, handleSelectProject, handleRemoveProject, updateProject, setProjectAppearance, setProjectPinned, setProjectSpace, moveProject, retagSpace, canAnnounce, handleSelectBranch, refreshBranches, pendingBranch, setPendingBranch, runCheckout, setUseWorktree, handleSendMsg, sendCanvasMessage, canvasModelFor, handleInterrupt, handleStopTask, queuedMessages, handleCancelQueued, handleSteerQueued, handleRespondPermission, handleAnswerQuestions, handleSelectSessionIndexItem, handleNewSession, restoreDraftControls, markSessionUnread, setSessionFlags, forkSession, unlinkIssue, detachSession, deleteSession, removeWorktree, ensureLoaded, setNeighbours, dropNeighbours, setOnScreen, setCrewSeen, setQuietSessions, paneState, indexSide, navGen, activeServer};
 
 }
