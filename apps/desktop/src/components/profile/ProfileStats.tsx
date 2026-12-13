@@ -1,3 +1,4 @@
+import AgentRecordsNote from "@/components/AgentRecordsNote";
 import { Button } from "@/components/ui/button";
 import Spinner from "@/components/ui/spinner";
 import type { useProfileUsage } from "@/hooks/useProfileUsage";
@@ -32,12 +33,25 @@ function durationLabel(ms: number | null): string {
   return `${Math.floor(hours / 24)}d ${hours % 24}h`;
 }
 
-export default function ProfileStats({ usage, notes, retry, loading }: ReturnType<typeof useProfileUsage>) {
+export default function ProfileStats({
+  usage,
+  notes,
+  retry,
+  loading,
+  withoutAgentRecords,
+  onAgentRecordsSettings,
+}: ReturnType<typeof useProfileUsage> & { onAgentRecordsSettings?: () => void }) {
   const details = usage ? ["All machines", "UTC"] : [];
   if (usage && usage.undatedTokens > 0) details.push(`${compactTokens(usage.undatedTokens)} lifetime tokens have no activity date`);
   const status = (
     <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-      <span>{[...details, ...notes].join(" · ")}</span>
+      <span>
+        {[...details, ...notes].join(" · ")}
+        {withoutAgentRecords && <>
+          {" · "}
+          <AgentRecordsNote inline machines={withoutAgentRecords} onSettings={onAgentRecordsSettings} />
+        </>}
+      </span>
       {retry && <Button variant="outline" size="sm" onClick={retry}>Retry</Button>}
     </div>
   );

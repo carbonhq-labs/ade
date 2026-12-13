@@ -13,7 +13,7 @@ import { useProfileUsage } from "@/hooks/useProfileUsage";
 import { PROJECT_IMAGE_TYPES, readSquareImage } from "@/lib/projectAppearance";
 import { MAX_PROFILE_NAME_LENGTH, type UserProfile } from "@/lib/userProfile";
 
-export default function ProfilePage({ profile, onSave, onClose, rail, navigation, activity, fullscreen }: {
+export default function ProfilePage({ profile, onSave, onClose, rail, navigation, activity, fullscreen, onAgentRecordsSettings }: {
   profile: UserProfile;
   onSave: (profile: UserProfile) => Promise<void>;
   onClose: () => void;
@@ -21,6 +21,8 @@ export default function ProfilePage({ profile, onSave, onClose, rail, navigation
   navigation: ReactNode;
   activity: (heatmap: ProfileHeatmap) => ReactNode;
   fullscreen: boolean;
+  /// Opens the switch that lets token counts read Claude Code's and Codex's records.
+  onAgentRecordsSettings?: () => void;
 }) {
   const stats = useProfileUsage();
   const [editing, setEditing] = useState(false);
@@ -57,7 +59,7 @@ export default function ProfilePage({ profile, onSave, onClose, rail, navigation
             <UserAvatar profile={profile} className="size-24 text-4xl sm:size-28" />
             <h1 className="max-w-full text-2xl font-semibold [overflow-wrap:anywhere]">{profile.name || "Your profile"}</h1>
           </div>
-          <ProfileStats {...stats} />
+          <ProfileStats {...stats} onAgentRecordsSettings={onAgentRecordsSettings} />
         </div>
         <div className="mt-9 pb-14">{activity(stats.heatmap)}</div>
       </main>

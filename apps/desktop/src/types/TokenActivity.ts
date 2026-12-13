@@ -13,4 +13,9 @@ export type TokenActivity = { byCwd: Array<CwdTokens>,
 /**
  * Counted in a Carbon log with no readable time.
  */
-undated: number, };
+undated: number, 
+/**
+ * Whether Claude Code's and Codex's own records were read. False means
+ * only the sessions Carbon ran of those two are counted.
+ */
+readsAgentRecords: boolean, };

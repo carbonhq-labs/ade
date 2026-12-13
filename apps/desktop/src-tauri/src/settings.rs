@@ -61,6 +61,12 @@ pub struct AppSettings {
     /// Rust starts it at launch, before any webview exists to ask.
     #[serde(default)]
     pub remote_access: bool,
+    /// Whether the token ledger may read Claude Code's and Codex's own session
+    /// records. `None` is never answered and reads as no: Carbon reads nothing
+    /// from those folders until the reader agrees. Here because the server
+    /// counts tokens, a headless one included, with no webview to ask.
+    #[serde(default)]
+    pub read_agent_records: Option<bool>,
     // Older builds sharing this file still read it; current builds always expose Spaces.
     #[serde(default = "enabled_by_default")]
     pub pages_enabled: bool,
@@ -128,6 +134,7 @@ impl Default for AppSettings {
             linear_account: None,
             transcription: TranscriptionSettings::default(),
             remote_access: false,
+            read_agent_records: None,
             pages_enabled: true,
         }
     }
@@ -296,6 +303,7 @@ mod tests {
             linear_account: None,
             transcription: TranscriptionSettings::default(),
             remote_access: true,
+            read_agent_records: Some(true),
         };
 
         write_to(&dir, &off).await.unwrap();

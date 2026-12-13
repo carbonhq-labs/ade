@@ -16,6 +16,8 @@ pub(crate) struct ProfileUsage {
     daily_tokens: Vec<(String, u64)>,
     hourly_tokens: Vec<(i64, u64)>,
     session_starts: Vec<String>,
+    /// See [`token_ledger::TokenActivity::reads_agent_records`].
+    reads_agent_records: bool,
 }
 
 /// Tokens come from the machine-wide ledger (see [`token_ledger`]); the
@@ -63,6 +65,7 @@ fn summarize(activity: token_ledger::TokenActivity, longest_turn_ms: Option<u64>
         daily_tokens: daily.into_iter().map(|(day, tokens)| (day.to_string(), tokens)).collect(),
         hourly_tokens: hourly.into_iter().collect(),
         session_starts,
+        reads_agent_records: activity.reads_agent_records,
     }
 }
 
@@ -79,6 +82,7 @@ mod tests {
                 CwdTokens { cwd: "/b".into(), hours: vec![(23, 7), (24, 3)] },
             ],
             undated: 4,
+            reads_agent_records: true,
         };
         let usage = summarize(activity, None, vec![]);
         assert_eq!(usage.hourly_tokens, [(22, 5), (23, 15), (24, 3)]);
