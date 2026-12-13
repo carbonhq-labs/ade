@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { invoke, listen } from "@/lib/transport";
 
-import { UPDATE_CHANNEL } from "@/lib/updateChannel";
-import type { InstallError, UpdateStatus } from "@/types/events";
+import { useLocalStorage } from "@/hooks/useLocalStorage";
+import type { InstallError, UpdateChannel, UpdateStatus } from "@/types/events";
 
 // How old the last good check may get. Well under a day, so a failed check or
 // two still leaves the app checking at least daily.
@@ -61,6 +61,11 @@ export function updateFailure(manual: ManualCheck): string | null {
 /// reach the manifest emits nothing, so no network is silent rather than an
 /// error the reader can do nothing about.
 export function useUpdater() {
+  // Start stable even if an old pre-1.0 install saved ade.updateChannel.
+  const [beta, setBetaUpdates] = useLocalStorage("ade.betaUpdates", false);
+  const channel: UpdateChannel = beta === true ? "beta" : "stable";
+  const channelRef = useRef(channel);
+  channelRef.current = channel;
   const [status, setStatus] = useState<UpdateStatus | null>(null);
   const [manual, setManual] = useState<ManualCheck>("idle");
 
@@ -85,8 +90,12 @@ export function useUpdater() {
   const nextCheckAt = useRef(0);
 
   useEffect(() => {
-    const unlisten = listen<UpdateStatus>("update_status", (event) => {
-      setStatus(event.payload);
+    setStatus(null);
+    setManual("idle");
+    const unlisten = listen<{ channel: UpdateChannel; status: UpdateStatus }>("update_status", ({ payload }) => {
+      if (payload.channel !== channelRef.current) return;
+      statusRef.current = payload.status;
+      setStatus(payload.status);
     });
 
     // A check still running is its own answer — so the guard returns before
@@ -99,8 +108,9 @@ export function useUpdater() {
       if (inFlight.current) return;
       inFlight.current = true;
       if (byHand) setManual("checking");
-      void invoke("check_update", { channel: UPDATE_CHANNEL })
+      void invoke("check_update", { channel })
         .then(() => {
+          if (channel !== channelRef.current) return;
           nextCheckAt.current = Date.now() + CHECK_INTERVAL_MS;
           if (!byHand) return;
           // The command emits nothing and still resolves when there is nothing
@@ -108,6 +118,8 @@ export function useUpdater() {
           setManual(statusRef.current ? "idle" : "up_to_date");
         })
         .catch((e) => {
+          if (channel !== channelRef.current) return;
+          if (statusRef.current?.state === "downloading") setStatus(null);
           console.warn("[update check]", e);
           nextCheckAt.current = Date.now() + TICK_MS;
           // Silence is right for the scheduled check — being offline is not
@@ -117,6 +129,8 @@ export function useUpdater() {
         })
         .finally(() => {
           inFlight.current = false;
+          // A switch during a download owes the newly selected channel a check.
+          if (channel !== channelRef.current) checkRef.current();
         });
     };
 
@@ -137,7 +151,7 @@ export function useUpdater() {
       clearInterval(timer);
       window.removeEventListener("focus", checkIfStale);
     };
-  }, []);
+  }, [channel]);
 
   // Both verdicts retire themselves. Neither is a state the app should still be
   // in when the reader next looks at the sidebar.
@@ -158,7 +172,7 @@ export function useUpdater() {
   // where the other way round costs one press of a button that then works.
   const install = useCallback(() => {
     setManual("idle");
-    return invoke("install_update").catch((e: unknown) => {
+    return invoke("install_update", { channel: channelRef.current }).catch((e: unknown) => {
       console.error("[update install]", e);
       const stage = (e as InstallError | null)?.stage;
       setManual(stage === "relaunch" ? "relaunch_failed" : "install_failed");
@@ -169,5 +183,5 @@ export function useUpdater() {
   // asked for from the menu bar are one thing with one in-flight guard.
   const checkNow = useCallback(() => checkRef.current(true), []);
 
-  return { status, manual, install, checkNow };
+  return { channel, setBetaUpdates, status, manual, install, checkNow };
 }

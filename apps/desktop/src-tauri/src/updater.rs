@@ -16,8 +16,8 @@ use ts_rs::TS;
 
 use crate::analytics;
 
-const STABLE_MANIFEST: &str = "https://matthieu-pm.github.io/carbonhq/stable.json";
-const BETA_MANIFEST: &str = "https://matthieu-pm.github.io/carbonhq/beta.json";
+const STABLE_MANIFEST: &str = "https://carbonhq-labs.github.io/ade/stable.json";
+const BETA_MANIFEST: &str = "https://carbonhq-labs.github.io/ade/beta.json";
 
 /// The app menu's "Check for Updates…" item.
 pub const CHECK_UPDATE_ID: &str = "check_update";
@@ -70,7 +70,7 @@ pub enum UpdateStatus {
 /// ~15MB once, and a file would need its own cleanup on the paths where the
 /// user never installs.
 #[derive(Default)]
-pub struct PendingUpdate(Mutex<Option<(Update, Vec<u8>)>>);
+pub struct PendingUpdate(Mutex<Option<(UpdateChannel, Update, Vec<u8>)>>);
 
 /// Which half of the install failed, and it is tagged because the two have
 /// opposite cures: a swap that did not complete leaves nothing to open, so
@@ -126,13 +126,15 @@ pub async fn check_update(
     // A bundle already downloaded is the version to beat, not the one running:
     // judged against the running one, a newer release than the bundle could
     // never be found until the reader restarted onto the stale one.
-    let pending = app
-        .state::<PendingUpdate>()
-        .0
-        .lock()
-        .map_err(|_| "pending update lock poisoned".to_string())?
-        .as_ref()
-        .map(|(update, _)| update.version.clone());
+    let pending = {
+        let state = app.state::<PendingUpdate>();
+        let mut bundle = state.0.lock().map_err(|_| "pending update lock poisoned")?;
+        // A plain version can be a beta. Only the manifest identifies the channel.
+        if bundle.as_ref().is_some_and(|(source, ..)| *source != channel) {
+            *bundle = None;
+        }
+        bundle.as_ref().map(|(_, update, _)| update.version.clone())
+    };
     // A newer bundle downloads under the one already ready, so its row keeps
     // its button rather than turning into a bar that a failed download strands.
     let quiet = pending.is_some();
@@ -157,6 +159,7 @@ pub async fn check_update(
     if !quiet {
         emit_status(
             &app,
+            channel,
             UpdateStatus::Downloading {
                 version: version.clone(),
                 percent: None,
@@ -188,6 +191,7 @@ pub async fn check_update(
                 last_percent = Some(percent);
                 emit_status(
                     &progress_app,
+                    channel,
                     UpdateStatus::Downloading {
                         version: progress_version.clone(),
                         percent: Some(percent),
@@ -203,9 +207,9 @@ pub async fn check_update(
         .0
         .lock()
         .map_err(|_| "pending update lock poisoned".to_string())?
-        .replace((update, bytes));
+        .replace((channel, update, bytes));
 
-    emit_status(&app, UpdateStatus::Ready { version, notes });
+    emit_status(&app, channel, UpdateStatus::Ready { version, notes });
     Ok(())
 }
 
@@ -222,8 +226,8 @@ pub async fn check_update(
 /// relaunch was never reached, the app simply quit, and there was nothing left
 /// running to say so. Nothing here may call `restart` again for that reason.
 #[tauri::command]
-pub async fn install_update(app: AppHandle) -> Result<(), InstallError> {
-    let outcome = install(app).await;
+pub async fn install_update(app: AppHandle, channel: UpdateChannel) -> Result<(), InstallError> {
+    let outcome = install(app, channel).await;
 
     // One report for four ways to fail, which is why the body is split out. A
     // broken updater is otherwise entirely invisible: the reader stops getting
@@ -237,7 +241,7 @@ pub async fn install_update(app: AppHandle) -> Result<(), InstallError> {
 }
 
 /// The body of [`install_update`], split out so every failure passes one point.
-async fn install(app: AppHandle) -> Result<(), InstallError> {
+async fn install(app: AppHandle, channel: UpdateChannel) -> Result<(), InstallError> {
     // Cloned rather than taken, so a failed install leaves the bundle in place
     // to be retried. Taking it would strand the row on a button that can only
     // ever error until the next check found something newer.
@@ -246,9 +250,11 @@ async fn install(app: AppHandle) -> Result<(), InstallError> {
         .0
         .lock()
         .map_err(|_| InstallError::install("pending update lock poisoned"))?
-        .clone();
+        .as_ref()
+        .filter(|(source, ..)| *source == channel)
+        .cloned();
 
-    let Some((update, bytes)) = pending else {
+    let Some((_, update, bytes)) = pending else {
         return Err(InstallError::install("no update has been downloaded"));
     };
 
@@ -344,8 +350,8 @@ fn version_to_beat(running: semver::Version, pending: Option<&str>) -> semver::V
         .map_or(running.clone(), |p| p.max(running))
 }
 
-fn emit_status(app: &AppHandle, status: UpdateStatus) {
-    if let Err(e) = app.emit("update_status", &status) {
+fn emit_status(app: &AppHandle, channel: UpdateChannel, status: UpdateStatus) {
+    if let Err(e) = app.emit("update_status", json!({ "channel": channel, "status": status })) {
         eprintln!("[update status emit err] {e}");
     }
 }

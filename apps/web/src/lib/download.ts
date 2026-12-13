@@ -1,11 +1,11 @@
-import { RELEASE_REPO } from "@/lib/links";
+import { REPO } from "@/lib/links";
 
-const STABLE_MANIFEST = "https://matthieu-pm.github.io/carbonhq/stable.json";
-export const MACOS_BETA = `${RELEASE_REPO}/releases/download/v0.33.7/Carbon_0.33.7_universal.dmg`;
+const STABLE_MANIFEST = "https://carbonhq-labs.github.io/ade/stable.json";
+const MACOS_FALLBACK = `${REPO}/releases/download/v1.0.0/Carbon_1.0.0_universal.dmg`;
 
-/// Offer the published beta until a stable desktop installer is available.
+/// Keep a known stable installer available if Pages or GitHub is unreachable.
 export async function macosDownload(): Promise<string> {
-  return (await stableDownload()) ?? MACOS_BETA;
+  return (await stableDownload()) ?? MACOS_FALLBACK;
 }
 
 /// The stable manifest selects the desktop release independently of CLI tags.
@@ -21,7 +21,7 @@ async function stableDownload(): Promise<string | null> {
     const mirror = process.env.DOWNLOADS_URL?.replace(/\/$/, "");
     if (mirror) return `${mirror}/Carbon_universal.dmg`;
 
-    const repo = new URL(RELEASE_REPO).pathname.slice(1);
+    const repo = new URL(REPO).pathname.slice(1);
     const release = await fetch(`https://api.github.com/repos/${repo}/releases/tags/v${version}`, {
       ...options,
       signal: AbortSignal.timeout(5000),

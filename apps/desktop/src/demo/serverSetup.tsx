@@ -18,6 +18,7 @@ import Rail from "@/components/layout/Rail";
 import NavButtons from "@/components/layout/NavButtons";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import DemoThemeBar from "@/demo/ThemeBar";
+import { useUpdater } from "@/hooks/useUpdater";
 import { useIntegrations } from "@/hooks/useIntegrations";
 import { cn } from "@/lib/utils";
 import type {
@@ -429,6 +430,8 @@ mockIPC(
   async (cmd, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
     switch (cmd) {
+      case "check_update":
+        return null;
       case "list_servers":
         return servers;
       case "add_server": {
@@ -873,6 +876,7 @@ function Demo() {
   const [tab, setTab] = useState<SettingsTab>(SCENARIOS[0].tab);
   const fail = useFailNext();
   const integrations = useIntegrations(false);
+  const updater = useUpdater();
   // Remembered across reloads, since every edit reloads the page.
   const [barShown, setBarShown] = useState(() => localStorage.getItem("demo.serverSetup.bar") !== "hidden");
   const showBar = (shown: boolean) => {
@@ -969,11 +973,13 @@ function Demo() {
             panelSide="right"
             onPanelSideChange={() => {}}
             integrations={integrations}
-            updateStatus={null}
-            updateManual="idle"
+            updateStatus={updater.status}
+            updateManual={updater.manual}
             updateBlocked={false}
-            onCheckUpdates={() => {}}
+            onCheckUpdates={updater.checkNow}
             onInstallUpdate={() => {}}
+            updateChannel={updater.channel}
+            onBetaUpdatesChange={updater.setBetaUpdates}
             cwd={picked.scenario.cwd ?? "/Users/you/code/carbon"}
           />
           {picked.scenario.attach && (

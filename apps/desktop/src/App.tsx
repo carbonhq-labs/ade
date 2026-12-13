@@ -631,12 +631,14 @@ function App() {
   const sidebarProjects = useMemo(() => inSpace(machineProjects, space), [machineProjects, space]);
   const spaceProjects = useMemo(() => inSpace(projects, space), [projects, space]);
   const {
+    channel: updateChannel,
+    setBetaUpdates,
     status: updateStatus,
     manual: updateManual,
     install: installAppUpdate,
     checkNow: checkForUpdates,
   } = useUpdater();
-  const { request: installUpdate, dialog: serverUpdateDialog } = useInstallWithServers(installAppUpdate);
+  const { request: installUpdate, dialog: serverUpdateDialog } = useInstallWithServers(installAppUpdate, updateChannel);
 
   // Every session the app has started this run, not the open one: the install
   // relaunches the app, so any live child is one this would kill mid-turn. A
@@ -977,12 +979,14 @@ function App() {
     setSettingsTab("changelog");
     setSettingsOpen(true);
   }, []);
-  // Once a launch: a release flagged `notify` that the reader runs and has not
-  // dismissed yet gets the what's-new card.
   const [whatsNew, setWhatsNew] = useState<{ release: Release; seen: string } | null>(null);
   useEffect(() => {
-    checkChangelog().then(setWhatsNew, () => {});
-  }, []);
+    let current = true;
+    checkChangelog(updateChannel).then((card) => {
+      if (current) setWhatsNew(card);
+    }, () => {});
+    return () => { current = false; };
+  }, [updateChannel]);
   const closeWhatsNew = (view: boolean) => {
     if (whatsNew) markChangelogSeen(whatsNew.seen);
     setWhatsNew(null);
@@ -4950,6 +4954,8 @@ function App() {
       updateBlocked={anyRunning}
       onCheckUpdates={checkForUpdates}
       onInstallUpdate={installUpdate}
+      updateChannel={updateChannel}
+      onBetaUpdatesChange={setBetaUpdates}
       // Where the Accounts tab runs its probes and opens its terminal: the
       // selected session's directory, the picked project otherwise. Empty is
       // ordinary — a new task has no session yet. This Mac's alone: the tab

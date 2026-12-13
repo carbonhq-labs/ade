@@ -271,7 +271,7 @@ async fn refresh_releases(fresh: Duration) -> Result<(), String> {
     }
     let read = async {
         let list: Vec<Value> = crate::http()
-            .get("https://api.github.com/repos/matthieu-pm/carbonhq/releases?per_page=100")
+            .get("https://api.github.com/repos/carbonhq-labs/ade/releases?per_page=100")
             .header("User-Agent", "carbon")
             .timeout(Duration::from_secs(10))
             .send()

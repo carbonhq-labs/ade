@@ -14,7 +14,7 @@ import {
   type Release,
 } from "@/lib/changelog";
 import { cn } from "@/lib/utils";
-import { UPDATE_CHANNEL } from "@/lib/updateChannel";
+import type { UpdateChannel } from "@/types/events";
 
 /// Each kind's mark and colour. Tokens, not literals, so both modes keep them
 /// readable; yellow and red stay out, meaning "wants you" and "failed".
@@ -141,7 +141,7 @@ function formatDate(date: string): string {
 
 /// Every release, newest first, as carbonhq.sh/changelog draws it. The beta
 /// channel sees betas too.
-export default function ChangelogSettings() {
+export default function ChangelogSettings({ channel }: { channel: UpdateChannel }) {
   const [releases, setReleases] = useState<Release[] | null>(lastChangelog);
   const [failed, setFailed] = useState(false);
 
@@ -165,7 +165,7 @@ export default function ChangelogSettings() {
 
   return (
     <div className="flex flex-col gap-10">
-      {forChannel(releases, UPDATE_CHANNEL)
+      {forChannel(releases, channel)
         .filter((r) => r.sections.length > 0)
         .map((r) => (
           <article key={r.version} className="flex flex-col gap-4">
