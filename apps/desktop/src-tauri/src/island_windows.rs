@@ -200,6 +200,7 @@ fn ensure_windows() -> Result<(), String> {
                 .shadow(true)
                 .build()
                 .map_err(|e| e.to_string())?;
+        crate::windows_window::hide_menu_bar(&window);
         let hidden = window.clone();
         window.on_window_event(move |event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -224,6 +225,7 @@ fn ensure_windows() -> Result<(), String> {
         .shadow(false)
         .build()
         .map_err(|e| e.to_string())?;
+        crate::windows_window::hide_menu_bar(&window);
         window.on_window_event(|event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
@@ -249,6 +251,7 @@ fn ensure_windows() -> Result<(), String> {
         .shadow(false)
         .build()
         .map_err(|e| e.to_string())?;
+        crate::windows_window::hide_menu_bar(&window);
         window
             .set_ignore_cursor_events(true)
             .map_err(|e| e.to_string())?;
