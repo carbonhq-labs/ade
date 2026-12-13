@@ -314,6 +314,20 @@ pub(crate) fn announce() {
     }
 }
 
+/// Only the app provisioning this machine has a draft waiting for its status.
+pub(crate) fn cloud_progress(server: &str, message: &str) {
+    if let Some(sink) = SINK.get() {
+        let _ = sink.emit("cloud_progress", json!({ "server": server, "message": message }));
+    }
+}
+
+/// Cleanup can finish after the reader has switched projects.
+pub(crate) fn cloud_cleanup_failed(message: &str) {
+    if let Some(sink) = SINK.get() {
+        let _ = sink.emit("cloud_cleanup_failed", message);
+    }
+}
+
 /// This Mac's server, as the remote ones are drawn.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn local_server() -> Option<ServerInfo> {
@@ -497,7 +511,18 @@ async fn run(id: String) {
             tokio::time::sleep(Duration::from_millis(500)).await;
             continue;
         }
-        let kept_token = crate::issues::credential(&credential_name(&id)).await.unwrap_or_default();
+        let cloud = if let Some(machine) = saved.url.strip_prefix("cloud://") {
+            match crate::cloud::forward(machine).await {
+                Ok(forward) => Some(forward),
+                Err(e) => {
+                    set_status(&id, ServerStatus::Disconnected, Some(e));
+                    return;
+                }
+            }
+        } else { None };
+        let kept_token = if cloud.is_none() {
+            crate::issues::credential(&credential_name(&id)).await.unwrap_or_default()
+        } else { String::new() };
         // `admitted` is a socket the SSH fallback already opened, kept rather
         // than thrown away and opened a second time.
         let (url, token, tunnel, admitted) = match &saved.ssh {
@@ -524,7 +549,10 @@ async fn run(id: String) {
                     }
                 }
             },
-            None => (saved.url, kept_token, None, None),
+            None => match &cloud {
+                Some(f) => (f.url.clone(), f.token.clone(), None, None),
+                None => (saved.url, kept_token, None, None),
+            },
         };
         // Through a tunnel, a refused admit is usually ssh refusing the forward,
         // and ssh's own sentence says that better than a closed socket does.
@@ -574,6 +602,7 @@ async fn run(id: String) {
             }
             Err(e) => set_status(&id, ServerStatus::Disconnected, Some(said(e))),
         }
+        drop(cloud);
         drop(tunnel);
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(MAX_BACKOFF);
@@ -782,6 +811,22 @@ pub async fn add_server(url: String, token: String, name: Option<String>, wake: 
     crate::analytics::track("feature_used", json!({ "feature": "server_added", "via": "address" }));
     let added = conns().iter().find(|c| c.saved.id == id).map(info);
     added.ok_or_else(|| "the server was removed while it was being added".into())
+}
+
+/// Register a task machine without persisting its token or an ephemeral local port.
+pub(crate) async fn add_cloud(id: &str, machine: &str) -> Result<(), String> {
+    let name = format!("Cloud {}", &id[6..14]);
+    {
+        let mut list = conns();
+        refuse_taken(&list, &name, None)?;
+        list.push(Conn::new(Saved {
+            id: id.into(), name, url: format!("cloud://{machine}"), ssh: None,
+            off: false, beta: false, ignored: None, wake: None, unknown: Default::default(),
+        }));
+    }
+    save().await?;
+    announce();
+    connected_by(id, "Cloud", tokio::time::Instant::now() + Duration::from_secs(45)).await
 }
 
 /// Points a server added by address at a new one, keeping its token: what a
@@ -1046,6 +1091,13 @@ pub async fn wake_server(server: String) -> Result<(), String> {
     if server == LOCAL {
         return Ok(());
     }
+    let machine = conns().iter().find(|c| c.saved.id == server && c.outgoing.is_none())
+        .and_then(|c| c.saved.url.strip_prefix("cloud://").map(str::to_owned));
+    if let Some(machine) = machine {
+        crate::cloud::resume(&machine).await?;
+        set_server_on(server.clone(), true).await?;
+        return connected_by(&server, "Cloud", tokio::time::Instant::now() + Duration::from_secs(45)).await;
+    }
     wake_if_asleep(&server).await
 }
 
@@ -1176,6 +1228,9 @@ pub async fn server_invoke(server: String, cmd: String, args: Value) -> Result<V
         let Some(outgoing) = &conn.outgoing else {
             return Err(json!(format!("{} is not connected", conn.saved.name)));
         };
+        if created.is_some() && server.starts_with("cloud-") && !crate::cloud::claim(&server) {
+            return Err(json!("Select Cloud again to start a fresh task."));
+        }
         let frame = json!({ "id": call, "cmd": cmd, "args": args }).to_string();
         if outgoing.send(frame).is_err() {
             return Err(json!(format!("{} is not connected", conn.saved.name)));

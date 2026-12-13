@@ -170,3 +170,12 @@ it("keeps the Windows machine and volume when sharing sibling folders", () => {
     expect(() => relativeFolder(root, onBox("\\\\host\\other\\Docs"))).toThrow();
   }
 });
+
+it("groups Cloud history without offering an old task as a new checkout", () => {
+  const task = { ...mac, path: qualify("/home/user/carbon-task", "cloud-123"), folders: [] };
+  const [project] = groupProjects([task, mac, box], [task.path]);
+  expect(machinesOf(project)).toEqual([mac, box]);
+  expect(preferredPath(project)).toBe(mac.path);
+  expect(projectOf([project], task.path)).toBe(project);
+  expect(groupProjects([task])).toEqual([]);
+});

@@ -63,7 +63,7 @@ export default function AttachProjectDialog({
   /// Every route ends in the list `add_project` answers for `server`.
   onAttached: (server: ServerId, list: Project[]) => void;
 }) {
-  const remotes = useServers().filter((s) => s.status === "connected");
+  const remotes = useServers().filter((s) => s.status === "connected" && !s.id.startsWith("cloud-"));
   const choices = [LOCAL, ...remotes.map((s) => s.id)].filter((id) =>
     !linkTo || !machinesOf(linkTo).some((p) => serverOfPath(p.path) === id),
   );

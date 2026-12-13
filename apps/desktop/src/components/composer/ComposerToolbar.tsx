@@ -1,3 +1,4 @@
+import type { CloudPicker } from "@/hooks/useCloud";
 import type { ReactNode } from "react";
 import { FileText, Plus } from "lucide-react";
 
@@ -53,10 +54,11 @@ type ComposerToolbarProps = {
   permissionMode: ApprovalPolicy;
   onPermissionModeChange: (mode: ApprovalPolicy) => void;
 
+  cloud?: CloudPicker;
   projectPicker?: ReactNode;
   projects: Project[];
   projectPath: string | null;
-  onSelectProject: (path: string) => void;
+  onSelectProject: (path: string | null) => void;
   onAttachProject: (server: ServerId, list: Project[]) => void;
 
   branches: BranchList | null;
@@ -126,6 +128,7 @@ export default function ComposerToolbar({
   loadingModels,
   permissionMode,
   onPermissionModeChange,
+  cloud,
   projectPicker,
   projects,
   projectPath,
@@ -206,6 +209,7 @@ export default function ComposerToolbar({
 
       {isNewSession && (projectPicker ?? (
         <ProjectSelector
+          cloud={cloud}
           projects={projects}
           value={projectPath}
           onSelect={onSelectProject}
@@ -231,7 +235,7 @@ export default function ComposerToolbar({
         />
       )}
 
-      {isNewSession && projectPath && (
+      {isNewSession && projectPath && !cloud?.state && (
         <div className="relative flex items-center">
           <WorktreeMenu
             key={projectPath}
