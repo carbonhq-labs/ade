@@ -1,23 +1,23 @@
 {
-  "version": "1.0.0",
-  "notes": "### New\n\n- **Carbon for Mac and the CLI are stable.** Both ship as 1.0.0. The Mac app includes the CLI. On a standalone machine, run `carbon update`.\n- **Beta updates are optional.** Everyone starts on stable. Turn on Beta updates in Settings → About to get early builds. Turn it off to wait for the next stable release without downgrading.\n\n### Contributors\n\n@matthieu-pm",
-  "pub_date": "2026-12-13T01:11:15.062Z",
+  "version": "1.0.1",
+  "notes": "### New\n\n- **Start a task in an existing worktree.** Choose your machine and checkout above the prompt. You can also start a fresh Cloud machine from a branch you’ve pushed to GitHub.\n- **Turn a chat into an automation.** Right-click a chat and choose Automate this session. Review the draft, pick a schedule and save it.\n\n### Improved\n\n- **One project across machines.** The sidebar groups copies of the same Git remote and remembers which machine you used last.\n- Carbon asks before reading Claude Code and Codex session records for token counts. You can change this in Settings → Accounts.\n- Ask pins include the source file and line when Carbon can find them. The working indicator shows how long the turn has been running.\n- Run `carbon update` on standalone servers to use existing worktrees and draft automations remotely.\n\n### Fixed\n\n- Task activity no longer opens the tools panel on its own.\n- Multiple projects can share a source folder.\n\n### Contributors\n\n@matthieu-pm",
+  "pub_date": "2026-12-13T23:11:52.581Z",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVFFxbHloSUFWWnVuWFBkczdNM0I4ZzdOK29McmhHS0dwNU01Rnk0Ni9FbFZvUlBrajdQQklKeXg4Q3poSjhLN09ETGx1M1J1WXZta1BFUWNZYmJHR25WbCtHUjI2SFFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTI0MjU0CWZpbGU6Q2FyYm9uLmFwcC50YXIuZ3oJdmVyc2lvbjoxLjAuMApKNE9yZ2dHSVo4RzliMmlraFhmWTBvZG42ZUxuNXpKeDdWK2UxdkNkcG5PbkFRcC9LM0E5QTBnaVNlSTVIbzk0WmZNdzFpd0tua0xDSUJSTVQ5VU1EUT09Cg==",
-      "url": "https://github.com/carbonhq-labs/ade/releases/download/v1.0.0/Carbon_universal.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVFFxbHloSUFWWm5WOHVmazJXenZNRWRUYjdIaWVIdGthd3hVem91L3JhbmhFdXdNQXkwUkE4N0d1dnF4NG1WbEthWEpLS0pURzRYV1Y0UWhIUGNaUlJLQmNzZGFCTWdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjAzNDkzCWZpbGU6Q2FyYm9uLmFwcC50YXIuZ3oJdmVyc2lvbjoxLjAuMQpIOTBiSVl1bFcyeTZxb2w4TUtHbm5GMWZsUDZ6eGkyWlhET3FTVEJZS0FiR2ZZZmM0SWY0TG5QM2ViYnBiTitMLzU3QUpycFN1VnBEeHMvK3NkcFBCUT09Cg==",
+      "url": "https://github.com/carbonhq-labs/ade/releases/download/v1.0.1/Carbon_universal.app.tar.gz"
     },
     "darwin-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVFFxbHloSUFWWnVuWFBkczdNM0I4ZzdOK29McmhHS0dwNU01Rnk0Ni9FbFZvUlBrajdQQklKeXg4Q3poSjhLN09ETGx1M1J1WXZta1BFUWNZYmJHR25WbCtHUjI2SFFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTI0MjU0CWZpbGU6Q2FyYm9uLmFwcC50YXIuZ3oJdmVyc2lvbjoxLjAuMApKNE9yZ2dHSVo4RzliMmlraFhmWTBvZG42ZUxuNXpKeDdWK2UxdkNkcG5PbkFRcC9LM0E5QTBnaVNlSTVIbzk0WmZNdzFpd0tua0xDSUJSTVQ5VU1EUT09Cg==",
-      "url": "https://github.com/carbonhq-labs/ade/releases/download/v1.0.0/Carbon_universal.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVFFxbHloSUFWWm5WOHVmazJXenZNRWRUYjdIaWVIdGthd3hVem91L3JhbmhFdXdNQXkwUkE4N0d1dnF4NG1WbEthWEpLS0pURzRYV1Y0UWhIUGNaUlJLQmNzZGFCTWdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjAzNDkzCWZpbGU6Q2FyYm9uLmFwcC50YXIuZ3oJdmVyc2lvbjoxLjAuMQpIOTBiSVl1bFcyeTZxb2w4TUtHbm5GMWZsUDZ6eGkyWlhET3FTVEJZS0FiR2ZZZmM0SWY0TG5QM2ViYnBiTitMLzU3QUpycFN1VnBEeHMvK3NkcFBCUT09Cg==",
+      "url": "https://github.com/carbonhq-labs/ade/releases/download/v1.0.1/Carbon_universal.app.tar.gz"
     },
     "darwin-aarch64-app": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVFFxbHloSUFWWnVuWFBkczdNM0I4ZzdOK29McmhHS0dwNU01Rnk0Ni9FbFZvUlBrajdQQklKeXg4Q3poSjhLN09ETGx1M1J1WXZta1BFUWNZYmJHR25WbCtHUjI2SFFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTI0MjU0CWZpbGU6Q2FyYm9uLmFwcC50YXIuZ3oJdmVyc2lvbjoxLjAuMApKNE9yZ2dHSVo4RzliMmlraFhmWTBvZG42ZUxuNXpKeDdWK2UxdkNkcG5PbkFRcC9LM0E5QTBnaVNlSTVIbzk0WmZNdzFpd0tua0xDSUJSTVQ5VU1EUT09Cg==",
-      "url": "https://github.com/carbonhq-labs/ade/releases/download/v1.0.0/Carbon_universal.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVFFxbHloSUFWWm5WOHVmazJXenZNRWRUYjdIaWVIdGthd3hVem91L3JhbmhFdXdNQXkwUkE4N0d1dnF4NG1WbEthWEpLS0pURzRYV1Y0UWhIUGNaUlJLQmNzZGFCTWdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjAzNDkzCWZpbGU6Q2FyYm9uLmFwcC50YXIuZ3oJdmVyc2lvbjoxLjAuMQpIOTBiSVl1bFcyeTZxb2w4TUtHbm5GMWZsUDZ6eGkyWlhET3FTVEJZS0FiR2ZZZmM0SWY0TG5QM2ViYnBiTitMLzU3QUpycFN1VnBEeHMvK3NkcFBCUT09Cg==",
+      "url": "https://github.com/carbonhq-labs/ade/releases/download/v1.0.1/Carbon_universal.app.tar.gz"
     },
     "darwin-x86_64-app": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVFFxbHloSUFWWnVuWFBkczdNM0I4ZzdOK29McmhHS0dwNU01Rnk0Ni9FbFZvUlBrajdQQklKeXg4Q3poSjhLN09ETGx1M1J1WXZta1BFUWNZYmJHR25WbCtHUjI2SFFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTI0MjU0CWZpbGU6Q2FyYm9uLmFwcC50YXIuZ3oJdmVyc2lvbjoxLjAuMApKNE9yZ2dHSVo4RzliMmlraFhmWTBvZG42ZUxuNXpKeDdWK2UxdkNkcG5PbkFRcC9LM0E5QTBnaVNlSTVIbzk0WmZNdzFpd0tua0xDSUJSTVQ5VU1EUT09Cg==",
-      "url": "https://github.com/carbonhq-labs/ade/releases/download/v1.0.0/Carbon_universal.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVFFxbHloSUFWWm5WOHVmazJXenZNRWRUYjdIaWVIdGthd3hVem91L3JhbmhFdXdNQXkwUkE4N0d1dnF4NG1WbEthWEpLS0pURzRYV1Y0UWhIUGNaUlJLQmNzZGFCTWdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjAzNDkzCWZpbGU6Q2FyYm9uLmFwcC50YXIuZ3oJdmVyc2lvbjoxLjAuMQpIOTBiSVl1bFcyeTZxb2w4TUtHbm5GMWZsUDZ6eGkyWlhET3FTVEJZS0FiR2ZZZmM0SWY0TG5QM2ViYnBiTitMLzU3QUpycFN1VnBEeHMvK3NkcFBCUT09Cg==",
+      "url": "https://github.com/carbonhq-labs/ade/releases/download/v1.0.1/Carbon_universal.app.tar.gz"
     }
   }
 }
