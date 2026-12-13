@@ -44,7 +44,7 @@ it("chooses a qualified checkout and wakes a sleeping machine without changing t
     expect(button, label).toBeDefined();
     await act(async () => button!.click());
   };
-  await click("Project and machine, Carbon, This Mac");
+  await click("Run on, This computer");
   await click("Wake Studio");
   expect(invoke).toHaveBeenCalledWith("wake_server", { server: "studio" }, "local");
   expect(pick).not.toHaveBeenCalled();

@@ -47,18 +47,32 @@ export function rootsAfterSave(roots: Record<string, string>, saved: { member: C
 export function groupProjects(
   projects: Project[], recent: string[] = [], roots: Record<string, string> = {},
 ): MachineProject[] {
+  // A task checkout contributes session history, never a destination for the next task.
+  const cloud = new Map<string, string[]>();
   const groups = new Map<string, Project[]>();
   for (const p of projects) {
     const key = JSON.stringify([p.space, p.name]);
+    if (serverOfPath(p.path).startsWith("cloud-")) {
+      const paths = cloud.get(key) ?? [];
+      paths.push(p.path);
+      cloud.set(key, paths);
+      continue;
+    }
     const group = groups.get(key);
     if (group) group.push(p);
     else groups.set(key, [p]);
   }
   const rank = new Map(recent.map((path, i) => [path, i]));
   const result = new Map<string, MachineProject>();
-  for (const group of groups.values()) {
+  for (const [key, group] of groups) {
+    const tasks = cloud.get(key) ?? [];
+    if (group.length === 1) {
+      const [p] = group;
+      result.set(p.path, tasks.length ? { ...p, lookupFolders: [...projectFolders(p), ...tasks] } : p);
+      continue;
+    }
     // Two checkouts on the same machine make the name ambiguous.
-    if (group.length < 2 || new Set(group.map((p) => serverOfPath(p.path))).size !== group.length) {
+    if (new Set(group.map((p) => serverOfPath(p.path))).size !== group.length) {
       for (const p of group) result.set(p.path, p);
       continue;
     }
@@ -80,7 +94,7 @@ export function groupProjects(
     });
     result.set(primary.path, {
       ...primary, machines, preferredPath: preferred.path,
-      lookupFolders: machines.flatMap(projectFolders),
+      lookupFolders: [...machines.flatMap(projectFolders), ...tasks],
     });
   }
   return projects.flatMap((p) => result.get(p.path) ?? []);

@@ -26,6 +26,7 @@ export default function ServerOfflineNotice({ server }: { server: ServerInfo }) 
   }, [state, server.id]);
   const waking = server.status === "waking";
   const retryId = useId();
+  if (server.id.startsWith("cloud-")) return <ResumeCloud key={server.id} server={server} />;
 
   return (
     <div className="mb-2 flex flex-col gap-1 px-1">
@@ -65,6 +66,24 @@ export default function ServerOfflineNotice({ server }: { server: ServerInfo }) 
           </p>
         </div>
       )}
+    </div>
+  );
+}
+
+function ResumeCloud({ server }: { server: ServerInfo }) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const busy = pending || server.status === "connecting";
+  return (
+    <div className="mb-2 flex items-center gap-2 px-1 text-ui">
+      <span className="flex-1" role="status">{busy ? "Connecting to Cloud…" : error || "Resume Cloud to continue this task."}</span>
+      <Button type="button" size="sm" disabled={busy} onClick={async () => {
+        setPending(true);
+        setError("");
+        try { await invoke("wake_server", { server: server.id }, LOCAL); }
+        catch (e) { setError(String(e)); }
+        finally { setPending(false); }
+      }}>Resume Cloud</Button>
     </div>
   );
 }

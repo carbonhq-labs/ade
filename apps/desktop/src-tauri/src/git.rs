@@ -93,6 +93,13 @@ pub async fn origin(cwd: &str) -> Option<String> {
     git_line(cwd, &["remote", "get-url", "origin"]).await.map(|url| repo_key(&url))
 }
 
+/// Cloud checks the branch against origin, so a second GitHub remote cannot stand in for it.
+#[cfg(feature = "desktop")]
+pub(crate) async fn github_origin(cwd: &str) -> Option<String> {
+    let url = git_line(cwd, &["remote", "get-url", "origin"]).await?;
+    (remote_host(&url) == Some("github.com")).then(|| repo_key(&url))
+}
+
 fn repo_key(url: &str) -> String {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let rest = rest.split_once('@').map_or(rest, |(_, rest)| rest);

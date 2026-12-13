@@ -16,7 +16,7 @@ export default function NewTaskHeading({
 }: {
   projects: Project[];
   projectPath: string | null;
-  onSelectProject: (path: string) => void;
+  onSelectProject: (path: string | null) => void;
   onAttachProject: (server: ServerId, list: Project[]) => void;
 }) {
   return (

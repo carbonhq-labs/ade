@@ -1,3 +1,4 @@
+import CloudSetup from "@/components/composer/CloudSetup";
 import { IS_MAC } from "@/lib/platform";
 import { useCanvasDesktop } from "@/hooks/useCanvasDesktop";
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
@@ -335,6 +336,7 @@ function App() {
     permissionMode,
     projects,
     machineProjects,
+    cloud,
     projectPath,
     branches,
     branch,
@@ -569,11 +571,13 @@ function App() {
   const agentUpdates = useAgentUpdates();
   const agentLabel = useAgentAvailability(activeServer)?.find((a) => a.harness === harness)?.label ?? harness;
   const sendHeld =
-    agentUpdates.running === harness &&
-    activeServer === LOCAL &&
-    (!selectedSessionId || harness === "pi" || harness === "fx")
-      ? `Updating ${agentLabel}. Send once it finishes.`
-      : null;
+    !selectedSessionId && cloud.state && !cloud.state.ready
+      ? cloud.state.error ? "Retry Cloud setup or switch to this computer" : "You can send once setup finishes"
+      : agentUpdates.running === harness &&
+        activeServer === LOCAL &&
+        (!selectedSessionId || harness === "pi" || harness === "fx")
+        ? `Updating ${agentLabel}. Send once it finishes.`
+        : null;
   // A new CLI version can ship new models, and every list but Claude's table is
   // cached for the life of the process.
   const updatedHarness = agentUpdates.done;
@@ -3769,7 +3773,7 @@ function App() {
       notice={
         offlineServer ? (
           <ServerOfflineNotice server={offlineServer} />
-        ) : !selectedSessionId && missingAgent ? (
+        ) : !selectedSessionId && missingAgent && (!cloud.state || cloud.state.ready) ? (
           <AgentMissingNotice agent={missingAgent} />
         ) : loggedOutAgent && authTurn && selectedSession ? (
           <LoginExpiredNotice
@@ -3782,6 +3786,7 @@ function App() {
       }
       pending={
         <>
+        {!selectedSessionId && cloud.state && <CloudSetup cloud={cloud} />}
         {selectedSessionId && <RecoveryNotice key={`${activeServer}:${selectedSessionId}`} sessionId={selectedSessionId} server={activeServer} busy={busy} />}
         {selectedItem?.continueAt && (
           <AutoContinueNotice
@@ -3843,7 +3848,11 @@ function App() {
           onPermissionModeChange={setPermissionMode}
           projects={sidebarProjects}
           projectPath={projectPath}
-          onSelectProject={handleSelectProject}
+          cloud={"__TAURI_INTERNALS__" in window ? cloud : undefined}
+          onSelectProject={(path) => {
+            if (!path && space) changeSpace(null);
+            handleSelectProject(path);
+          }}
           onAttachProject={(server, list) => handleAttachProject(server, list, space)}
           branches={branches}
           branch={useWorktree ? worktreeBase : branch}
