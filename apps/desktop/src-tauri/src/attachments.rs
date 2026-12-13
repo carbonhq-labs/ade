@@ -18,7 +18,7 @@ use ts_rs::TS;
 use uuid::Uuid;
 
 use crate::{
-    events::{Annotation, AnnotationInput, AnnotationTarget, ImageRef},
+    events::{Annotation, AnnotationInput, AnnotationSource, AnnotationTarget, ImageRef},
     store::get_home_app_dir,
 };
 
@@ -710,15 +710,23 @@ async fn store_image(
 
 /// Stores each annotation's crop after the `taken` images already prepared,
 /// and answers the annotations pointing at where theirs landed. A crop that
-/// cannot be read costs its picture, never the prompt.
+/// cannot be read costs its picture, never the prompt. A source path inside
+/// the repository `cwd` belongs to is made relative to its checkout.
 pub async fn prepare_annotations(
     session_id: &str,
     annotations: &[AnnotationInput],
     taken: usize,
+    cwd: Option<&Path>,
 ) -> (Vec<Annotation>, Vec<PreparedImage>) {
     let mut images = Vec::new();
     let mut out = Vec::new();
     for a in annotations {
+        let mut source = a.source.clone();
+        if let (Some(source), Some(cwd)) = (source.as_mut(), cwd) {
+            if let Some(relative) = repo_relative(&source.file, cwd).await {
+                source.file = relative;
+            }
+        }
         let mut image = None;
         if let Some(path) = a.image_path.as_deref() {
             let mime = image_mime(Path::new(path)).map(str::to_string);
@@ -736,10 +744,68 @@ pub async fn prepare_annotations(
             title: a.title.clone(),
             target: a.target.clone(),
             rect: a.rect,
+            source,
             image,
         });
     }
     (out, images)
+}
+
+/// `file` from the root of the session's repository, or `None` to leave it
+/// as the page gave it. An absolute path counts when its checkout shares a
+/// repository with `cwd`: the dev server may run from the main checkout
+/// while the agent works in a worktree, and the path would send it to edit
+/// the other copy. A relative one is from the dev server's root, and counts
+/// when exactly one tracked file ends with it.
+async fn repo_relative(file: &str, cwd: &Path) -> Option<String> {
+    let path = Path::new(file.strip_prefix("file://").unwrap_or(file));
+    let ours = cwd.ancestors().find(|dir| dir.join(".git").exists())?;
+    if path.is_absolute() {
+        let checkout = path.ancestors().skip(1).find(|dir| dir.join(".git").exists())?;
+        if common_git_dir(checkout)? != common_git_dir(ours)? {
+            return None;
+        }
+        return Some(path.strip_prefix(checkout).ok()?.to_string_lossy().into_owned());
+    }
+    if path.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return None;
+    }
+    let found = crate::git::tracked_ending_with(&ours.to_string_lossy(), file).await;
+    match found.as_slice() {
+        [only] => Some(only.clone()),
+        _ => None,
+    }
+}
+
+/// The repository a checkout belongs to: `.git` itself, or for a worktree,
+/// the directory its `.git` file's `gitdir` names through `commondir`.
+fn common_git_dir(checkout: &Path) -> Option<PathBuf> {
+    let dot_git = checkout.join(".git");
+    if dot_git.is_dir() {
+        return dot_git.canonicalize().ok();
+    }
+    let pointer = std::fs::read_to_string(&dot_git).ok()?;
+    let gitdir = checkout.join(pointer.strip_prefix("gitdir:")?.trim());
+    match std::fs::read_to_string(gitdir.join("commondir")) {
+        Ok(common) => gitdir.join(common.trim()).canonicalize().ok(),
+        Err(_) => gitdir.canonicalize().ok(),
+    }
+}
+
+/// `src/Hero.tsx:42:7, in <Hero> ← <Landing>`, as the note and the pill say it.
+fn source_line(source: &AnnotationSource) -> String {
+    let mut out = source.file.clone();
+    if let Some(line) = source.line {
+        out.push_str(&format!(":{line}"));
+        if let Some(column) = source.column {
+            out.push_str(&format!(":{column}"));
+        }
+    }
+    if !source.components.is_empty() {
+        let chain: Vec<String> = source.components.iter().map(|c| format!("<{c}>")).collect();
+        out.push_str(&format!(", in {}", chain.join(" ← ")));
+    }
+    out
 }
 
 /// What the agent is told about the annotations, appended to the prompt the
@@ -783,6 +849,9 @@ pub fn annotations_note(annotations: &[Annotation]) -> String {
             .map(|n| format!(", image {}", n + 1))
             .unwrap_or_default();
         lines.push(format!("{}. {what} on {}{image}", i + 1, a.url));
+        if let Some(source) = &a.source {
+            lines.push(format!("   Source: {}", source_line(source)));
+        }
         let note = a.note.trim();
         if !note.is_empty() {
             lines.push(format!("   Note: {}", note.replace('\n', "\n   ")));
@@ -910,6 +979,12 @@ mod tests {
                     text: "Orchestrate agents".into(),
                 },
                 rect,
+                source: Some(AnnotationSource {
+                    file: "src/Hero.tsx".into(),
+                    line: Some(42),
+                    column: Some(7),
+                    components: vec!["Hero".into(), "Landing".into()],
+                }),
                 image: Some(1),
             },
             Annotation {
@@ -918,6 +993,7 @@ mod tests {
                 title: String::new(),
                 target: AnnotationTarget::Region,
                 rect,
+                source: None,
                 image: None,
             },
         ]);
@@ -925,6 +1001,7 @@ mod tests {
             note,
             "Annotations (2). Each selection includes its source and bounds. Crops are attached as numbered images.\n\
              1. element `main > h1` (<h1> \"Orchestrate agents\"), 300×41 at (10, 20) on https://carbonhq.sh/, image 2\n\
+             \u{20}  Source: src/Hero.tsx:42:7, in <Hero> ← <Landing>\n\
              \u{20}  Note: Make it bigger\n   and bolder\n\
              2. region 300×41 at (10, 20) on https://carbonhq.sh/docs"
         );
@@ -942,6 +1019,51 @@ mod tests {
         assert_eq!(input.image_path.as_deref(), Some("/tmp/c.png"));
         let page: AnnotationTarget = serde_json::from_str(r#"{"kind":"page"}"#).unwrap();
         assert_eq!(page, AnnotationTarget::Page);
+    }
+
+    /// A path into the main checkout reaches a worktree session relative,
+    /// a path into another repository stays whole, and so does one already
+    /// relative.
+    #[tokio::test]
+    async fn source_paths_are_relative_to_the_sessions_repository() {
+        let root = std::env::temp_dir().join(format!("carbon-source-{}", Uuid::now_v7()));
+        let main = root.join("proj");
+        let tree = main.join(".claude/worktrees/x");
+        let other = root.join("other");
+        for dir in [main.join(".git/worktrees/x"), tree.join("src"), other.join(".git"), main.join("src")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/x").display())).unwrap();
+        std::fs::write(main.join(".git/worktrees/x/commondir"), "../..\n").unwrap();
+
+        let hero = main.join("src/Hero.tsx");
+        assert_eq!(repo_relative(hero.to_str().unwrap(), &tree.join("src")).await.as_deref(), Some("src/Hero.tsx"));
+        assert_eq!(repo_relative(&format!("file://{}", hero.display()), &main).await.as_deref(), Some("src/Hero.tsx"));
+        let ours = tree.join("src/App.tsx");
+        assert_eq!(repo_relative(ours.to_str().unwrap(), &main).await.as_deref(), Some("src/App.tsx"));
+        assert_eq!(repo_relative(other.join("a.ts").to_str().unwrap(), &tree).await, None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A path from a dev server's root is placed by the one tracked file it
+    /// ends with, and left alone where none or several do.
+    #[tokio::test]
+    async fn server_relative_source_paths_find_their_tracked_file() {
+        let repo = std::env::temp_dir().join(format!("carbon-source-{}", Uuid::now_v7()));
+        for file in ["apps/web/src/Hero.tsx", "apps/web/app/[slug]/page.tsx", "a/src/Same.tsx", "b/src/Same.tsx"] {
+            std::fs::create_dir_all(repo.join(file).parent().unwrap()).unwrap();
+            std::fs::write(repo.join(file), "").unwrap();
+        }
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&repo).output().unwrap().status.success());
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+
+        assert_eq!(repo_relative("src/Hero.tsx", &repo).await.as_deref(), Some("apps/web/src/Hero.tsx"));
+        assert_eq!(repo_relative("app/[slug]/page.tsx", &repo.join("a")).await.as_deref(), Some("apps/web/app/[slug]/page.tsx"));
+        assert_eq!(repo_relative("src/Same.tsx", &repo).await, None);
+        assert_eq!(repo_relative("src/Missing.tsx", &repo).await, None);
+        assert_eq!(repo_relative("../src/Hero.tsx", &repo).await, None);
+        std::fs::remove_dir_all(repo).unwrap();
     }
 }
 

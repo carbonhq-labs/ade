@@ -42,6 +42,24 @@ async fn git(cwd: &str, args: &[&str]) -> Option<String> {
     exec(cwd, &[("GIT_OPTIONAL_LOCKS", "0")], args).await.ok()
 }
 
+/// Tracked files whose path ends with `suffix`, from the repository's root.
+/// A dev server names its files from its own root, which in a monorepo is
+/// not the repository's.
+pub async fn tracked_ending_with(cwd: &str, suffix: &str) -> Vec<String> {
+    let escaped: String = suffix
+        .chars()
+        .flat_map(|c| match c {
+            '*' | '?' | '[' | ']' | '\\' => vec!['\\', c],
+            c => vec![c],
+        })
+        .collect();
+    let spec = format!(":(top,glob)**/{escaped}");
+    let Some(out) = git(cwd, &["ls-files", "-z", "--full-name", "--", &spec]).await else {
+        return Vec::new();
+    };
+    out.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect()
+}
+
 /// [`git`]'s stdout trimmed, and `None` where that leaves nothing.
 async fn git_line(cwd: &str, args: &[&str]) -> Option<String> {
     let out = git(cwd, args).await?;

@@ -74,6 +74,7 @@ export default function QueuedMessages({
                   note: a.note,
                   target: a.target,
                   url: a.url,
+                  source: a.source,
                   src: a.crop?.preview ?? null,
                 }))}
               />

@@ -5,7 +5,7 @@ import AnnotationPill from "@/components/chat/AnnotationPill";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import DemoThemeBar from "@/demo/ThemeBar";
-import type { AnnotationRect, AnnotationTarget } from "@/types/events";
+import type { AnnotationRect, AnnotationSource, AnnotationTarget } from "@/types/events";
 import script from "@/lib/askOverlay.js?raw";
 import "../App.css";
 
@@ -13,8 +13,10 @@ import "../App.css";
 /// the Rust half (`cef/annotate.rs`): it answers crop requests with a drawn
 /// placeholder, keeps the saved list, and hands Send's list to a real pill.
 /// Reload page re-injects with that list, as a navigation does in the app.
+/// The heading and cards carry react-dev-inspector's attributes, so a pin on
+/// them shows a source; the header and button carry none, and show none.
 
-type Item = { id: number; note: string; url: string; title: string; target: AnnotationTarget; rect: AnnotationRect };
+type Item = { id: number; note: string; url: string; title: string; target: AnnotationTarget; rect: AnnotationRect; source?: AnnotationSource };
 type Pending = Item & { crop: string };
 
 const PAGE = `<!doctype html><html><head><style>
@@ -31,9 +33,9 @@ const PAGE = `<!doctype html><html><head><style>
 </style></head><body>
   <header><b>Carbon</b><a href="#">Docs</a><a href="#">Changelog</a><a href="#">Download</a></header>
   <main>
-    <h1>Orchestrate agents however you work. <span>Plan with one model, then hand the build to another.</span></h1>
+    <h1 data-inspector-relative-path="src/components/Hero.tsx" data-inspector-line="12" data-inspector-column="6">Orchestrate agents however you work. <span>Plan with one model, then hand the build to another.</span></h1>
     <p>Steer sessions from one chat, or jump into any of them directly.</p>
-    <div class="cards"><div class="card">Upload API</div><div class="card">Retry uploads</div><div class="card">Progress UI</div></div>
+    <div class="cards" data-insp-path="src/components/Cards.tsx:8:5:div"><div class="card">Upload API</div><div class="card">Retry uploads</div><div class="card">Progress UI</div></div>
     <button onclick="document.title = 'clicked!'">Get started</button>
     <div class="tall"></div>
   </main>
@@ -70,7 +72,7 @@ function Demo() {
   const inject = (items: unknown[], bar: unknown) => {
     const win = frame.current?.contentWindow as (Window & { eval: (s: string) => void }) | null;
     if (!win) return;
-    win.eval(`window.__carbonAnnotateInit = ${JSON.stringify({ items, bar })};\n${script.replace("export default mountAsk;", "mountAsk();")}`);
+    win.eval(`window.__carbonAnnotateInit = ${JSON.stringify({ items, bar })};\n${script.slice(0, script.indexOf("\nexport "))}\nmountAsk();`);
   };
 
   // The console line is the whole channel, as in the app.
@@ -145,7 +147,7 @@ function Demo() {
   const reload = () => frame.current?.contentWindow?.location.reload();
 
   const pillItems = (list: Pending[]) =>
-    list.map((a) => ({ key: String(a.id) + a.url, note: a.note, target: a.target, url: a.url, src: a.crop || null }));
+    list.map((a) => ({ key: String(a.id) + a.url, note: a.note, target: a.target, url: a.url, source: a.source, src: a.crop || null }));
 
   return (
     <TooltipProvider>

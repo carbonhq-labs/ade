@@ -202,6 +202,7 @@ export default function UserMessage({
           note: a.note,
           target: a.target,
           url: a.url,
+          source: a.source,
           src: srcOf(a.image),
         }))}
       />

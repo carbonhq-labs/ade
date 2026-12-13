@@ -435,7 +435,7 @@ export type AgentUpdate = { harness: Harness, label: string, current: string, la
 /**
  * A browser annotation as the transcript keeps it.
  */
-export type Annotation = { note: string, url: string, title: string, target: AnnotationTarget, rect: AnnotationRect, 
+export type Annotation = { note: string, url: string, title: string, target: AnnotationTarget, rect: AnnotationRect, source?: AnnotationSource, 
 /**
  * Its crop, as an index into the message's `images`. An index rather than
  * a second `ImageRef`, so the fork's path rewrite and the remote file
@@ -448,12 +448,23 @@ image: number | null, };
  * A browser annotation as the composer sends it: the crop is still a file
  * on the machine that took it.
  */
-export type AnnotationInput = { note: string, url: string, title: string, target: AnnotationTarget, rect: AnnotationRect, imagePath: string | null, };
+export type AnnotationInput = { note: string, url: string, title: string, target: AnnotationTarget, rect: AnnotationRect, source?: AnnotationSource, imagePath: string | null, };
 
 /**
  * Where an annotation sat, in CSS pixels of the viewport it was made in.
  */
 export type AnnotationRect = { x: number, y: number, width: number, height: number, };
+
+/**
+ * Where the annotated element comes from in the page's own source, read off
+ * what its dev build exposes and never guessed. `file` is repo-relative once
+ * delivered when the path lies in the session's repository.
+ */
+export type AnnotationSource = { file: string, line: number | null, column: number | null, 
+/**
+ * The component that rendered the element, then up to three owners.
+ */
+components: Array<string>, };
 
 /**
  * What one browser annotation points at.
@@ -607,7 +618,7 @@ export type BranchList = {
 /**
  * `None` on a detached HEAD, and for a directory that isn't a repo.
  */
-current: string | null, branches: Array<string>, worktreeBases: Array<string>,
+current: string | null, branches: Array<string>, worktreeBases: Array<string>, 
 /**
  * The default worktree base. Without a remote the session starts at HEAD.
  */
