@@ -620,6 +620,22 @@ export function rendersRow(item: WorkItem): boolean {
   return RENDERS.has(payload.type);
 }
 
+/// When a turn began, read off the log so a reload or a reconnect keeps it: its
+/// prompt, else its `turn_started` — a task notification opens a turn with no
+/// prompt, and background events that landed after the last turn closed sit in
+/// front of that `turn_started` with older stamps. The first event is the last
+/// resort, for a harness that sends neither.
+export function turnStartedAt(turn: Turn): string | null {
+  if (turn.prompt?.ts) return turn.prompt.ts;
+  let first: string | null = null;
+  for (const item of turn.work) {
+    const event = isToolGroup(item) ? item.calls[0] : item;
+    if (event.payload.type === "turn_started" && event.ts) return event.ts;
+    first ??= event.ts || null;
+  }
+  return first;
+}
+
 /// `seq` is the ordering key — most Claude Code events carry no usable `ts`.
 function bySeq(a: AgentEvent, b: AgentEvent) {
   return a.seq - b.seq;

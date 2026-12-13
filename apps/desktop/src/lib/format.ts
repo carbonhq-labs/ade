@@ -130,6 +130,16 @@ export function compactTokens(n: number): string {
   return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
 }
 
+/// How long something has run, in words — "23s", "1m 23s", "1h 2m". Seconds drop
+/// off past an hour, where they only make the row flicker.
+export function elapsedWords(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (h) return `${h}h ${m}m`;
+  return m ? `${m}m ${s % 60}s` : `${s}s`;
+}
+
 /// A file size at a glance — "812 B", "1.4 KB", "2.3 MB". Decimal units, which
 /// is what the OS file picker beside it reports.
 export function formatBytes(n: number): string {

@@ -615,6 +615,7 @@ function Pane({
   subagentById,
   asks,
   onRespond,
+  startedAt,
 }: {
   variant: Variant;
   turn: Turn;
@@ -623,6 +624,7 @@ function Pane({
   subagentById: ReturnType<typeof buildTranscript>["subagentById"];
   asks: PendingAsk[];
   onRespond: () => void;
+  startedAt: string;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
@@ -633,7 +635,7 @@ function Pane({
   });
 
   const waiting = running && !anyPending(turn.work, ctx) && !variant.ownsWait;
-  const footer = waiting ? <WorkingIndicator /> : undefined;
+  const footer = waiting ? <WorkingIndicator startedAt={startedAt} /> : undefined;
   const opening = turn.prompt?.payload;
 
   return (
@@ -696,6 +698,12 @@ function Demo() {
   // The other explorations were judged on the long turn alone; the scenarios
   // are about what ships against what it replaces.
   const variants = scenario === "long" ? VARIANTS : VARIANTS.filter((v) => v.key === "old" || v.key === "today");
+
+  // The script's events carry no stamps, so the turn's clock starts at each replay.
+  const [startedAt, setStartedAt] = useState(() => new Date().toISOString());
+  useEffect(() => {
+    if (shown === 1) setStartedAt(new Date().toISOString());
+  }, [shown, scenario]);
 
   useEffect(() => {
     if (!playing || shown >= beats.length || beats[shown].gate) return;
@@ -799,6 +807,7 @@ function Demo() {
               asks={t.pendingAsks}
               // Any answer lets the scripted turn carry on; the script has one road.
               onRespond={() => setShown((n) => (beats[n]?.gate ? n + 1 : n))}
+              startedAt={startedAt}
             />
           ))}
         </div>

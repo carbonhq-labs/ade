@@ -1,9 +1,10 @@
-import { memo, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { memo, useMemo, useState, type CSSProperties } from "react";
 import { Check, Users } from "lucide-react";
 
 import SubagentAvatar from "@/components/SubagentAvatar";
 import { Button } from "@/components/ui/button";
 import Spinner from "@/components/ui/spinner";
+import { useNow } from "@/hooks/useNow";
 import { subagentAvatar } from "@/lib/subagentAvatars";
 import { compactTokens } from "@/lib/format";
 import { cardSummary, clock, isLive, laneOf, laneParts, type Lane } from "@/lib/subagentCard";
@@ -76,18 +77,6 @@ export default memo(function SubagentCard({
     </div>
   );
 });
-
-/// The wall clock, ticking once a second only while something is still running.
-function useNow(ticking: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!ticking) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [ticking]);
-  return now;
-}
 
 const LaneRow = memo(function LaneRow({ lane, now, onOpen }: { lane: Lane; now: number; onOpen: (id: string) => void }) {
   const color = useMemo(() => subagentAvatar(lane.id).color, [lane.id]);

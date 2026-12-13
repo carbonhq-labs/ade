@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { calendarDay, messageTime } from "@/lib/format";
+import { calendarDay, elapsedWords, messageTime } from "@/lib/format";
 
 /// Fixed so "today" is a known afternoon rather than whenever the suite runs —
 /// every case here is about which side of a midnight a timestamp falls on, and
@@ -73,5 +73,19 @@ describe("messageTime", () => {
 
   it("draws nothing for a stamp it cannot read", () => {
     expect(messageTime("")).toBe("");
+  });
+});
+
+describe("elapsedWords", () => {
+  it("reads seconds, then minutes, then hours", () => {
+    expect(elapsedWords(0)).toBe("0s");
+    expect(elapsedWords(23_900)).toBe("23s");
+    expect(elapsedWords(83_000)).toBe("1m 23s");
+    expect(elapsedWords(3_600_000 + 2 * 60_000 + 59_000)).toBe("1h 2m");
+  });
+
+  // A server's clock a little ahead of this Mac's puts the start in the future.
+  it("never reads negative", () => {
+    expect(elapsedWords(-4_000)).toBe("0s");
   });
 });
