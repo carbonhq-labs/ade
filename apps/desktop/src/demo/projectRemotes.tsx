@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
@@ -7,7 +7,7 @@ import Sidebar from "@/components/Sidebar";
 import ProjectSelector from "@/components/composer/ProjectSelector";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import DemoThemeBar from "@/demo/ThemeBar";
-import { groupProjects, machinesOf } from "@/lib/projectMachines";
+import { groupProjects, machinesOf, preferredPath } from "@/lib/projectMachines";
 import { splitMachinePath } from "@/lib/paths";
 import { serverName } from "@/lib/servers";
 import { qualify, readablePath, serverOfPath } from "@/lib/transport";
@@ -19,18 +19,16 @@ import "../App.css";
 // the records, servers and wake are faked. `remote` is what a server with the
 // field reports, null what an older one or a folder with no origin reports.
 
-type Checkout = Project & { remote: string | null };
-
 const ADE = "github.com/carbonhq-labs/ade";
 const now = Date.now();
 const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
 
-const record = (server: string, path: string, name: string, remote: string | null, extra: Partial<Project> = {}): Checkout => ({
+const record = (server: string, path: string, name: string, remote: string | null, extra: Partial<Project> = {}): Project => ({
   path: qualify(path, server), name, remote, folders: [], icon: "code", color: null,
   pinned: false, space: null, lastSelected: "", ...extra,
 });
 
-const RECORDS: Checkout[] = [
+const RECORDS: Project[] = [
   record("local", "/Users/matthieu/carbon/ade", "ade", ADE, { color: "blue", pinned: true }),
   // niisan's server canonicalizes with Rust's `\\?\` prefix; the picker and
   // hover card must read it without.
@@ -70,7 +68,7 @@ mockIPC(async (cmd, args) => {
 }, { shouldMockEvents: true });
 
 let n = 0;
-const chat = (title: string, project: Checkout, minutes: number, extra: Partial<SessionIndexItem> = {}): SessionIndexItem =>
+const chat = (title: string, project: Project, minutes: number, extra: Partial<SessionIndexItem> = {}): SessionIndexItem =>
   ({
     sessionId: `s${++n}`, title, projectPath: project.path, cwd: project.path,
     modified: ago(minutes), created: ago(minutes + 30), status: "idle", archived: false,
@@ -92,8 +90,6 @@ const ITEMS: SessionIndexItem[] = [
   chat("Reading list", notesBoat, 400),
 ];
 const STATUS: { [id: string]: SessionStatus } = { s1: "in_progress", s2: "in_progress", s5: "completed" };
-const PROJECTS = groupProjects(RECORDS);
-const ade = PROJECTS[0];
 
 const CASES = [
   ["ade", "One project on four machines: equal remotes. The niisan record carries \\\\?\\ and reads without it."],
@@ -102,9 +98,14 @@ const CASES = [
   ["notes", "No remote on either machine: merged by name, as today."],
 ] as const;
 
+// What the composer remembers as the last machine used for ade.
+const LAST_USED = [["None", null], ["niisan", niisan.path], ["boat", boat.path]] as const;
+
 function ProjectRemotesDemo() {
   const [selected, setSelected] = useState<string | null>(null);
-  const [value, setValue] = useState<string>(ade.path);
+  const [lastUsed, setLastUsed] = useState<string | null>(null);
+  const PROJECTS = useMemo(() => groupProjects(RECORDS, lastUsed ? [lastUsed] : []), [lastUsed]);
+  const [value, setValue] = useState<string>(() => preferredPath(groupProjects(RECORDS)[0]));
   const picked = PROJECTS.flatMap(machinesOf).find((p) => p.path === value);
 
   return (
@@ -141,8 +142,20 @@ function ProjectRemotesDemo() {
             </div>
             <p className="text-muted-foreground">
               Runs in <span className="text-foreground">{picked ? readablePath(picked.path) : "—"}</span> on {serverName(serverOfPath(value))}.
-              The picker opens on This Mac; boat and boat2 are asleep and wake on start.
+              It opens on the machine last used for ade, or on This Mac when there is none. boat and boat2 are asleep
+              and wake on start.
             </p>
+            <div className="flex items-center gap-2 text-muted-foreground" role="group" aria-label="Last used for ade">
+              Last used for ade:
+              {LAST_USED.map(([label, path]) => (
+                <button key={label} type="button" aria-pressed={lastUsed === path}
+                  className="rounded-md border border-border px-2 py-0.5 aria-pressed:bg-muted aria-pressed:text-foreground"
+                  onClick={() => {
+                    setLastUsed(path);
+                    setValue(preferredPath(groupProjects(RECORDS, path ? [path] : [])[0]));
+                  }}>{label}</button>
+              ))}
+            </div>
           </section>
           <section className="flex flex-col gap-2">
             <strong>What each server reports</strong>

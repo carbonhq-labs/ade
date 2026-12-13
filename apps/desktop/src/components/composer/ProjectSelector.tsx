@@ -2,7 +2,7 @@ import { useState } from "react";
 import AttachProjectDialog from "@/components/composer/AttachProjectDialog";
 import { describeMachine } from "@/components/projects/Machine";
 import ProjectDestination from "@/components/projects/ProjectDestination";
-import { machinesOf, preferredPath, type MachineProject } from "@/lib/projectMachines";
+import { canLinkTo, machinesOf, preferredPath, type MachineProject } from "@/lib/projectMachines";
 import { useServers } from "@/lib/servers";
 import { LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
 import type { Project } from "@/types/events";
@@ -32,7 +32,7 @@ export default function ProjectSelector({
       machines: members.map((p) => describeMachine(p.path, servers)),
       preferred: preferredPath(project),
       canLink: connected.some((id) => !members.some((p) => serverOfPath(p.path) === id))
-        && !projects.some((p) => p !== project && p.space === project.space && p.name === project.name),
+        && canLinkTo(project, projects),
     };
   });
 

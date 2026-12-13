@@ -10,7 +10,7 @@ import { basename } from "@/lib/format";
 import { projectAppearance, projectMark, type ProjectAppearance, type ProjectMark } from "@/lib/projectAppearance";
 import { projectFolders, shortFolder } from "@/lib/projectFolders";
 import { serverName } from "@/lib/servers";
-import { LOCAL, qualify, serverOfPath, splitPath } from "@/lib/transport";
+import { LOCAL, qualify, readablePath, serverOfPath, splitPath } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import { machinesOf, relativeFolder, resolveFolder, type MachineProject } from "@/lib/projectMachines";
 
@@ -142,13 +142,13 @@ export default function EditProjectDialog({
           </p>}
           <div className="flex flex-col divide-y divide-border overflow-hidden rounded-lg border border-border">
             {folders.map((folder, i) => (
-              <div key={folder} className={cn(row, "group/folder")} title={splitPath(folder).path}>
+              <div key={folder} className={cn(row, "group/folder")} title={readablePath(folder)}>
                 <Folder className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.75} />
                 <span className="min-w-0 flex-1 truncate text-ui">
                   {serverOfPath(folder) !== server
-                    ? <span className="text-destructive">{serverName(serverOfPath(folder))} · {splitPath(folder).path}</span>
-                    : shared && folder !== project.path ? relativeFolder(project.path, folder) : basename(splitPath(folder).path)}
-                  {!shared && <span className="ml-2 text-muted-foreground/60">{shortFolder(splitPath(folder).path)}</span>}
+                    ? <span className="text-destructive">{serverName(serverOfPath(folder))} · {readablePath(folder)}</span>
+                    : shared && folder !== project.path ? relativeFolder(project.path, folder) : basename(readablePath(folder))}
+                  {!shared && <span className="ml-2 text-muted-foreground/60">{shortFolder(readablePath(folder))}</span>}
                 </span>
                 {i === 0 ? (
                   <Tooltip>
@@ -174,7 +174,7 @@ export default function EditProjectDialog({
                 <Button
                   variant="ghost"
                   size="icon-xs"
-                  aria-label={`Remove ${basename(splitPath(folder).path)}`}
+                  aria-label={`Remove ${basename(readablePath(folder))}`}
                   disabled={folders.length === 1}
                   className="text-muted-foreground"
                   onClick={() => setFolders((list) => list.filter((f) => f !== folder))}

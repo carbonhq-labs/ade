@@ -74,7 +74,7 @@ import { sessionBranch } from "@/lib/pr";
 import { serverConnected, serverName, useServers } from "@/lib/servers";
 import OfflineMark from "@/components/sidebar/OfflineMark";
 import { offlineOf, type Offline } from "@/lib/wake";
-import { displayPath, LOCAL, serverOfPath } from "@/lib/transport";
+import { LOCAL, readablePath, serverOfPath } from "@/lib/transport";
 import { useSidebarResize } from "@/components/ResizeHandle";
 import { useJumpDigit } from "@/lib/digitChords";
 import { cn } from "@/lib/utils";
@@ -822,7 +822,7 @@ export default function Sidebar({
             {machinesOf(unlinking).map(({ path }) => (
               <div key={path} className="flex items-center gap-2 text-ui">
                 <span className="font-medium">{serverName(serverOfPath(path))}</span>
-                <span className="flex-1 truncate text-muted-foreground" title={displayPath(path)}>{displayPath(path)}</span>
+                <span className="flex-1 truncate text-muted-foreground" title={readablePath(path)}>{readablePath(path)}</span>
                 <Button size="sm" variant="outline" disabled={!serverConnected(serverOfPath(path))}
                   onClick={() => { onRemoveProject(path); setUnlinking(null); }}>Unlink</Button>
               </div>

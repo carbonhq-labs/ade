@@ -4,8 +4,7 @@ import { projectFolders } from "@/lib/projectFolders";
 import { displayPath, LOCAL, qualify, serverOfPath } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
-// `remote` is optional until the server's field lands in the generated type.
-type Checkout = Project & { remote?: string | null; folderRoot?: string };
+type Checkout = Project & { folderRoot?: string };
 export type MachineProject = Checkout & {
   machines?: Checkout[];
   lookupFolders?: string[];
@@ -55,13 +54,27 @@ function bucket<T>(items: T[], keyOf: (item: T) => string): T[][] {
 }
 
 const nameKey = (p: Project) => JSON.stringify([p.space, p.name]);
+export const remoteOf = (project: MachineProject) => machinesOf(project).find((p) => p.remote)?.remote ?? null;
+
+/// Whether `a` and `b`, on different machines, would be drawn as one project.
+export function sameProject(a: MachineProject, b: MachineProject): boolean {
+  const [first, second] = [remoteOf(a), remoteOf(b)];
+  return first && second ? first === second : nameKey(a) === nameKey(b);
+}
+
+/// Whether a checkout linked to `project` would still join it. A link takes the
+/// project's name, so another project of that name and no remote to tell them
+/// apart would leave the merge ambiguous.
+export function canLinkTo(project: MachineProject, projects: MachineProject[]): boolean {
+  return !projects.some((p) => p !== project && nameKey(p) === nameKey(project) && !(remoteOf(p) && remoteOf(project)));
+}
 const oneEach = (group: Project[]) => new Set(group.map((p) => serverOfPath(p.path))).size === group.length;
 
 /// Which records are one project: equal `origin` remotes, whatever their names;
 /// else today's [space, name] match. A record with no remote joins the one
 /// remote group its name points at, so nothing merged by name before splits,
 /// and two different remotes never meet through it.
-function sameProject(projects: Checkout[]): Project[][] {
+function cluster(projects: Checkout[]): Project[][] {
   const groups = bucket(projects.filter((p) => p.remote), (p) => p.remote!)
     // Two clones of one repo on a machine: only the name can tell them apart.
     .flatMap((group) => oneEach(group) ? [group] : bucket(group, nameKey));
@@ -80,7 +93,7 @@ export function groupProjects(
 ): MachineProject[] {
   const rank = new Map(recent.map((path, i) => [path, i]));
   const result = new Map<string, MachineProject>();
-  for (const group of sameProject(projects)) {
+  for (const group of cluster(projects)) {
     // Two checkouts on the same machine make the name ambiguous.
     if (group.length < 2 || !oneEach(group)) {
       for (const p of group) result.set(p.path, p);
@@ -97,11 +110,9 @@ export function groupProjects(
       return root && member.folders?.includes(root) ? { ...member, folderRoot: root } : member;
     });
     const primary = machines[0];
-    const preferred = machines.reduce((a, b) => {
-      const first = rank.get(a.path) ?? Infinity;
-      const second = rank.get(b.path) ?? Infinity;
-      return second < first || (first === second && b.lastSelected > a.lastSelected) ? b : a;
-    });
+    // The machine last used for this project, else This Mac or the first by name.
+    const preferred = machines.reduce((a, b) =>
+      (rank.get(b.path) ?? Infinity) < (rank.get(a.path) ?? Infinity) ? b : a);
     result.set(primary.path, {
       ...primary, machines, preferredPath: preferred.path,
       lookupFolders: machines.flatMap(projectFolders),

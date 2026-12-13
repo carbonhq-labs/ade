@@ -50,7 +50,8 @@ export function relativePath(path: string, folder: string): string | null {
   const child = splitMachinePath(path), parent = splitMachinePath(folder);
   if (child.server !== parent.server) return null;
   const windows = isWindowsPath(parent.path);
-  const normalize = (value: string) => windows ? value.replaceAll("\\", "/") : value;
+  // A server that stopped sending `\\?\` still has chats logged with it.
+  const normalize = (value: string) => windows ? stripVerbatim(value).replaceAll("\\", "/") : value;
   const actual = normalize(child.path), base = normalize(parent.path).replace(/\/+$/, "");
   const compare = (value: string) => windows ? value.toLowerCase() : value;
   if (compare(actual) === compare(base)) return "";

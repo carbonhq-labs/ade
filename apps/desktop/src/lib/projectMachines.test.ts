@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Draft } from "@/hooks/useDrafts";
 import type { Project, SessionIndexItem } from "@/types/events";
 import { projectFolders, projectOf } from "./projectFolders";
-import { groupProjects, machinesOf, preferredPath, projectFoldersOn, relativeFolder, resolveFolder, rootsAfterSave, sharedProject } from "./projectMachines";
+import { canLinkTo, groupProjects, machinesOf, preferredPath, projectFoldersOn, relativeFolder, resolveFolder, rootsAfterSave, sameProject, sharedProject } from "./projectMachines";
 import { linkProjectMachine, saveProjectMachines } from "./saveProjectMachines";
 import { draftRuns, sessionGroups } from "./sessionGroups";
 import { serverConnected } from "./servers";
@@ -214,6 +214,77 @@ describe("grouping by git remote", () => {
     expect(machinesOf(grouped[0])).toEqual([here, sameSpace]);
     const twin = on("local", "/Users/me/twin/ade");
     expect(groupProjects([here, twin, sameSpace]).every((p) => !p.machines)).toBe(true);
+  });
+
+  it("opens on the machine last used for the project, else This Mac, else the first by name", () => {
+    expect(preferredPath(groupProjects([boat, niisan, here], [niisan.path])[0])).toBe(niisan.path);
+    expect(preferredPath(groupProjects([boat, niisan, here], ["/elsewhere", boat.path, niisan.path])[0])).toBe(boat.path);
+    // A newer selection elsewhere no longer outranks This Mac.
+    const picked = { ...niisan, lastSelected: "2099-01-01" };
+    expect(preferredPath(groupProjects([picked, here])[0])).toBe(here.path);
+    // Last used on a machine that has since unlinked it.
+    expect(preferredPath(groupProjects([niisan, here], [boat.path])[0])).toBe(here.path);
+    expect(preferredPath(groupProjects([niisan, boat])[0])).toBe(boat.path);
+    expect(preferredPath(groupProjects([niisan])[0])).toBe(niisan.path);
+  });
+
+  it("keeps an asleep machine's chats under the project, and its pick, whatever it answers", () => {
+    vi.mocked(serverConnected).mockImplementation((id) => id !== "boat");
+    const grouped = groupProjects([here, boat, niisan], [boat.path]);
+    expect(preferredPath(grouped[0])).toBe(boat.path);
+    const chats = [here, boat].map((p, i) => ({ sessionId: String(i), projectPath: p.path, cwd: p.path, modified: "2026-01-0" + (i + 1) } as SessionIndexItem));
+    const groups = sessionGroups(chats, grouped);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].rows.map((row) => row.item.sessionId)).toEqual(["1", "0"]);
+  });
+
+  it("keeps the key, pin and edit root on the primary through a reconnect", () => {
+    const pinned = { ...here, pinned: true, folders: [here.path + "/docs"] };
+    const roots = { [pinned.path]: pinned.path + "/docs" };
+    const before = groupProjects([pinned, niisan, boat], [], roots)[0];
+    const after = groupProjects([boat, niisan, pinned], [], roots)[0];
+    for (const group of [before, after]) {
+      expect(group.path).toBe(here.path);
+      expect(group.pinned).toBe(true);
+      expect(machinesOf(group)[0].folderRoot).toBe(here.path + "/docs");
+    }
+    // A remote-only project keys on its first machine by name, whichever answers first.
+    expect(groupProjects([niisan, boat])[0].path).toBe(groupProjects([boat, niisan])[0].path);
+  });
+
+  it("finds a chat logged with \\\\?\\ under a project its server now reports without it", () => {
+    const fixed = on("niisan", "C:\\Users\\Mengde\\carbon\\ade");
+    const cwd = qualify("\\\\?\\C:\\Users\\Mengde\\carbon\\ade\\apps", "niisan");
+    expect(projectOf(groupProjects([here, fixed]), cwd)?.path).toBe(here.path);
+  });
+
+  it("links only where the result would join, and refuses a checkout of another repository", async () => {
+    const site = on("local", "/Users/me/site", { name: "site", remote: "github.com/a/site" });
+    const fork = on("niisan", "C:\\site", { name: "site", remote: "github.com/b/site" });
+    const loose = on("niisan", "C:\\site2", { name: "site", remote: null });
+    expect(sameProject(site, fork)).toBe(false);
+    expect(canLinkTo(site, [site, fork])).toBe(true);
+    expect(canLinkTo(site, [site, loose])).toBe(false);
+    const added = on("dev", "/srv/site", { name: "site", remote: "github.com/b/site", lastSelected: "2099-01-01" });
+    vi.mocked(invoke).mockResolvedValueOnce([]).mockResolvedValueOnce(undefined);
+    await expect(linkProjectMachine(site, "dev", async () => [added]))
+      .rejects.toThrow("origin is github.com/b/site, not github.com/a/site");
+    expect(invoke).toHaveBeenLastCalledWith("remove_project", { path: added.path }, "dev");
+  });
+
+  it("writes name, look and folders to every machine and leaves pin and space per machine", async () => {
+    const pinned = { ...here, pinned: true };
+    const [group] = groupProjects([pinned, niisan, boat]);
+    const folders = projectFolders(sharedProject(group));
+    vi.mocked(invoke).mockImplementation(async (_cmd, args) => [{ ...here, ...(args as object), path: (args as { folders: string[] }).folders[0] }]);
+    await saveProjectMachines(group, { name: "Carbon", icon: "code", color: "red", replaceAppearance: true, folders });
+    const calls = vi.mocked(invoke).mock.calls;
+    expect(calls.map(([cmd, , server]) => [cmd, server])).toEqual([["update_project", "local"], ["update_project", "boat"], ["update_project", "niisan"]]);
+    for (const [, args] of calls) {
+      expect(args).toMatchObject({ name: "Carbon", icon: "code", color: "red" });
+      expect(args).not.toHaveProperty("pinned");
+      expect(args).not.toHaveProperty("space");
+    }
   });
 
   it("keeps the merged key when a machine reconnects or one is unlinked", () => {
