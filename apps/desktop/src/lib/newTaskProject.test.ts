@@ -8,7 +8,7 @@ import { groupProjects } from "./projectMachines";
 import { qualify } from "./transport";
 
 const local: Project = {
-  path: "/app", name: "App", folders: [], lastSelected: "", pinned: false, icon: null, color: null, space: null,
+  path: "/app", name: "App", folders: [], lastSelected: "", pinned: false, icon: null, color: null, space: null, remote: null,
 };
 const box = qualify("/repo", "dev");
 const projects = groupProjects([local, { ...local, path: box }, { ...local, name: "Other", path: "/other" }], [box]);

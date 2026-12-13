@@ -9,8 +9,8 @@ import ProjectMenu from "@/components/projects/ProjectMenu";
 import { Button } from "@/components/ui/button";
 import type { CloudPicker } from "@/hooks/useCloud";
 import { projectAppearance } from "@/lib/projectAppearance";
-import { machinesOf, preferredPath, type MachineProject } from "@/lib/projectMachines";
-import { useServers } from "@/lib/servers";
+import { byMachineName, canLinkTo, machinesOf, preferredPath, type MachineProject } from "@/lib/projectMachines";
+import { serverName, useServers } from "@/lib/servers";
 import { LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import type { Project } from "@/types/events";
@@ -36,14 +36,18 @@ export default function ProjectSelector({
   const options = projects.map((project) => {
     const members = machinesOf(project);
     const ambiguous = projects.some((p) => p !== project && p.name === project.name);
-    const machines = members.map((p) => describeMachine(p.path, servers));
+    const machines = members.map((p) => describeMachine(p.path, servers))
+      .sort((a, b) => byMachineName(serverOfPath(a.path), serverOfPath(b.path), serverName));
+    const primary = machines.find((m) => m.path === project.path)!;
     return {
-      project, machines, name: project.name, path: project.path,
-      detail: ambiguous ? machines[0].label : project.space ?? undefined,
+      // Two projects of one name read apart the way the sidebar heading draws them.
+      project, machines, path: project.path,
+      name: ambiguous && serverOfPath(project.path) !== LOCAL ? `${project.name}-${primary.name}` : project.name,
+      detail: ambiguous ? primary.label : project.space ?? undefined,
       muted: machines.every((m) => m.disabled),
       preferred: preferredPath(project),
       canLink: connected.some((id) => !members.some((p) => serverOfPath(p.path) === id))
-        && !projects.some((p) => p !== project && p.space === project.space && p.name === project.name),
+        && canLinkTo(project, projects),
     };
   });
   const current = options.find((o) => o.machines.some((m) => m.path === value)) ?? null;

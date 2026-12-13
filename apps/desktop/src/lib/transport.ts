@@ -9,7 +9,7 @@
 
 import { convertFileSrc, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { emit as tauriEmit, listen as tauriListen, type Event, type UnlistenFn } from "@tauri-apps/api/event";
-import { isAbsolutePath, isRemotePath, isWindowsPath, REMOTE_SCHEME, splitMachinePath, WINDOWS_REMOTE_SCHEME } from "@/lib/paths";
+import { isAbsolutePath, isRemotePath, isWindowsPath, REMOTE_SCHEME, splitMachinePath, stripVerbatim, WINDOWS_REMOTE_SCHEME } from "@/lib/paths";
 import { IS_WINDOWS } from "@/lib/platform";
 
 /// `"local"` for the in-process core, an id from `servers.json` for a remote one.
@@ -36,6 +36,10 @@ export const serverOfPath = (path: string): ServerId => splitPath(path).server;
 
 /// What a reader sees: the path as its own machine spells it.
 export const displayPath = (path: string): string => splitPath(path).path;
+
+/// `displayPath` for drawing alone, without Windows' `\\?\` prefix. Never send it
+/// back: an older server keys its records on the prefixed spelling.
+export const readablePath = (path: string): string => stripVerbatim(displayPath(path));
 
 /// `path` as the frontend keys it on `server`. Relative and already-qualified
 /// paths come back untouched.

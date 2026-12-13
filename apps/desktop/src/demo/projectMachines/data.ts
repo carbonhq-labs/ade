@@ -30,7 +30,7 @@ export type Chat = Destination & {
 export function project(name: string, locations: Location[], color = "gray", folders: string[] = []): DemoProject {
   return {
     name, locations, color, path: locations[0].path, folders, icon: "folder",
-    pinned: false, space: null, lastSelected: "",
+    pinned: false, space: null, lastSelected: "", remote: null,
   };
 }
 

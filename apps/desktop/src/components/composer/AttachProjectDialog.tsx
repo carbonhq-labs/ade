@@ -150,7 +150,7 @@ export default function AttachProjectDialog({
     setBusy(true);
     setFailure(null);
     try {
-      const list = linkTo ? await linkProjectMachine(linkTo, server, run) : await run();
+      const list = linkTo ? await linkProjectMachine(linkTo, server, run, projects) : await run();
       onAttached(server, list);
       onClose();
     } catch (e) {

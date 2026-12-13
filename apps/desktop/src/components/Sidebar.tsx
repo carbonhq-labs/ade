@@ -24,7 +24,7 @@ import ProjectRow from "@/components/sidebar/ProjectRow";
 import { ScrollingTitle, SessionCard } from "@/components/sidebar/SessionHover";
 import { useWarmHoverCard } from "@/hooks/useWarmHoverCard";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { machinesOf, sharedProject } from "@/lib/projectMachines";
+import { byMachineName, machinesOf, sharedProject } from "@/lib/projectMachines";
 import { projectOf } from "@/lib/projectFolders";
 import { useDragReorder } from "@/hooks/useDragReorder";
 import { useLocalStorage } from "@/hooks/useLocalStorage";
@@ -74,7 +74,7 @@ import { sessionBranch } from "@/lib/pr";
 import { serverConnected, serverName, useServers } from "@/lib/servers";
 import OfflineMark from "@/components/sidebar/OfflineMark";
 import { offlineOf, type Offline } from "@/lib/wake";
-import { displayPath, LOCAL, serverOfPath } from "@/lib/transport";
+import { LOCAL, readablePath, serverOfPath } from "@/lib/transport";
 import { useSidebarResize } from "@/components/ResizeHandle";
 import { useJumpDigit } from "@/lib/digitChords";
 import { cn } from "@/lib/utils";
@@ -642,7 +642,8 @@ export default function Sidebar({
             }) : undefined}
             dropPinned={held ? projectRows[drag.to]?.project.pinned : undefined}
             project={project}
-            machines={project ? machinesOf(project).map((p) => describeMachine(p.path, servers)) : []}
+            machines={project ? machinesOf(project).map((p) => describeMachine(p.path, servers))
+              .sort((a, b) => byMachineName(serverOfPath(a.path), serverOfPath(b.path), serverName)) : []}
             label={project ? project.name : "Other"}
             server={project ? serverLabel(project.path) : null}
             offline={project && machinesOf(project).length === 1 ? offline(project.path) : null}
@@ -822,7 +823,7 @@ export default function Sidebar({
             {machinesOf(unlinking).map(({ path }) => (
               <div key={path} className="flex items-center gap-2 text-ui">
                 <span className="font-medium">{serverName(serverOfPath(path))}</span>
-                <span className="flex-1 truncate text-muted-foreground" title={displayPath(path)}>{displayPath(path)}</span>
+                <span className="flex-1 truncate text-muted-foreground" title={readablePath(path)}>{readablePath(path)}</span>
                 <Button size="sm" variant="outline" disabled={!serverConnected(serverOfPath(path))}
                   onClick={() => { onRemoveProject(path); setUnlinking(null); }}>Unlink</Button>
               </div>

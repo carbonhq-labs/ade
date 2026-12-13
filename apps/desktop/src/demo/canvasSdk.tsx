@@ -98,7 +98,7 @@ const doc: Document = {
 // The file behind the editor: what `read_canvas_document` answers and `save_canvas_document`
 // writes, with the server's own refusal when the file moved since the editor last read it.
 const file = { project: "/Users/demo/carbon", folder: "", name: "Demo" };
-const projects = [{ name: "Demo", path: file.project, folders: [], icon: null, color: null, pinned: false, space: null, lastSelected: "" }];
+const projects = [{ name: "Demo", path: file.project, folders: [], icon: null, color: null, pinned: false, space: null, lastSelected: "", remote: null }];
 // `draft` is an agent's preview, kept beside the file as the server keeps it: the document with
 // its unsaved edits, and the content it was drafted on.
 const stored = { content: JSON.stringify(doc), saves: 0, draft: null as { base: string; content: string; owner: string } | null };

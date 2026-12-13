@@ -6,6 +6,21 @@ export function isWindowsPath(path: string): boolean {
   return /^[a-z]:[\\/]/i.test(path) || path.startsWith("\\\\");
 }
 
+/// `path` without Windows' `\\?\` verbatim prefix, which older servers report
+/// from `canonicalize`: `\\?\C:\x` reads `C:\x`, `\\?\UNC\host\share` reads `\\host\share`.
+export function stripVerbatim(path: string): string {
+  if (/^\\\\\?\\UNC\\/i.test(path)) return "\\\\" + path.slice(8);
+  if (/^\\\\\?\\[a-z]:/i.test(path)) return path.slice(4);
+  return path;
+}
+
+/// One key per folder whichever way its server spells it, for matching paths the
+/// app saved before that server stopped sending `\\?\`.
+export function pathKey(path: string): string {
+  const { server, path: own } = splitMachinePath(path);
+  return `${server}\0${stripVerbatim(own)}`;
+}
+
 export function isAbsolutePath(path: string): boolean {
   return path.startsWith("/") || isWindowsPath(path);
 }
@@ -42,7 +57,8 @@ export function relativePath(path: string, folder: string): string | null {
   const child = splitMachinePath(path), parent = splitMachinePath(folder);
   if (child.server !== parent.server) return null;
   const windows = isWindowsPath(parent.path);
-  const normalize = (value: string) => windows ? value.replaceAll("\\", "/") : value;
+  // A server that stopped sending `\\?\` still has chats logged with it.
+  const normalize = (value: string) => windows ? stripVerbatim(value).replaceAll("\\", "/") : value;
   const actual = normalize(child.path), base = normalize(parent.path).replace(/\/+$/, "");
   const compare = (value: string) => windows ? value.toLowerCase() : value;
   if (compare(actual) === compare(base)) return "";

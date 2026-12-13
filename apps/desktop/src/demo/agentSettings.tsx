@@ -157,7 +157,7 @@ function Demo() {
         <header className="flex items-center gap-2"><h1 className="text-lg font-medium">{tab === "mcp" ? "MCP" : "Skills"}</h1><div ref={setSlot} className="contents" /></header>
         <p className="text-ui text-muted-foreground">Fixture data. Changes stay in this demo.</p>
         <SettingsHeaderSlot.Provider value={slot}>
-          {tab === "mcp" ? <McpSettings projects={[{ path: project, name: "Carbon", folders: [], icon: null, color: null, pinned: false, space: null, lastSelected: "2026-11-04T15:00:00Z" }, { path: "carbon://vps/root/remote-only", name: "Remote only", folders: [], icon: null, color: null, pinned: false, space: null, lastSelected: "" }]} /> : <SkillsSettings />}
+          {tab === "mcp" ? <McpSettings projects={[{ path: project, name: "Carbon", folders: [], icon: null, color: null, pinned: false, space: null, lastSelected: "2026-11-04T15:00:00Z", remote: null }, { path: "carbon://vps/root/remote-only", name: "Remote only", folders: [], icon: null, color: null, pinned: false, space: null, lastSelected: "", remote: null }]} /> : <SkillsSettings />}
         </SettingsHeaderSlot.Provider>
       </main>
     </TooltipProvider>

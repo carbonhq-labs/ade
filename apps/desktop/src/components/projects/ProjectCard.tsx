@@ -7,7 +7,7 @@ import { projectAppearance } from "@/lib/projectAppearance";
 import { projectFolders, shortFolder } from "@/lib/projectFolders";
 import { MachineAction, type Machine } from "@/components/projects/Machine";
 import type { Project } from "@/types/events";
-import { displayPath } from "@/lib/transport";
+import { readablePath } from "@/lib/transport";
 
 type Props = {
   project: Project;
@@ -99,7 +99,7 @@ export default function ProjectCard({ project, chats, machines, onTogglePin, onE
           {projectFolders(project).map((folder, index) => (
             <li key={folder} className={row}>
               <Folder className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} aria-hidden />
-              <CardPath path={displayPath(folder)} folder />
+              <CardPath path={readablePath(folder)} folder />
               {index === 0 && (
                 <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">Primary</span>
               )}

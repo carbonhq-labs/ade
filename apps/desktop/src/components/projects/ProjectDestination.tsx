@@ -5,6 +5,7 @@ import ProfileIcon from "@/components/ProfileIcon";
 import ShortcutKeys from "@/components/ShortcutKeys";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { serverName } from "@/lib/servers";
 import { LOCAL, serverOfPath } from "@/lib/transport";
 import { focusComposer } from "@/lib/composerFocus";
 import { projectAppearance } from "@/lib/projectAppearance";
@@ -124,10 +125,16 @@ export default function ProjectDestination({ headline, options, value, open, onO
               {options.map((option) => (
                 <button key={option.project.path} type="button" aria-pressed={option === current}
                   ref={option === current ? currentRow : undefined}
-                  aria-label={option.project.name} title={option.machines[0].label} onClick={() => setBrowsing(option.project.path)}
+                  aria-label={serverOfPath(option.project.path) === LOCAL ? option.project.name : `${option.project.name}-${serverName(serverOfPath(option.project.path))}`} title={option.machines[0].label} onClick={() => setBrowsing(option.project.path)}
                   className={cn(row, option === current && selected)}>
                   <ProfileIcon appearance={projectAppearance(option.project)} className="size-4" />
-                  <span className="flex-1 truncate">{option.project.name}</span>
+                  <span className="flex-1 truncate">
+                    {option.project.name}
+                    {/* As the sidebar heading marks it, so two projects of one name stay apart. */}
+                    {serverOfPath(option.project.path) !== LOCAL && (
+                      <span className="text-muted-foreground/50">-{serverName(serverOfPath(option.project.path))}</span>
+                    )}
+                  </span>
                   {option === current && <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />}
                 </button>
               ))}

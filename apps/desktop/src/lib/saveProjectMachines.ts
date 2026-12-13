@@ -1,6 +1,6 @@
 import type { ProjectEdit } from "@/components/sidebar/EditProjectDialog";
 import { projectFolders } from "./projectFolders";
-import { editName, lastSelected, machinesOf, sharedProject, projectFoldersOn, type MachineProject } from "./projectMachines";
+import { editName, lastSelected, machinesOf, remoteOf, sameProject, sharedProject, projectFoldersOn, type MachineProject } from "./projectMachines";
 import { serverConnected, serverName } from "./servers";
 import { invoke, serverOfPath } from "./transport";
 import type { Project } from "@/types/events";
@@ -54,11 +54,13 @@ export async function saveProjectMachines(project: MachineProject, edit: Project
   return saved;
 }
 
-export async function linkProjectMachine(project: MachineProject, server: string, attach: () => Promise<Project[]>) {
+export async function linkProjectMachine(
+  project: MachineProject, server: string, attach: () => Promise<Project[]>, projects: Project[] = [],
+) {
   const shared = sharedProject(project);
   const sourceFolders = projectFoldersOn(project, project, projectFolders(shared));
   const before = await invoke<Project[]>("list_projects", {}, server);
-  if (before.some((p) => p.space === project.space && p.name === project.name)) {
+  if (before.some((p) => sameProject(p, project))) {
     throw Error(`${project.name} is already attached on ${serverName(server)}.`);
   }
   const list = await attach();
@@ -69,6 +71,16 @@ export async function linkProjectMachine(project: MachineProject, server: string
   }
   const path = latest.path;
   try {
+    // A different repository would never be drawn as this project.
+    const remote = remoteOf(project);
+    if (latest.remote && remote && latest.remote !== remote) {
+      throw Error(`That folder's origin is ${latest.remote}, not ${remote}. Choose a checkout of ${project.name}.`);
+    }
+    // With no origin it joins by name, which another project of that name would share.
+    const twin = projects.find((p) => p.space === project.space && p.name === project.name && p.remote && p.remote !== remote);
+    if (!latest.remote && remote && twin) {
+      throw Error(`That folder has no origin remote, so it can't be told apart from ${project.name} on ${serverName(serverOfPath(twin.path))}. Choose a checkout with its origin set.`);
+    }
     const folders = projectFoldersOn(project, latest, sourceFolders);
     const updated = await invoke<Project[]>("update_project", {
       path, folders, name: project.name, icon: project.icon, color: project.color, replaceAppearance: true,
