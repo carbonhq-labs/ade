@@ -45,7 +45,13 @@ export default function ProfileStats({
   if (usage && usage.undatedTokens > 0) details.push(`${compactTokens(usage.undatedTokens)} lifetime tokens have no activity date`);
   const status = (
     <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-      <span>{[...details, ...notes].join(" · ")}</span>
+      <span>
+        {[...details, ...notes].join(" · ")}
+        {withoutAgentRecords && <>
+          {" · "}
+          <AgentRecordsNote inline machines={withoutAgentRecords} onSettings={onAgentRecordsSettings} />
+        </>}
+      </span>
       {retry && <Button variant="outline" size="sm" onClick={retry}>Retry</Button>}
     </div>
   );
@@ -74,7 +80,6 @@ export default function ProfileStats({
         ))}
       </dl>
       {status}
-      {withoutAgentRecords && <AgentRecordsNote machines={withoutAgentRecords} onSettings={onAgentRecordsSettings} />}
     </div>
   );
 }

@@ -7,15 +7,19 @@ export default function AgentRecordsNote({
   machines,
   onSettings,
   className,
+  inline = false,
 }: {
   /// Which machines hold back, where more than one could. Omitted for one.
   machines?: string[];
   onSettings?: () => void;
   className?: string;
+  /// A span inside a line of other text, rather than a line of its own.
+  inline?: boolean;
 }) {
   const where = machines?.length ? ` on ${machines.join(", ")}` : "";
+  const Tag = inline ? "span" : "p";
   return (
-    <p className={cn("text-xs text-muted-foreground", className)}>
+    <Tag className={cn("text-xs text-muted-foreground", className)}>
       Claude Code and Codex runs outside Carbon{where} aren’t counted.
       {onSettings && (
         <>
@@ -29,6 +33,6 @@ export default function AgentRecordsNote({
           </button>
         </>
       )}
-    </p>
+    </Tag>
   );
 }
