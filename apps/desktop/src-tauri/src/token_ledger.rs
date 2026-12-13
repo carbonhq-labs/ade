@@ -150,61 +150,11 @@ pub(crate) async fn token_activity() -> Result<TokenActivity, Fail> {
     let sessions = store::get_sessions_dir().await?;
     let activity = tokio::task::spawn_blocking(move || -> anyhow::Result<TokenActivity> {
         let mut by_cwd: HashMap<String, Hours> = HashMap::new();
-        let ledger_path = home.join(LEDGER_FILE);
-        let mut reads_agent_records = false;
-        {
+        let reads_agent_records = {
             let mut guard = LEDGER.lock().unwrap_or_else(|e| e.into_inner());
-            match answer {
-                Some(true) => {
-                    let ledger = guard.get_or_insert_with(|| load(&ledger_path));
-                    let changed = refresh(ledger, &sources());
-                    if REVOKED.load(Ordering::SeqCst) != revoked {
-                        // The reader said no while this read ran.
-                        forget(&mut guard, &ledger_path)?;
-                    } else {
-                        if changed {
-                            let json = serde_json::to_vec(&*ledger)?;
-                            let temp = ledger_path.with_extension("json.tmp");
-                            std::fs::write(&temp, json).context("could not save the token ledger")?;
-                            std::fs::rename(&temp, &ledger_path).context("could not save the token ledger")?;
-                        }
-                        for tally in ledger.files.values() {
-                            merge(&mut by_cwd, &tally.by_cwd);
-                        }
-                        reads_agent_records = true;
-                    }
-                }
-                // A no given through another home sharing these settings, as
-                // dev worktrees do, still takes this home's ledger with it.
-                Some(false) => forget(&mut guard, &ledger_path)?,
-                // Never answered: a ledger from before the question is kept
-                // unread, so agreeing later costs no full read.
-                None => {}
-            }
-        }
-
-        // Claude Code and Codex sessions Carbon ran are already in those
-        // agents' records, when those are read.
-        let mut undated = 0;
-        for item in items.iter() {
-            if reads_agent_records && matches!(item.harness, Harness::ClaudeCode | Harness::Codex) {
-                continue;
-            }
-            let log = match std::fs::read_to_string(sessions.join(format!("{}.jsonl", item.session_id))) {
-                Ok(log) => log,
-                Err(e) if e.kind() == ErrorKind::NotFound => continue,
-                Err(e) => return Err(e).context("could not read recorded token usage"),
-            };
-            let hours = by_cwd.entry(item.cwd.clone()).or_default();
-            for_each_completed_turn(&log, &item.created, |turn| {
-                let tokens = turn.fresh + turn.cache_read;
-                match turn.at {
-                    Some(at) if tokens > 0 => *hours.entry(at.timestamp().div_euclid(3600)).or_default() += tokens,
-                    None => undated += tokens,
-                    _ => {}
-                }
-            });
-        }
+            agent_records(&mut guard, answer, &home.join(LEDGER_FILE), sources, &|| REVOKED.load(Ordering::SeqCst) != revoked, &mut by_cwd)?
+        };
+        let undated = carbon_logs(&items, &sessions, !reads_agent_records, &mut by_cwd)?;
 
         let mut by_cwd: Vec<CwdTokens> = by_cwd
             .into_iter()
@@ -217,6 +167,77 @@ pub(crate) async fn token_activity() -> Result<TokenActivity, Fail> {
     .await
     .context("could not count token usage")??;
     Ok(activity)
+}
+
+/// Merges Claude Code's and Codex's own records into `by_cwd`, where the
+/// reader has agreed, and answers whether it did. `revoked` answers true once
+/// the reader says no, which stops a read at its next file and saves nothing.
+fn agent_records(
+    slot: &mut Option<Ledger>,
+    answer: Option<bool>,
+    path: &Path,
+    found: impl FnOnce() -> Vec<Found>,
+    revoked: &(dyn Fn() -> bool + Sync),
+    by_cwd: &mut HashMap<String, Hours>,
+) -> anyhow::Result<bool> {
+    match answer {
+        Some(true) if !revoked() => {
+            let ledger = slot.get_or_insert_with(|| load(path));
+            let changed = refresh(ledger, &found(), revoked);
+            if revoked() {
+                forget(slot, path)?;
+                return Ok(false);
+            }
+            if changed {
+                let json = serde_json::to_vec(&*ledger)?;
+                let temp = path.with_extension("json.tmp");
+                std::fs::write(&temp, json).context("could not save the token ledger")?;
+                std::fs::rename(&temp, path).context("could not save the token ledger")?;
+            }
+            for tally in ledger.files.values() {
+                merge(by_cwd, &tally.by_cwd);
+            }
+            Ok(true)
+        }
+        // Never answered: a ledger from before the question is kept unread,
+        // so agreeing later costs no full read.
+        None => Ok(false),
+        // A no given through another home sharing these settings, as dev
+        // worktrees do, still takes this home's ledger with it.
+        _ => forget(slot, path).map(|()| false),
+    }
+}
+
+/// Counts Carbon's own session logs into `by_cwd` and answers what had no
+/// time. Claude Code and Codex sessions are left to those agents' records
+/// unless `with_claude_and_codex`, since a session Carbon ran is in them too.
+fn carbon_logs(
+    items: &[store::SessionIndexItem],
+    sessions: &Path,
+    with_claude_and_codex: bool,
+    by_cwd: &mut HashMap<String, Hours>,
+) -> anyhow::Result<u64> {
+    let mut undated = 0;
+    for item in items {
+        if !with_claude_and_codex && matches!(item.harness, Harness::ClaudeCode | Harness::Codex) {
+            continue;
+        }
+        let log = match std::fs::read_to_string(sessions.join(format!("{}.jsonl", item.session_id))) {
+            Ok(log) => log,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(e).context("could not read recorded token usage"),
+        };
+        let hours = by_cwd.entry(item.cwd.clone()).or_default();
+        for_each_completed_turn(&log, &item.created, |turn| {
+            let tokens = turn.fresh + turn.cache_read;
+            match turn.at {
+                Some(at) if tokens > 0 => *hours.entry(at.timestamp().div_euclid(3600)).or_default() += tokens,
+                None => undated += tokens,
+                _ => {}
+            }
+        });
+    }
+    Ok(undated)
 }
 
 fn load(path: &Path) -> Ledger {
@@ -289,14 +310,18 @@ fn is_compressed(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "zst")
 }
 
-/// Brings every tally up to date with its file. Answers whether anything changed.
-fn refresh(ledger: &mut Ledger, found: &[Found]) -> bool {
+/// Brings every tally up to date with its file, stopping between files once
+/// `stop` answers true. Answers whether anything changed.
+fn refresh(ledger: &mut Ledger, found: &[Found], stop: &(dyn Fn() -> bool + Sync)) -> bool {
     let mut seen: HashSet<u64> = ledger.files.values().flat_map(|t| t.requests.iter().copied()).collect();
     let mut changed = false;
     let (claude, codex): (Vec<&Found>, Vec<&Found>) = found.iter().partition(|f| f.source == Source::Claude);
 
     // Claude Code first and in order, since which file counts a shared request is decided by order.
     for file in claude {
+        if stop() {
+            return changed;
+        }
         let tally = ledger.files.entry(file.key.clone()).or_default();
         changed |= update(tally, file, &mut seen);
     }
@@ -310,7 +335,7 @@ fn refresh(ledger: &mut Ledger, found: &[Found]) -> bool {
             stat(&file.path).filter(|s| !current(&tally, file, *s)).map(|_| (file, tally))
         })
         .collect();
-    if !stale.is_empty() {
+    if !stale.is_empty() && !stop() {
         changed = true;
         let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
         let chunk = stale.len().div_ceil(workers);
@@ -320,6 +345,7 @@ fn refresh(ledger: &mut Ledger, found: &[Found]) -> bool {
                 .map(|part| {
                     scope.spawn(move || {
                         part.iter()
+                            .take_while(|_| !stop())
                             .map(|(file, tally)| {
                                 let mut tally = tally.clone();
                                 update(&mut tally, file, &mut HashSet::new());
@@ -589,7 +615,7 @@ mod tests {
         // A fork's copy of the first request.
         let b = write(&dir, "b.jsonl", &[assistant("m1", "r1", "2026-12-01T10:00:00Z", 1000)]);
         let mut ledger = Ledger::default();
-        assert!(refresh(&mut ledger, &[found(&a, Source::Claude), found(&b, Source::Claude)]));
+        assert!(refresh(&mut ledger, &[found(&a, Source::Claude), found(&b, Source::Claude)], &|| false));
         assert_eq!(total(&ledger), 1016 + 2016);
 
         let hours = &ledger.files[&a.display().to_string()].by_cwd["/p"];
@@ -604,17 +630,17 @@ mod tests {
         let path = write(&dir, "a.jsonl", std::slice::from_ref(&first));
         let mut ledger = Ledger::default();
         let files = [found(&path, Source::Claude)];
-        refresh(&mut ledger, &files);
-        assert!(!refresh(&mut ledger, &files), "an untouched file is not read again");
+        refresh(&mut ledger, &files, &|| false);
+        assert!(!refresh(&mut ledger, &files, &|| false), "an untouched file is not read again");
 
         // Half a line, as a file being written looks.
         let second = assistant("m2", "r2", "2026-12-01T10:05:00Z", 200);
         let (head, tail) = second.split_at(20);
         std::fs::write(&path, format!("{first}\n{head}")).unwrap();
-        refresh(&mut ledger, &files);
+        refresh(&mut ledger, &files, &|| false);
         assert_eq!(total(&ledger), 116);
         std::fs::write(&path, format!("{first}\n{head}{tail}\n")).unwrap();
-        refresh(&mut ledger, &files);
+        refresh(&mut ledger, &files, &|| false);
         assert_eq!(total(&ledger), 116 + 216);
     }
 
@@ -630,7 +656,7 @@ mod tests {
             token_count("2026-12-01T12:00:00Z", 1000, 700),
         ]);
         let mut ledger = Ledger::default();
-        refresh(&mut ledger, &[found(&path, Source::Codex)]);
+        refresh(&mut ledger, &[found(&path, Source::Codex)], &|| false);
         let hours = &ledger.files[&path.display().to_string()].by_cwd["/repo"];
         let ten = hour_of("2026-12-01T10:00:00Z").unwrap();
         assert_eq!(hours.iter().map(|(h, t)| (*h, *t)).collect::<Vec<_>>(), [(ten, 300), (ten + 2, 700)]);
@@ -643,14 +669,94 @@ mod tests {
         let plain = write(&dir, "rollout-t.jsonl", &lines);
         let mut ledger = Ledger::default();
         let key = "codex:rollout-t".to_owned();
-        refresh(&mut ledger, &[Found { key: key.clone(), path: plain.clone(), source: Source::Codex }]);
+        refresh(&mut ledger, &[Found { key: key.clone(), path: plain.clone(), source: Source::Codex }], &|| false);
 
         let packed = dir.join("rollout-t.jsonl.zst");
         let bytes = zstd::encode_all(std::fs::read(&plain).unwrap().as_slice(), 3).unwrap();
         std::fs::write(&packed, bytes).unwrap();
         std::fs::remove_file(&plain).unwrap();
-        refresh(&mut ledger, &[Found { key, path: packed, source: Source::Codex }]);
+        refresh(&mut ledger, &[Found { key, path: packed, source: Source::Codex }], &|| false);
         assert_eq!(total(&ledger), 500);
+    }
+
+    fn agent_folder(dir: &Path) -> Vec<Found> {
+        let path = write(dir, "agent.jsonl", &[assistant("m1", "r1", "2026-12-01T10:00:00Z", 100)]);
+        vec![found(&path, Source::Claude)]
+    }
+
+    fn gate(slot: &mut Option<Ledger>, answer: Option<bool>, path: &Path, files: Vec<Found>, revoked: &(dyn Fn() -> bool + Sync)) -> (bool, bool, u64) {
+        let opened = std::sync::atomic::AtomicBool::new(false);
+        let mut by_cwd = HashMap::new();
+        let reads = agent_records(slot, answer, path, || { opened.store(true, Ordering::SeqCst); files }, revoked, &mut by_cwd).unwrap();
+        (reads, opened.load(Ordering::SeqCst), by_cwd.values().flat_map(|h| h.values()).sum())
+    }
+
+    #[test]
+    fn unanswered_reads_nothing_and_keeps_an_old_ledger() {
+        let dir = tempdir();
+        let path = dir.join(LEDGER_FILE);
+        std::fs::write(&path, "{}").unwrap();
+        let (reads, opened, tokens) = gate(&mut None, None, &path, agent_folder(&dir), &|| false);
+        assert_eq!((reads, opened, tokens), (false, false, 0));
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn a_no_reads_nothing_and_deletes_the_ledger() {
+        let dir = tempdir();
+        let path = dir.join(LEDGER_FILE);
+        std::fs::write(&path, "{}").unwrap();
+        let (reads, opened, tokens) = gate(&mut Some(Ledger::default()), Some(false), &path, agent_folder(&dir), &|| false);
+        assert_eq!((reads, opened, tokens), (false, false, 0));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_yes_counts_the_agents_records_and_saves_them() {
+        let dir = tempdir();
+        let path = dir.join(LEDGER_FILE);
+        let (reads, opened, tokens) = gate(&mut None, Some(true), &path, agent_folder(&dir), &|| false);
+        assert_eq!((reads, opened, tokens), (true, true, 116));
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn a_no_landing_mid_read_stops_it_and_saves_nothing() {
+        let dir = tempdir();
+        let path = dir.join(LEDGER_FILE);
+        let mut slot = None;
+        let asked = std::sync::atomic::AtomicU32::new(0);
+        // The first check lets the read start; the no lands before the first file.
+        let revoked = || asked.fetch_add(1, Ordering::SeqCst) > 0;
+        let (reads, _, tokens) = gate(&mut slot, Some(true), &path, agent_folder(&dir), &revoked);
+        assert_eq!((reads, tokens), (false, 0));
+        assert!(slot.is_none());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn carbons_own_claude_and_codex_logs_count_only_when_the_records_are_not_read() {
+        let dir = tempdir();
+        let item: store::SessionIndexItem = serde_json::from_value(serde_json::json!({
+            "sessionId": "s", "harness": "codex", "cwd": "/p", "projectPath": "/p",
+            "branch": null, "worktreeName": null, "title": "t", "model": "m",
+            "created": "2026-12-01T00:00:00Z", "modified": "m", "archived": false, "pinned": false,
+        }))
+        .unwrap();
+        let turn = serde_json::json!({
+            "id": "e", "sessionId": "s", "harness": "codex", "seq": 1, "ts": "2026-12-01T10:00:00Z",
+            "turnId": null, "subagent": null,
+            "payload": { "type": "turn_completed", "status": "success",
+                         "usage": { "inputTokens": 100, "outputTokens": 20 } },
+        });
+        write(&dir, "s.jsonl", &[turn.to_string()]);
+        let count = |with: bool| {
+            let mut by_cwd = HashMap::new();
+            carbon_logs(std::slice::from_ref(&item), &dir, with, &mut by_cwd).unwrap();
+            by_cwd.values().flat_map(|h| h.values()).sum::<u64>()
+        };
+        assert_eq!(count(false), 0, "read from Codex's own records instead");
+        assert!(count(true) > 0);
     }
 
     #[test]

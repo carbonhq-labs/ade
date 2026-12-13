@@ -2326,6 +2326,10 @@ async fn count_tokens(item: &SessionIndexItem) -> Option<u64> {
     let Some(thread_id) = item.thread_id.clone() else {
         return Some(counted);
     };
+    // Finding the rollout walks Codex's own folders, read only once the reader agrees (#10).
+    if crate::settings::read().await.read_agent_records != Some(true) {
+        return Some(counted);
+    }
     let from_rollout = tokio::task::spawn_blocking(move || {
         use crate::harness::codex::rollout;
         rollout::spend(rollout::rollouts().get(&thread_id)?)
