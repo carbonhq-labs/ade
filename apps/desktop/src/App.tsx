@@ -2,7 +2,7 @@ import { IS_MAC } from "@/lib/platform";
 import { useCanvasDesktop } from "@/hooks/useCanvasDesktop";
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 
-import { displayPath, invoke, listen, LOCAL, noteSession, qualify, serverOfPath } from "@/lib/transport";
+import { displayPath, invoke, listen, LOCAL, noteSession, serverOfPath } from "@/lib/transport";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { ExternalLink, FileDiff, MessageSquare, Minimize2, Plus } from "lucide-react";
 import { SessionToolBody, SessionToolIcon } from "@/components/layout/SessionToolTab";
@@ -173,7 +173,6 @@ import {
   CanvasInspectorSlot,
   canvasDraftKey,
   focusCanvasComposer,
-  isCanvasChat,
   replaceDeletedCanvasChat,
   useCanvasChat,
   type CanvasPick,
@@ -263,7 +262,6 @@ import { getSession, similar, useSessionDerived } from "@/lib/sessionStore";
 import { focusComposer, focusComposerEnd, focusComposerOnMount, revealFloatingComposer } from "@/lib/composerFocus";
 import { changeRange, lastToolResult } from "@/lib/changes";
 import { usePlan } from "@/lib/plan";
-import { startsNewList, type Todo } from "@/lib/todos";
 import { sessionBranch } from "@/lib/pr";
 import { crewAnchor, crewRows, crewSeen, inSidebar, withHiddenAsks } from "@/lib/crew";
 import { atomAskSessions, atomChildAsks, sameChildAsks, uncoveredAsks, type ChildAsk } from "@/lib/atomAsks";
@@ -1721,11 +1719,6 @@ function App() {
     selectedSession?.cwd ?? "",
     prBranch,
     summaryShown || visibleTool("pr"),
-    // A pull request appearing is the moment the session stops being about the
-    // turn and starts being about landing, so the pane opens onto it rather
-    // than waiting to be asked. Fires at most once per PR — see `onOpened`.
-    //
-    () => showPanel("pr"),
     // A merge or a reopen changes what the sidebar's mark should say, and that
     // mark comes from a different read with a two-minute freshness window — so
     // without this the row keeps its open-PR glyph until the window expires or
@@ -1770,35 +1763,6 @@ function App() {
 
   const sessionAttachments = useSessionDerived(selectedSession?.sessionId, sessionMedia, similar);
 
-  // The panel opens itself on a task list the reader has not been shown, and on
-  // nothing else.
-  //
-  // Two rules make that safe, and both are borrowed. **Signal is transition,
-  // not state** — `readyTransitions`' rule: the first reading of a session is
-  // recorded silently, so arriving at a session that already has a list does
-  // not drag the pane open over a transcript the reader came to read. And the
-  // transition has to be a *different list* rather than any change at all, or
-  // `todo_write` firing on every tick would yank the pane several times a turn
-  // — see `startsNewList`. Held rather than derived, since only the previous
-  // reading can say which this is; per session, since each has its own.
-  const seenTodosRef = useRef(
-    new Map<string, { todos: Todo[] | null; olderBefore: number | null }>(),
-  );
-  useEffect(() => {
-    // Waiting on the transcript, not just the id: `sessionTodos` reads an empty
-    // event list as `null` while one loads, so seeding before it lands would
-    // record "no list" and then read the real one as news.
-    if (!selectedSession) return;
-    const { sessionId, olderBefore } = selectedSession;
-    const seen = seenTodosRef.current;
-    const previous = seen.get(sessionId);
-    seen.set(sessionId, { todos: sessionTodos, olderBefore });
-    // A page of older turns landing is history arriving, not a list being
-    // written, so it re-seeds silently like the first reading does.
-    if (previous === undefined || previous.olderBefore !== olderBefore) return;
-    if (sessionTodos && startsNewList(previous.todos, sessionTodos)) showPanel("more");
-  }, [selectedSession, sessionTodos]);
-
   const activeDoc = docs.find((doc) => doc.path === activeDocPath) ?? null;
 
   const browserTabs = useBrowserTabs(browserSessionId);
@@ -1834,8 +1798,9 @@ function App() {
     if (move === "hide" && dock.active) {
       hiddenSideTabs.current.set(selectedSessionId, dock.active);
       changeDock((d) => ({ ...d, active: null }));
-    } else if (move === "restore" && previous) {
+    } else if (previous && (move === "forget" || move === "restore")) {
       hiddenSideTabs.current.delete(selectedSessionId);
+      if (move === "forget") return;
       changeDock((d) => d.active || !(previous === "terminal" ? d.terminals : d.side.includes(previous))
         ? d : { ...d, active: previous });
     }
@@ -1887,8 +1852,6 @@ function App() {
     openSessionCanvas(file, id, true);
     return true;
   };
-  const openCanvasBesideRef = useRef(openCanvasBeside);
-  openCanvasBesideRef.current = openCanvasBeside;
   const openSessionCanvasRef = useRef(openSessionCanvas);
   openSessionCanvasRef.current = openSessionCanvas;
   const browserTabsRef = useRef(browserTabs);
@@ -1921,14 +1884,6 @@ function App() {
     });
     return () => setSurfaceOpener(null);
   }, [selectedSessionId, showPanel]);
-  useEffect(() => {
-    const off = listen<{ sessionId: string; canvas: CanvasFile }>("session_canvas_created", ({ payload, server }) => {
-      if (isCanvasChat(payload.sessionId)) return;
-      const { project, folder, name } = payload.canvas;
-      openCanvasBesideRef.current(payload.sessionId, { project: qualify(project, server), folder, name });
-    });
-    return () => void off.then(stop => stop());
-  }, []);
 
   const tabs = tabOrder({
     design: hasDesignTab,
@@ -4897,10 +4852,6 @@ function App() {
         setShowArchived(false);
         setDraftsShown(true);
       }}
-      // The session and the pane both, since the card is about something the
-      // transcript does not show. The pick is written the same way
-      // `usePullRequest`'s `onOpened` writes it — `activeTab` honours a
-      // standing pick, and opening the pane stores "changes" on its own.
       onOpenPr={(id) => {
         void openFromNotice(id);
         showPanel("pr", id);

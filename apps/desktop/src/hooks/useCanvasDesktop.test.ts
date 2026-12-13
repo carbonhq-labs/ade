@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { canvasWindowPart, useCanvasWindow, type WindowRequest } from "@/lib/canvasWindow";
+import { canvasWindowPart, useCanvasWindow, waitForCanvasEditor, type WindowRequest } from "@/lib/canvasWindow";
+import { canvasKey } from "@/lib/canvasFile";
 import { openCanvasDocument } from "@/components/canvases/useCanvasDocument";
 import { invoke } from "@/lib/transport";
 import { useCanvasDesktop } from "./useCanvasDesktop";
@@ -40,6 +41,20 @@ it("refreshing the library ignores a supplied canvas name", async () => {
   await expect(request({ group: "view", args: { op: "refresh" } }, "missing", "session")).resolves.toBeUndefined();
 });
 
+it("opens Design beside the task on an explicit canvas view open command", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce({ canvases: [{ ...active, archived: false }] });
+  const openBeside = vi.fn(() => true);
+  useCanvasDesktop({
+    visible: false, visibleSession: "task", library: { active: null }, openBeside,
+  } as unknown as Parameters<typeof useCanvasDesktop>[0]);
+  const [[handle]] = vi.mocked(useCanvasWindow).mock.calls;
+  await expect(handle({
+    project: active.project, folder: active.folder, canvas: active.name, session_id: "task",
+    command: { group: "view", args: { op: "open" } },
+  })).resolves.toMatchObject({ usedCanvas: active });
+  expect(openBeside).toHaveBeenCalledExactlyOnceWith("task", active);
+  expect(waitForCanvasEditor).toHaveBeenCalledExactlyOnceWith(canvasKey(active), true);
+});
 
 it("preflights a fresh canvas with its selected harness and reports the actual send destination", async () => {
   vi.mocked(invoke).mockResolvedValue({ status: "ready", prompt: "normal generation task" });

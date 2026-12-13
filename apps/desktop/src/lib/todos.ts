@@ -112,12 +112,6 @@ function fold(previous: Todo[] | null, call: Written): Todo[] | null {
 /// Whether the agent has started a *different* list, rather than ticking an
 /// item off the one it was already working through.
 ///
-/// This is what the panel opens itself on, and the distinction is the whole
-/// reason it can: `todo_write` fires on every status change, so a rule reading
-/// "the list moved" would yank the pane open several times a turn. A list the
-/// reader has already been shown does not need showing again — but a session
-/// that finishes its plan and starts on something else does.
-///
 /// The test is **no shared item text**. A tick keeps every line, adding a step
 /// keeps most, and replacing the work replaces all of them — so overlap is a
 /// cleaner signal than any threshold, and it needs nothing remembered beyond
