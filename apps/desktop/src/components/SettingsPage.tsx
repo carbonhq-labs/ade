@@ -10,6 +10,7 @@ import LinearIcon from "@/components/LinearIcon";
 import type { PanelSide } from "@/components/RightPanel";
 import ShortcutKeys from "@/components/ShortcutKeys";
 import { AccountSettings as MyAccount } from "./settings/CloudPreferences";
+import type { ProjectSetup } from "@/lib/workspaceCloud";
 import WorkspaceSettings from "@/components/settings/WorkspaceSettings";
 import SettingsNavigation, { SETTINGS_TABS, type SettingsTab } from "@/components/settings/SettingsNavigation";
 import "@/components/composer/workspace.css";
@@ -106,6 +107,7 @@ export default function SettingsPage({
   tab,
   onTabChange,
   focus,
+  projectSetup,
   onFocused,
   onOpenBoardChannel,
   rail,
@@ -185,6 +187,7 @@ export default function SettingsPage({
   cwd: string;
   /// An entry to open on its tab, asked for by a Board chip.
   focus?: SettingsFocus | null;
+  projectSetup?: ProjectSetup;
   /// Acknowledges `focus` once its entry is shown.
   onFocused?: (n: number) => void;
   /// Opens an archived Board channel on the Atoms page, to read it.
@@ -249,7 +252,7 @@ export default function SettingsPage({
         workspaceActivity: <WorkspaceSettings section="Activity" />,
         workspace: <WorkspaceSettings section="General" />,
         workspaceMembers: <WorkspaceSettings section="Members" />,
-        workspaceProjects: <WorkspaceSettings section="Projects" />,
+        workspaceProjects: <WorkspaceSettings section="Projects" projectSetup={projectSetup} />,
         workspaceMachines: <WorkspaceSettings section="Machines" />,
         workspaceUsage: <WorkspaceSettings section="Usage" />,
         workspaceBilling: <WorkspaceSettings section="Billing" />,

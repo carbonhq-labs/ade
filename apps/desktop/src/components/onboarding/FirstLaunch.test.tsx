@@ -3,8 +3,9 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { loadOverview, signOut, signedIn, useCloudPlan } from "@/lib/workspaceCloud";
+import { loadOverview, request, signOut, signedIn, useCloudPlan } from "@/lib/workspaceCloud";
 import SettingsNavigation from "@/components/settings/SettingsNavigation";
+import { AccountSettings } from "@/components/settings/CloudPreferences";
 import WorkspaceSettings from "@/components/settings/WorkspaceSettings";
 import ProfileMenu from "@/components/profile/ProfileMenu";
 import * as transport from "@/lib/transport";
@@ -15,6 +16,7 @@ vi.mock("@/lib/servers", () => ({ useServers: () => [], serverName: () => "This 
 
 let root: ReturnType<typeof createRoot>;
 let host: HTMLDivElement;
+let userId: string;
 let membership: "owner" | "member" | undefined;
 const calls: string[] = [];
 const catalog = {
@@ -27,7 +29,7 @@ function Desktop() {
     <p>Desktop</p>
     <ProfileMenu profile={{ name: "Sam", avatar: null }} onProfile={vi.fn()} onSettings={vi.fn()} />
     <SettingsNavigation tab="appearance" onTabChange={vi.fn()} onResult={vi.fn()} panelId="test" focusOnMount={false} hasTracker={false} />
-    {paid && <WorkspaceSettings section="General" />}
+    {paid ? <WorkspaceSettings section="General" /> : <AccountSettings />}
   </TooltipProvider>;
 }
 const render = (key = 1) => act(async () => root.render(<FirstLaunch key={key}><Desktop /></FirstLaunch>));
@@ -37,11 +39,24 @@ async function click(label: string) {
   expect(button, label).toBeDefined();
   await act(async () => button!.click());
 }
-async function login() {
-  await click("Get started");
+async function signIn() {
   input("email").value = "dev@example.test";
   input("password").value = "test-only";
   await click("Sign in");
+}
+async function signUp() {
+  await click("Create an account");
+  input("name").value = "Sam";
+  input("email").value = "new@example.test";
+  input("password").value = "test-only";
+  await click("Create account");
+  expect(host.textContent).toContain("Choose a plan");
+  expect(host.textContent).toContain("Get Carbon Plus");
+  expect(host.textContent).not.toContain("Join a workspace");
+}
+async function login() {
+  await click("Get started");
+  await signIn();
   expect(host.textContent).toContain("Set up your profile");
   expect(host.querySelector<HTMLInputElement>('input[autocomplete=name]')?.value).toBe("Sam");
   expect(host.textContent).not.toContain("Your connections");
@@ -60,6 +75,7 @@ async function localSetup() {
   await click("Finish setup");
 }
 beforeEach(async () => {
+  userId = "me";
   membership = undefined;
   calls.length = 0;
   localStorage.clear();
@@ -67,10 +83,11 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", async (url: string) => {
     const path = new URL(url).pathname;
     calls.push(path);
-    if (path === "/api/auth/sign-in/email") return Response.json({}, { headers: { "set-auth-token": "fixture" } });
+    if (path === "/api/auth/sign-in/email" || path === "/api/auth/sign-up/email") return Response.json({}, { headers: { "set-auth-token": "fixture" } });
+    if (path === "/accountDetails") return Response.json({ providers: [], sessions: [] });
     if (path === "/join") { membership = "member"; return Response.json({ id: "one" }); }
     if (path === "/overview") return Response.json({
-      ...catalog, user: { id: "me", name: "Sam" }, versions: {}, connections: [],
+      ...catalog, user: { id: userId, name: "Sam" }, versions: {}, connections: [],
       workspaces: membership ? [{ id: "one", name: "Studio", owner: membership === "owner", plan: "plus",
         expires: Math.floor(Date.now() / 1000) + 3600, members: [], projects: [], machines: [], invites: [],
         defaultSharing: "private", mySharing: "inherit", reserved: 0 }] : [],
@@ -91,7 +108,147 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it("offers sign-in, signup and local Free, and remembers completion on the next launch", async () => {
+it("remembers local Free access until sign-in from My account", async () => {
+  await click("Get started");
+  await click("Continue with Free");
+  expect(host.textContent).toContain("Set up your profile");
+  await click("Back");
+  expect(input("email")).toBeTruthy();
+  await click("Continue with Free");
+  await click("Skip for now");
+  await click("Skip tour");
+  expect(host.textContent).toContain("Set up your agents");
+  expect(host.textContent).not.toMatch(/Cloud|Choose a plan|Join a workspace/);
+  await click("Skip local setup");
+  expect(host.textContent).toContain("Desktop");
+  await render(2);
+  expect(host.textContent).toContain("Desktop");
+  expect(host.textContent).toContain("My account");
+  expect(host.textContent).not.toMatch(/Cloud|Plans and workspaces|Continue with Free/);
+  expect(signedIn()).toBe(false);
+  expect(calls).not.toContain("/overview");
+  membership = "owner";
+  await signIn();
+  expect(host.textContent).toContain("Cloud machines");
+  await act(async () => { await signOut(); });
+  expect(host.textContent).not.toContain("Desktop");
+  await render(3);
+  expect(host.textContent).not.toContain("Desktop");
+  expect(host.textContent).toContain("Continue with Free");
+});
+
+it("lets returning users work locally when sign-in is offline", async () => {
+  localStorage.setItem("carbon.cloud-onboarding.complete", "2");
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+  await render(2);
+  expect(host.textContent).toContain("Try again");
+  await click("Continue with Free");
+  expect(host.textContent).toContain("Desktop");
+  expect(signedIn()).toBe(false);
+});
+
+it("offers plans after signup and keeps Free signed in without checkout", async () => {
+  await click("Get started");
+  await signUp();
+  await click("Get Carbon Plus");
+  expect(input("value")).toBeTruthy();
+  await click("Back");
+  await click("Continue with Free");
+  expect(signedIn()).toBe(true);
+  expect(host.textContent).toContain("Set up your profile");
+  await click("Skip for now");
+  await click("Skip tour");
+  await click("Skip local setup");
+  expect(host.textContent).toContain("Plans and workspaces");
+  expect(host.textContent).not.toMatch(/Choose a plan|Cloud machines/);
+  expect(calls).not.toContain("/workspace");
+  expect(calls).not.toContain("/checkout");
+  await click("Log out");
+  await signIn();
+  expect(host.textContent).toContain("Desktop");
+  expect(host.textContent).not.toContain("Choose a plan");
+});
+
+it("offers Free when creating an account from Settings after local setup", async () => {
+  localStorage.setItem("carbon.cloud-onboarding.complete", "2");
+  await render(2);
+  await click("Continue with Free");
+  await signUp();
+  await click("Continue with Free");
+  expect(signedIn()).toBe(true);
+  expect(host.textContent).toContain("Set up your profile");
+  await click("Skip for now");
+  await click("Skip tour");
+  expect(host.textContent).toContain("Set up your agents");
+  await click("Skip local setup");
+  expect(host.textContent).toContain("Plans and workspaces");
+  expect(host.textContent).not.toContain("Choose a plan");
+  expect(calls).not.toContain("/checkout");
+});
+
+it("resumes unfinished setup only for the new account and clears it on completion", async () => {
+  localStorage.setItem("carbon.cloud-onboarding.complete", "2");
+  await render(2);
+  await signUp();
+  await click("Continue with Free");
+  await click("Back");
+  await click("Log out");
+  userId = "returning";
+  await signIn();
+  expect(host.textContent).toContain("Desktop");
+  await click("Log out");
+  userId = "me";
+  await signIn();
+  expect(host.textContent).toContain("Set up your profile");
+  await click("Skip for now");
+  await click("Skip tour");
+  await click("Skip local setup");
+  await click("Log out");
+  await signIn();
+  expect(host.textContent).toContain("Desktop");
+});
+
+it.each([0, 1, 2])("continues paid signup after checkout with prior onboarding version %i", async version => {
+  const fetch = globalThis.fetch;
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname;
+    if (path === "/workspace") return Response.json({ id: "one" });
+    if (path === "/checkout") {
+      expect(JSON.parse(String(init.body))).toEqual({ workspace: "one", plan: "plus" });
+      return Response.json({ url: "https://example.test/checkout" });
+    }
+    return fetch(url, init);
+  });
+  if (version) {
+    localStorage.setItem("carbon.cloud-onboarding.complete", String(version));
+    await render(2);
+  } else await click("Get started");
+  await signUp();
+  await click("Get Carbon Plus");
+  input("value").value = "Studio";
+  await click("Continue to checkout");
+  expect(open).toHaveBeenCalledWith("https://example.test/checkout", "_blank", "noopener,noreferrer");
+  expect(host.textContent).toContain("Finish checkout");
+  membership = "owner";
+  await click("Check payment");
+  expect(host.textContent).toContain("Set up your profile");
+  await click("Skip for now");
+  expect(host.textContent).toContain("Tasks · 1 of 6");
+  await click("Skip tour");
+  expect(host.textContent).toContain("Your connections");
+  await click("Continue");
+  expect(host.textContent).toContain("Invite your team");
+  await click("Continue");
+  expect(host.textContent).toContain("Add a project");
+  await click("Set up this computer");
+  await localSetup();
+  await render(3);
+  expect(host.textContent).toContain("Desktop");
+  expect(host.textContent).not.toContain("Set up your profile");
+});
+
+it("takes signed-in Free users directly to local setup", async () => {
   expect(host.textContent).toContain("Welcome to Carbon");
   expect(input("email")).toBeNull();
   expect(calls).toEqual([]);
@@ -99,7 +256,9 @@ it("offers sign-in, signup and local Free, and remembers completion on the next 
   expect(host.textContent).toContain("Continue with Google");
   await click("Create an account");
   expect(input("name")).toBeTruthy();
-  await click("Continue with Free");
+  expect(host.textContent).toContain("Continue with Free");
+  await click("Use an existing account");
+  await signIn();
   expect(host.textContent).toContain("Set up your profile");
   await click("Skip for now");
   expect(host.textContent).toContain("Tasks · 1 of 6");
@@ -117,6 +276,7 @@ it("offers sign-in, signup and local Free, and remembers completion on the next 
   expect(host.textContent).toContain("Automations · 5 of 6");
   expect(host.querySelector("canvas")).toBe(sculpture);
   await click("Next");
+  expect(host.textContent).not.toContain("Cloud");
   await click("Set up agents");
   await localSetup();
   expect(localStorage.getItem("carbon.user-profile")).toBeNull();
@@ -125,15 +285,27 @@ it("offers sign-in, signup and local Free, and remembers completion on the next 
   expect(host.textContent).toContain("Desktop");
   expect(host.textContent).not.toContain("Your connections");
   expect(host.textContent).not.toContain("Cloud machines");
-  expect(calls).toEqual(["/plans"]);
+  expect(calls).toContain("/overview");
 });
 
-it("joins a workspace without checkout, skips invites for members and drops access on removal", async () => {
+it("only offers Free users upgrades and invitations in account settings", async () => {
   await login();
-  expect(host.textContent).not.toContain("Your connections");
+  expect(host.textContent).toContain("Set up your agents");
+  expect(host.textContent).not.toMatch(/Cloud|Choose a plan|Join a workspace/);
+  await click("Skip local setup");
+  expect(host.textContent).not.toMatch(/Cloud|Choose a plan|Join a workspace/);
+  await click("Plans and workspaces");
+  expect(host.textContent).toContain("Get Carbon Plus");
   await click("Join a workspace");
   input("value").value = "demo-code";
   await click("Join workspace");
+  expect(host.textContent).toContain("Leave workspace");
+  expect(calls).not.toContain("/checkout");
+});
+
+it("skips invitations for paid members and drops access on removal", async () => {
+  membership = "member";
+  await login();
   expect(host.textContent).toContain("Your connections");
   await click("Continue");
   expect(host.textContent).toContain("Add a project");
@@ -183,22 +355,25 @@ it("offers only the missing steps once and preserves existing settings on skip",
   localStorage.setItem("carbon.cloud-onboarding.complete", "true");
   localStorage.setItem("carbon.user-profile", JSON.stringify({ name: "Jo", avatar: null }));
   await render(2);
+  expect(host.textContent).not.toContain("Skip onboarding");
+  await signIn();
   expect(host.querySelector<HTMLInputElement>('input[autocomplete=name]')?.value).toBe("Jo");
   expect(input("email")).toBeNull();
   await click("Skip onboarding");
   await render(3);
   expect(host.textContent).toContain("Desktop");
-  expect(calls).toEqual([]);
+  expect(calls).not.toContain("/checkout");
   expect(JSON.parse(localStorage.getItem("carbon.user-profile")!).name).toBe("Jo");
 });
 
 it("takes returning users from the tour to local setup without a second checkout", async () => {
   localStorage.setItem("carbon.cloud-onboarding.complete", "true");
   await render(2);
+  await signIn();
   await click("Skip for now");
   await click("Skip tour");
   await localSetup();
-  expect(calls).toEqual([]);
+  expect(calls).not.toContain("/checkout");
 });
 
 it("logs out from the profile menu and immediately drops workspace access", async () => {
@@ -208,12 +383,16 @@ it("logs out from the profile menu and immediately drops workspace access", asyn
   await localSetup();
   const menu = host.querySelector<HTMLButtonElement>('button[aria-label="Profile menu"]')!;
   await act(async () => { menu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+  expect(document.body.textContent).toContain("Carbon Cloud");
   const logout = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent.trim() === "Log out");
   expect(logout).toBeDefined();
   await act(async () => logout!.click());
   expect(calls).toContain("/api/auth/sign-out");
   expect(signedIn()).toBe(false);
   expect(host.textContent).not.toContain("Cloud machines");
+  expect(host.textContent).not.toContain("Desktop");
+  expect(input("email")).toBeTruthy();
+  await signIn();
   expect(host.textContent).toContain("Desktop");
 });
 
@@ -252,6 +431,7 @@ it("saves the local profile, agent and project and adds SSH only on submit", asy
     return document.querySelector<HTMLElement>('[role="dialog"]')!;
   };
   await render(2);
+  await signIn();
   await edit("input[autocomplete=name]", "Alex Lee");
   await click("Continue");
   expect(invoke).toHaveBeenCalledWith("board_owner_profile_set", { name: "Alex Lee", avatar: null }, "local");
@@ -280,7 +460,7 @@ it("saves the local profile, agent and project and adds SSH only on submit", asy
   localStorage.clear();
   await render(3);
   expect(host.textContent).toContain("Desktop");
-  expect(calls).toEqual([]);
+  expect(calls).not.toContain("/checkout");
 });
 
 it("can return to a signed-in account, log out and finish on Free", async () => {
@@ -293,13 +473,42 @@ it("can return to a signed-in account, log out and finish on Free", async () => 
   expect(host.textContent).toContain("Continue as Sam");
   await click("Log out");
   expect(input("email")).toBeTruthy();
-  await click("Continue with Free");
+  expect(host.textContent).toContain("Continue with Free");
+  membership = undefined;
+  await signIn();
   await click("Skip for now");
   await click("Skip tour");
   await click("Skip local setup");
   expect(host.textContent).toContain("Desktop");
   expect(host.textContent).not.toContain("Cloud machines");
+  expect(signedIn()).toBe(true);
+});
+
+it("checks a restored token before mounting the desktop and locks again on 401", async () => {
+  localStorage.setItem("carbon.cloud-onboarding.complete", "2");
+  await request("api/auth/sign-in/email", {});
+  const fetch = globalThis.fetch;
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+  await render(2);
+  expect(host.textContent).toContain("Try again");
+  expect(host.textContent).not.toContain("Desktop");
+  vi.stubGlobal("fetch", fetch);
+  await click("Try again");
+  expect(host.textContent).toContain("Desktop");
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(null, { status: 401 })).mockImplementation(fetch));
+  await act(async () => { await expect(loadOverview()).rejects.toThrow(); });
   expect(signedIn()).toBe(false);
+  expect(host.textContent).not.toContain("Desktop");
+  expect(input("email")).toBeTruthy();
+});
+
+it("still asks returning users to sign in or explicitly choose Free", async () => {
+  localStorage.setItem("carbon.cloud-onboarding.complete", "2");
+  await render(2);
+  expect(host.textContent).not.toContain("Desktop");
+  expect(host.textContent).toContain("Continue with Free");
+  await signIn();
+  expect(host.textContent).toContain("Desktop");
 });
 
 it("clears local access even when the sign-out request cannot reach Cloud", async () => {
@@ -314,6 +523,7 @@ it("clears local access even when the sign-out request cannot reach Cloud", asyn
     expect(signedIn()).toBe(false);
     await expect(pending).rejects.toThrow("logged out on this device");
   });
+  expect(host.textContent).not.toContain("Desktop");
   expect(offline).toHaveBeenCalledWith(expect.stringMatching(/sign-out$/), expect.objectContaining({
     headers: expect.objectContaining({ Authorization: "Bearer fixture" }),
   }));

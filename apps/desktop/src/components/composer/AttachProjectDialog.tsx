@@ -1,4 +1,4 @@
-import { cloudDialog, useCloudAccount } from "@/lib/workspaceCloud";
+import { openCloudSettings, useCloudAccount } from "@/lib/workspaceCloud";
 import { remoteOf } from "@/lib/projectMachines";
 import { LOCAL_MACHINE_LOWER } from "@/lib/platform";
 import { homeDir } from "@tauri-apps/api/path";
@@ -72,7 +72,7 @@ export default function AttachProjectDialog({
     !linkTo || !machinesOf(linkTo).some((p) => serverOfPath(p.path) === id),
   );
   const [server, setServer] = useState<ServerId>(LOCAL);
-  const { plan } = useCloudAccount();
+  const { ready: cloudReady } = useCloudAccount();
   const [share, setShare] = useState(false);
   const [busy, setBusy] = useState(false);
   const [repos, setRepos] = useState<GithubRepo[] | null>(null);
@@ -160,9 +160,9 @@ export default function AttachProjectDialog({
       onAttached(server, list);
       onClose();
       const p = list.find(project => !attached.has(project.path));
-      if (share && plan && p && server === LOCAL && !linkTo) {
+      if (share && cloudReady && p && server === LOCAL && !linkTo) {
         const remote = remoteOf(p);
-        cloudDialog.emit({ projects: true, name: p.name, localPath: p.path, repo: remote?.startsWith("github.com/") ? remote.slice(11) : undefined });
+        openCloudSettings.emit({ projects: true, name: p.name, localPath: p.path, repo: remote?.startsWith("github.com/") ? remote.slice(11) : undefined });
       }
       setShare(false);
     } catch (e) {
@@ -317,9 +317,9 @@ export default function AttachProjectDialog({
           )}
         </div>
 
-        {plan && !linkTo && server === LOCAL && <div className="flex items-center justify-between gap-2 text-ui">
+        {cloudReady && !localOnly && !linkTo && server === LOCAL && <div className="flex items-center justify-between gap-2 text-ui">
           <label className="flex items-center gap-2"><input type="checkbox" checked={share} onChange={e => setShare(e.target.checked)} />Choose workspace access after attaching</label>
-          <Button size="sm" variant="outline" type="button" onClick={() => { onClose(); cloudDialog.emit({ projects: true }); }}>Empty Cloud project</Button>
+          <Button size="sm" variant="outline" type="button" onClick={() => { onClose(); openCloudSettings.emit("workspaceProjects"); }}>Empty Cloud project</Button>
         </div>}
         {failure && <p className="text-ui whitespace-pre-wrap text-destructive">{failure}</p>}
 

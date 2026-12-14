@@ -11,12 +11,12 @@ import { DIGIT_CHORDS } from "@/lib/digitChords";
 import { FONT_SLOTS } from "@/lib/fontSize";
 import { BUILTIN_HANDOFF } from "@/lib/handoff";
 import { HAS_ISLAND } from "@/lib/island";
-import { useCloudAccount, useCloudPlan } from "@/lib/workspaceCloud";
+import { managedCloud, useCloudAccount, useCloudPlan } from "@/lib/workspaceCloud";
 import { useServers } from "@/lib/servers";
 import { SHORTCUTS, SHORTCUT_GROUPS } from "@/lib/shortcuts";
 
 const pages = [
-  { id: "cloudAccount", label: "My account", Icon: CircleUser, group: "", rows: ["Display name", "Password", "Sessions"] },
+  { id: "cloudAccount", label: "My account", Icon: CircleUser, group: "", rows: ["Display name", "Plans and workspaces", "Password", "Sessions"] },
   { id: "appearance", label: "Personalization", Icon: Paintbrush, group: "",
     rows: ["Appearance", "Theme", "Mode", "Typography", "Main font", ...FONT_SLOTS.map(s => s.label), "Zoom", "Workspace", "Auto-hide side tabs outside Chat", "Issue details position", "Sounds", "Sidebar pages"] },
   { id: "spaces", label: "Profiles", Icon: Layers, group: "", rows: ["Project profiles", "New profile", "Projects"] },
@@ -48,9 +48,9 @@ export type SettingsTab = (typeof pages)[number]["id"];
 export const SETTINGS_TABS = pages.filter(page => HAS_ISLAND || page.id !== "island");
 
 function useVisibleTabs() {
-  const { w, overview } = useCloudAccount();
+  const { w } = useCloudAccount();
   return SETTINGS_TABS.filter(page => {
-    if (page.id === "cloudAccount") return !!overview;
+    if (page.id === "cloudAccount") return managedCloud;
     if (page.id === "workspaceActivity") return !!(w?.plan && w.admin);
     return page.group !== "Workspace" || (w && (w.plan || page.id === "workspace" || page.id === "workspaceBilling"));
   });
@@ -65,9 +65,9 @@ function Results({ query, onPick, hasTracker }: { query: string; onPick: PickRes
   const hasPlan = useCloudPlan();
   const terms = query.toLowerCase().split(/\s+/);
   const matches = (text: string) => terms.every(term => text.toLowerCase().includes(term));
-  const { w } = useCloudAccount();
+  const { w, overview } = useCloudAccount();
   const results = useVisibleTabs().flatMap(page => {
-    const rows: string[] = page.rows.filter(row =>
+    const rows: string[] = page.id === "cloudAccount" && !overview ? ["Sign in"] : page.rows.filter(row =>
       (row !== "Issue tracker" || hasTracker) && (row !== "Browser" || chromium)
     );
     if (page.id === "workspace") {

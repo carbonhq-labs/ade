@@ -8,7 +8,7 @@ import ProjectDestination from "@/components/projects/ProjectDestination";
 import ProjectMenu from "@/components/projects/ProjectMenu";
 import { Button } from "@/components/ui/button";
 import type { CloudPicker } from "@/hooks/useCloud";
-import { cloudDialog, managedCloud } from "@/lib/workspaceCloud";
+import { cloudDialog, managedCloud, openCloudSettings, useCloudAccount } from "@/lib/workspaceCloud";
 import { projectAppearance } from "@/lib/projectAppearance";
 import { remoteOf, byMachineName, canLinkTo, machinesOf, preferredPath, type MachineProject } from "@/lib/projectMachines";
 import { serverName, useServers } from "@/lib/servers";
@@ -32,6 +32,7 @@ export default function ProjectSelector({
   managed?: import("@/lib/taskOptions").Destination;
   cloud?: CloudPicker;
 }) {
+  const { plan, ready } = useCloudAccount();
   const [open, setOpen] = useState<"project" | "machine" | null>(null);
   const [attaching, setAttaching] = useState(false);
   const [link, setLink] = useState<MachineProject | null>(null);
@@ -58,7 +59,7 @@ export default function ProjectSelector({
   const device = current?.machines.find((m) => m.path === value);
   const local = !device || serverOfPath(device.path) === LOCAL;
   const localName = workspace ? LOCAL_MACHINE : "This computer";
-  const inCloud = cloud?.state || managed?.active;
+  const inCloud = managedCloud ? ready && managed?.active : cloud?.state;
   const name = inCloud ? "Cloud" : local ? localName : device.name;
   const destination = workspace && current && !inCloud ? `${name} · ${workspace.checkout}` : name;
   const Icon = inCloud ? Cloud : local ? Laptop : device.icon;
@@ -89,8 +90,8 @@ export default function ProjectSelector({
         </Button>
       </Popover.Trigger>
       {open === "project" && <ProjectMenu workspace={!!workspace} items={options} current={current} icon={mark} onPick={pick}
-        onCloud={managed?.pick && (id => { setOpen(null); cloud?.cancel(); onSelect(null); managed.pick?.(id); })}
-        onManage={() => { setOpen(null); cloudDialog.emit({ projects: true }); }}
+        onCloud={ready && managed?.pick ? (id => { setOpen(null); cloud?.cancel(); onSelect(null); managed.pick?.(id); }) : undefined}
+        onManage={() => { setOpen(null); openCloudSettings.emit("workspaceProjects"); }}
         onCreate={() => { setOpen(null); setAttaching(true); }} />}
     </Popover.Root>
   );
@@ -113,7 +114,7 @@ export default function ProjectSelector({
             <Popover.Content data-workspace={workspace ? true : undefined} aria-label="Run on" side="top" align="start" sideOffset={workspace ? 4 : 0} collisionPadding={8}
               className="z-50 max-h-(--radix-popover-content-available-height) w-[303px] max-w-(--radix-popover-content-available-width) overflow-y-auto rounded-2xl bg-popover p-1.5 text-popover-foreground shadow-lg ring-1 ring-foreground/10 backdrop-blur-xl">
               <h2 className="mx-2 mb-1 border-b border-hairline px-px py-2 text-xs text-muted-foreground">{workspace ? "Machine" : "Run on"}</h2>
-              {!current && <button type="button" className={row} aria-pressed={!inCloud} onClick={() => { if (inCloud) managed?.select(false); setOpen(null); }}>
+              {!current && <button type="button" className={row} aria-pressed={!inCloud} onClick={() => { managed?.select(false); setOpen(null); }}>
                 <Laptop />{localName}{!inCloud && <Check className="ml-auto" />}
               </button>}
               {current?.machines.map((machine) => {
@@ -127,8 +128,9 @@ export default function ProjectSelector({
                   <MachineAction machine={machine} />
                 </div>;
               })}
-              {managedCloud ? <button type="button" className={row} aria-pressed={managed?.active} onClick={() => {
+              {managedCloud ? plan && <button type="button" className={row} aria-pressed={managed?.active} onClick={() => {
                 setOpen(null);
+                if (!ready) return openCloudSettings.emit("accounts");
                 if (managed?.active) return;
                 if (managed) return managed.select(true);
                 const remote = current && remoteOf(current.project);

@@ -1,6 +1,6 @@
 import TaskControls from "@/components/composer/TaskControls";
 import { useComposerTask } from "@/hooks/useComposerTask";
-import { openCloudTask, useCloudAccount } from "@/lib/workspaceCloud";
+import { openCloudSettings, openCloudTask, useCloudAccount, type ProjectSetup } from "@/lib/workspaceCloud";
 import { CloudTaskChat, CloudTaskRows } from "@/components/cloud/CloudTaskChat";
 import CloudSetup from "@/components/composer/CloudSetup";
 import { IS_MAC } from "@/lib/platform";
@@ -443,7 +443,7 @@ function App() {
     if (selectedSessionId || openDraftId || !cloudTeam?.plan || !cloudTeam.machines.some(m => m.id === cloudTaskId)) selectCloudTask("");
   }, [selectedSessionId, openDraftId, cloudTeam, cloudTaskId]);
   const task = useComposerTask({
-    onStarted: openCloudTask.emit,
+    harness, onStarted: openCloudTask.emit,
     projects: machineProjects, path: projectPath, branches, draft: openDraftId ? getDraft(openDraftId) : undefined,
     update: updateDraft, local: activeServer === LOCAL && !cloud.state, error: setError,
   });
@@ -1002,6 +1002,16 @@ function App() {
     setSettingsTab(tab);
     setSettingsOpen(true);
   };
+  const [projectSetup, setProjectSetup] = useState<{ workspace: string; project: ProjectSetup }>();
+  useEffect(() => openCloudSettings.subscribe(target => {
+    if (typeof target === "string") return openSettings(target);
+    if (!cloudTeam?.plan) return;
+    setProjectSetup({ workspace: cloudTeam.id, project: target });
+    openSettings("workspaceProjects");
+  }), [openSettings, cloudTeam]);
+  useEffect(() => {
+    if (!settingsOpen || settingsTab !== "workspaceProjects" || projectSetup?.workspace !== cloudTeam?.id) setProjectSetup(undefined);
+  }, [settingsOpen, settingsTab, cloudTeam?.id, projectSetup]);
   const closeSettings = useCallback(() => {
     setSettingsOpen(false);
     setSettingsTab("appearance");
@@ -4969,6 +4979,7 @@ function App() {
       tab={settingsTab === "profile" ? "appearance" : settingsTab}
       onTabChange={(tab) => { setSettingsFocus(null); setSettingsTab(tab); }}
       focus={settingsFocus}
+      projectSetup={projectSetup?.workspace === cloudTeam?.id ? projectSetup?.project : undefined}
       onFocused={settingsFocused}
       onOpenBoardChannel={(path) => {
         openAtoms();

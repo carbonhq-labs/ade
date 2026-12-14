@@ -6,9 +6,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { BoardOverview } from "@/lib/board/types";
 import { invoke } from "@/lib/transport";
+import { cloudDialog, loadOverview, openCloudSettings, request, signOut, signedIn } from "@/lib/workspaceCloud";
 
 import NewAtomDialog from "./NewAtomDialog";
 
+vi.hoisted(() => vi.stubEnv("VITE_CARBON_CLOUD_URL", "http://127.0.0.1:4719"));
 vi.mock("@/lib/transport", async (original) => ({
   ...await original<typeof import("@/lib/transport")>(),
   invoke: vi.fn(),
@@ -42,6 +44,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  if (signedIn()) await signOut();
   document.body.innerHTML = "";
   vi.unstubAllGlobals();
 });
@@ -105,4 +108,32 @@ it("leaves the new Atom's own channel out of the Board step", async () => {
   await click(document.querySelector('[role="combobox"][aria-label="Channels to follow"]')!);
   const options = [...document.querySelectorAll('[role="option"]')].map((o) => o.textContent);
   expect(options).toEqual(["Private channel, atoms/rover", "Private channel, dev"]);
+});
+
+it("shows Cloud on paid plans and sends missing connections to Accounts", async ({ onTestFinished }) => {
+  board = { state: "off", channels: [], counts: { inbox: 0, threads: 0, mentions: 0, tasks: 0 } };
+  let paid = false;
+  const connections: string[] = [];
+  vi.stubGlobal("fetch", async () => Response.json({
+    user: { id: "user" }, plans: [{ id: "plus" }], agents: { claude_code: ["anthropic"] }, connections,
+    workspaces: [{ id: "team", plan: paid ? "plus" : null }],
+  }, { headers: { "set-auth-token": "fixture" } }));
+  const settings = vi.fn();
+  const launch = vi.fn();
+  onTestFinished(openCloudSettings.subscribe(settings));
+  onTestFinished(cloudDialog.subscribe(launch));
+  await request("api/auth/sign-in/email", {});
+  await loadOverview();
+  await open();
+  expect(button("Create in Carbon Cloud")).toBeUndefined();
+  paid = true;
+  await act(async () => { await loadOverview(); });
+  await click(button("Create in Carbon Cloud"));
+  expect(settings).toHaveBeenCalledWith("accounts");
+  expect(launch).not.toHaveBeenCalled();
+  connections.push("anthropic");
+  await act(async () => { await loadOverview(); });
+  await type("Atom name", "Scout");
+  await click(button("Create in Carbon Cloud"));
+  expect(launch).toHaveBeenCalledWith({ kind: "atom", name: "Scout" });
 });

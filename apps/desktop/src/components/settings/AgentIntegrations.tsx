@@ -3,7 +3,7 @@ import { useMcpLogin } from "@/hooks/useMcpLogin";
 import { useMcpServers } from "@/hooks/useMcpServers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { cloudDialog, useCloudAccount } from "@/lib/workspaceCloud";
+import { openCloudSettings, useCloudAccount } from "@/lib/workspaceCloud";
 
 const target = { file: "carbon", project: null } as const;
 const tools = [
@@ -30,7 +30,7 @@ export function AgentIntegrations({ manage }: { manage: () => void }) {
     <div className="settings-card settings-rows">
       {plan && <div data-setting="GitHub" className="flex items-center justify-between gap-2">
         <div>GitHub<p className="text-muted-foreground">Private checkouts and automatic reviews</p></div>
-        <Button size="sm" variant="outline" onClick={() => cloudDialog.emit({ connections: true })}>{overview?.connections.includes("github") ? "Manage GitHub" : "Connect GitHub"}</Button>
+        <Button size="sm" variant="outline" onClick={() => openCloudSettings.emit("accounts")}>{overview?.connections.includes("github") ? "Manage GitHub" : "Connect GitHub"}</Button>
       </div>}
       {tools.map(({ name, label, url, description }) => {
         const server = group?.servers.find(s => s.name === name);

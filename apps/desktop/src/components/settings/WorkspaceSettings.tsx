@@ -1,3 +1,4 @@
+import WorkspaceSetup from "@/components/cloud/WorkspaceSetup";
 import { Reviews } from "./Reviews";
 import { Workflow, Report } from "./CloudPreferences";
 import { TrackerSources } from "@/components/cloud/TrackerSources";
@@ -7,11 +8,11 @@ import Workspace, { visibilityOptions } from "@/components/cloud/Workspace";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select-field";
-import { cloudDialog, external, loadOverview, request, selectWorkspace, useCloudAccount, type Workspace as Team } from "@/lib/workspaceCloud";
+import { openCloudSettings, external, loadOverview, request, selectWorkspace, useCloudAccount, type ProjectSetup, type Workspace as Team } from "@/lib/workspaceCloud";
 
 type Section = "General" | "Members" | "Projects" | "Machines" | "Billing" | "Usage" | "Issues" | "Activity" | "Reviews";
 
-export default function WorkspaceSettings({ section }: { section: Section }) {
+export default function WorkspaceSettings({ section, projectSetup }: { section: Section; projectSetup?: ProjectSetup }) {
   const { w, overview, plan } = useCloudAccount();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -42,17 +43,17 @@ export default function WorkspaceSettings({ section }: { section: Section }) {
     {error && <p role="alert" className="px-4 text-destructive">{error}</p>}
     {section === "General" ? <General key={w.id} w={w} change={change} /> :
       !plan ? <div data-setting="Plan" className="settings-card grid justify-items-start gap-3 p-4">
-        <p>{w.owner ? "This workspace has no active subscription." : "Ask the owner to renew Cloud access."}</p>
+        <p>{w.owner ? "This workspace has no active subscription." : "Ask the owner to renew workspace access."}</p>
         {w.owner && (w.billing ? <Button onClick={() => run(async () => {
           await external((await request<{ url: string }>("portal", { workspace: w.id })).url);
-        })}>Manage subscription</Button> : <Button onClick={() => cloudDialog.emit({})}>Choose a plan</Button>)}
+        })}>Manage subscription</Button> : <Button onClick={() => openCloudSettings.emit("cloudAccount")}>Choose a plan</Button>)}
       </div> : section === "Reviews" ? <Reviews key={w.id} w={w} overview={overview} /> :
       section === "Issues" ? <Workflow key={w.id} w={w} change={change} /> :
       section === "Activity" ? w.admin && <Report key={w.id} w={w} activity /> :
       section === "Usage" ? <><Usage w={w} minutes={plan.minutes} /><Report key={w.id} w={w} /></> :
       <div className="settings-card px-4">
-        <Workspace key={w.id + section} w={w} overview={overview} plan={plan} section={section} launch={{}}
-          refresh={refresh} run={run} connect={() => cloudDialog.emit({ connections: true })} />
+        <Workspace key={w.id + section} w={w} overview={overview} plan={plan} section={section} launch={projectSetup ?? {}}
+          refresh={refresh} run={run} connect={() => openCloudSettings.emit("accounts")} />
       </div>}
     {plan && section === "Projects" && <TrackerSources key={w.id} w={w} run={run} refresh={refresh} />}
   </fieldset>;
@@ -80,10 +81,7 @@ function General({ w, change }: { w: Team; change: (action: string, data: object
           await navigator.clipboard.writeText(w.id); setCopied(true); setTimeout(() => setCopied(false), 1800);
         }}>{copied ? <Check /> : <Copy />}</Button>
       </div>
-      <div className="flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" onClick={() => cloudDialog.emit({ page: "join" })}>Join a workspace</Button>
-        <Button variant="outline" size="sm" onClick={() => cloudDialog.emit({ page: "create" })}>New workspace</Button>
-      </div>
+      <WorkspaceSetup />
     </div>
     {w.plan && <section data-setting="Sharing defaults" className="settings-section">
       <h2>Sharing defaults</h2>

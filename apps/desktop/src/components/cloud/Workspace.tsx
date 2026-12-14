@@ -7,7 +7,7 @@ import { ArrowLeft, ArrowUp, Atom, Cloud, Plus, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select-field";
-import { openCloudTask, external, request, type Chat, type Launch, type Machine, type Overview, type Provider, type Resource, type Workspace as Team } from "@/lib/workspaceCloud";
+import { hasModelConnection, openCloudTask, external, request, type Chat, type Launch, type Machine, type Overview, type Resource, type Workspace as Team } from "@/lib/workspaceCloud";
 import { providers } from "./Connections";
 import { cloudProviders, type CloudProvider } from "@/lib/cloudAccounts";
 import type { Run } from "./WorkspaceDialog";
@@ -15,7 +15,7 @@ import type { Run } from "./WorkspaceDialog";
 type Props = {
   section?: View;
   w: Team; overview: Overview; plan: Overview["plans"][number]; launch: Launch;
-  run: Run; connect: (provider: Provider) => void; refresh: () => Promise<void>;
+  run: Run; connect: () => void; refresh: () => Promise<void>;
 };
 type View = "Machines" | "Projects" | "Members" | "Billing";
 type Call = (action: string, data?: object) => Promise<{ id: string; url: string; code: string }>;
@@ -34,6 +34,7 @@ function initialSharing(w: Team) {
 export default function Workspace({ w, overview, plan, launch, run, refresh, connect, section }: Props) {
   const [view, setView] = useState<View>(section ?? (launch.projects || launch.repo && !w.projects.some(p => p.repo === launch.repo) ? "Projects" : "Machines"));
   const [creating, setCreating] = useState(launch.kind);
+  const connected = hasModelConnection(overview);
   const [invite, setInvite] = useState<{ email: string; code: string }[]>([]);
   const [emails, setEmails] = useState("");
   const [role, setRole] = useState("");
@@ -92,8 +93,8 @@ export default function Workspace({ w, overview, plan, launch, run, refresh, con
             act("transcriptDelete", { id: t.id }) : setConfirm(t.id)}>{confirm === t.id ? "Confirm stop sharing" : "Stop sharing"}</Button>}
         </div>)}
       </>}
-      {view === "Machines" && (overview.compute === false ? <p className="py-5 text-muted-foreground">Cloud machines are disabled in this preview.</p> : creating ?
-        <Create connect={connect} w={w} overview={overview} launch={launch} kind={creating} close={() => setCreating(undefined)}
+      {view === "Machines" && (overview.compute === false ? <p className="py-5 text-muted-foreground">Cloud machines are disabled in this preview.</p> : creating && connected ?
+        <Create w={w} overview={overview} launch={launch} kind={creating} close={() => setCreating(undefined)}
           submit={data => run(async () => {
             const result = await call("create", data);
             setCreating(undefined); await refresh();
@@ -102,10 +103,12 @@ export default function Workspace({ w, overview, plan, launch, run, refresh, con
         <>
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="mr-auto font-medium">Cloud machines</h2>
-            <Button size="sm" variant="outline" onClick={() => setCreating("task")}><Plus />New task</Button>
-            <Button size="sm" onClick={() => setCreating("atom")}><Atom />New Cloud Atom</Button>
+            {connected ? <>
+              <Button size="sm" variant="outline" onClick={() => setCreating("task")}><Plus />New task</Button>
+              <Button size="sm" onClick={() => setCreating("atom")}><Atom />New Cloud Atom</Button>
+            </> : <Button size="sm" variant="outline" onClick={connect}>Connect a model in Accounts</Button>}
           </div>
-          {!w.machines.length && <p className="mx-auto max-w-xs py-10 text-center text-muted-foreground">Start a task or create a Cloud Atom.</p>}
+          {connected && !w.machines.length && <p className="mx-auto max-w-xs py-10 text-center text-muted-foreground">Start a task or create a Cloud Atom.</p>}
           {w.machines.filter(matches).sort((a, b) => Number(!!info[b.id]?.pinned) - Number(!!info[a.id]?.pinned)).map(m => <div key={m.id} className={row}>
             {m.kind === "atom" ? <Atom className="size-4" /> : <Cloud className="size-4" />}
             <div className="mr-auto min-w-0 flex-1">
@@ -130,7 +133,7 @@ export default function Workspace({ w, overview, plan, launch, run, refresh, con
               </>}
               {m.state === "stopped" && <>
                 {m.needsKey ? <span className="text-muted-foreground">{m.creator === user ?
-                  <Button type="button" size="xs" variant="outline" onClick={() => connect(m.modelProvider)}>Connect {providers[m.modelProvider].label}</Button> : "Waiting for the owner to connect"}</span> :
+                  <Button type="button" size="xs" variant="outline" onClick={connect}>Connect {providers[m.modelProvider].label}</Button> : "Waiting for the owner to connect"}</span> :
                   <Button size="xs" variant="outline" onClick={() => act("resume", { id: m.id })}>Resume</Button>}
                 {m.creator === user && <Button size="xs" variant="ghost" onClick={() => setConfirm(m.id)}>Delete</Button>}
               </>}
@@ -194,23 +197,22 @@ export default function Workspace({ w, overview, plan, launch, run, refresh, con
   </>;
 }
 
-function Create({ connect, w, overview, launch, kind, close, submit }: Pick<Props, "connect" | "w" | "overview" | "launch"> & {
+function Create({ w, overview, launch, kind, close, submit }: Pick<Props, "w" | "overview" | "launch"> & {
   kind: string; close: () => void; submit: (data: object) => void;
 }) {
   const [project, setProject] = useState(w.projects.find(p => !p.archived && p.repo === launch.repo)?.id ?? "");
   const [size, setSize] = useState(w.projects.find(p => p.id === project)?.size ?? overview.sizes.find(s => sizeAllowed(w, s))?.id ?? "");
   const atom = kind === "atom";
   const [audience, setAudience] = useState(() => initialSharing(w));
-  const choices = Object.entries(overview.agents).flatMap(([harness, ids]) => ids.map(modelProvider => ({
+  const choices = Object.entries(overview.agents).flatMap(([harness, ids]) => ids.filter(id => overview.connections.includes(id)).map(modelProvider => ({
     harness, modelProvider, value: harness + "/" + modelProvider,
     label: cloudProviders[harness as CloudProvider].name + (ids.length > 1 ? " · " + providers[modelProvider].label : ""),
   })));
-  const [agent, setAgent] = useState(() => (choices.find(c => overview.connections.includes(c.modelProvider)) ?? choices[0]).value);
-  const { harness, modelProvider } = choices.find(c => c.value === agent)!;
-  const connected = overview.connections.includes(modelProvider);
+  const [agent, setAgent] = useState(choices[0].value);
+  const selected = choices.find(c => c.value === agent);
   return <form className="grid gap-3" onSubmit={e => {
     e.preventDefault();
-    if (connected) submit({ kind, size, project, harness, modelProvider, audience, ...Object.fromEntries(new FormData(e.currentTarget)) });
+    if (selected) submit({ kind, size, project, harness: selected.harness, modelProvider: selected.modelProvider, audience, ...Object.fromEntries(new FormData(e.currentTarget)) });
   }}>
     <h2 className="font-medium">{atom ? "New Cloud Atom" : "New Cloud task"}</h2>
     <Input name="name" autoFocus required maxLength={atom ? 80 : 16000} defaultValue={atom ? launch.name : ""}
@@ -224,12 +226,12 @@ function Create({ connect, w, overview, launch, kind, close, submit }: Pick<Prop
     <SelectField label={atom ? "Atom access" : "Task access"} roundedMenu value={audience} onChange={setAudience} options={visibilityOptions} />
     {atom && audience === "workspace" && <p>Workspace members with project access can direct this Atom and use your model budget.</p>}
     {!overview.local && <SelectField label="Agent" value={agent} options={choices} onChange={setAgent} />}
-    {!connected && <Button type="button" className="justify-self-start" variant="outline" size="sm" onClick={() => connect(modelProvider)}>Connect {providers[modelProvider].label}</Button>}
+    {!selected && <p role="alert">This connection is no longer available. Choose another agent.</p>}
     <p className="text-xs text-muted-foreground">{overview.local ? "Local test agent. No provider charges." :
       "Your agent uses your connection through Carbon’s proxy. Everyone you give access can use your model budget."} Machines stop after 30 minutes or when the allowance runs out.</p>
     <div className="flex justify-end gap-2">
       <Button type="button" variant="ghost" onClick={close}>Cancel</Button>
-      <Button disabled={!connected}>{atom ? (audience === "workspace" ? "Create shared Atom" : "Create private Atom") : "Start task"}</Button>
+      <Button disabled={!selected}>{atom ? (audience === "workspace" ? "Create shared Atom" : "Create private Atom") : "Start task"}</Button>
     </div>
   </form>;
 }

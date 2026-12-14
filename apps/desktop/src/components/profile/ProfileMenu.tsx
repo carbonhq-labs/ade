@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { UserProfile } from "@/lib/userProfile";
-import { cloudDialog, managedCloud, selectWorkspace, signOut, useCloudAccount } from "@/lib/workspaceCloud";
+import { cloudDialog, selectWorkspace, signOut, useCloudAccount } from "@/lib/workspaceCloud";
 import { cn } from "@/lib/utils";
 import "@/components/composer/workspace.css";
 
@@ -36,7 +36,7 @@ export default function ProfileMenu({ profile, current, onOpen, onProfile, onSet
   onProfile: () => void;
   onSettings: (tab?: SettingsTab) => void;
 }) {
-  const { overview, w, plan, hasSession } = useCloudAccount();
+  const { overview, w, plan, ready, hasSession } = useCloudAccount();
   const [logoutError, setLogoutError] = useState("");
   const otherSettings = current && current !== "profile" && !sections.some(({ tab }) => tab === current);
   return (<>
@@ -61,29 +61,28 @@ export default function ProfileMenu({ profile, current, onOpen, onProfile, onSet
           {current === "profile" && <Check className="ml-auto" />}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        {overview && w && <>
+        {overview && w && plan && <>
           <DropdownMenuItem onSelect={() => onSettings("workspace")}>
             <Building2 />
-            <span className="grid min-w-0">
-              <span className="truncate font-medium">{w.name}</span>
-              <span className="text-xs text-muted-foreground">{plan?.name ?? "Inactive"} · {w.owner ? "Owner" : w.admin ? "Admin" : "Member"}</span>
-            </span>
+            <span className="min-w-0 truncate font-medium">{w.name}</span>
+            <span className={cn("-mr-1 ml-auto shrink-0 rounded-full px-1.5 text-[11px] leading-[18px] font-medium whitespace-nowrap",
+              plan.id === "plus" && "bg-blue-500/15 text-blue-700 dark:text-blue-300",
+              plan.id === "pro" && "bg-teal-500/15 text-teal-800 dark:text-teal-300",
+              plan.id === "max" && "bg-violet-500/15 text-violet-700 dark:text-violet-300",
+            )}>{plan.name.replace(/^Carbon /, "")}</span>
           </DropdownMenuItem>
           <DropdownMenuSub>
             <DropdownMenuSubTrigger><ChevronsUpDown />Switch workspace</DropdownMenuSubTrigger>
             <DropdownMenuSubContent className="workspace-menu w-56">
-              {overview.workspaces.map(item => <DropdownMenuItem key={item.id} onSelect={() => selectWorkspace(item.id)}>
+              {overview.workspaces.filter(item => item.plan).map(item => <DropdownMenuItem key={item.id} onSelect={() => selectWorkspace(item.id)}>
                 <span className="truncate">{item.name}</span>{item.id === w.id && <Check className="ml-auto" />}
               </DropdownMenuItem>)}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => cloudDialog.emit({ page: "create" })}>Create workspace</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => cloudDialog.emit({ page: "join" })}>Join a workspace</DropdownMenuItem>
             </DropdownMenuSubContent>
           </DropdownMenuSub>
           <DropdownMenuItem onSelect={() => onSettings("workspace")}><Settings />Workspace settings</DropdownMenuItem>
           <DropdownMenuSeparator />
         </>}
-        {managedCloud && <DropdownMenuItem onSelect={() => cloudDialog.emit({})}>
+        {plan && <DropdownMenuItem onSelect={() => ready ? cloudDialog.emit({}) : onSettings("accounts")}>
           <Cloud />
           Carbon Cloud
         </DropdownMenuItem>}

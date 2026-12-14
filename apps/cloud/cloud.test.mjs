@@ -103,9 +103,18 @@ test("Better Auth sign-in, sign-out and OAuth handoff bind the browser code to t
   assert(code);
   const exchange = "login/exchange/" + code;
   assert.equal((await post(exchange, {}, secret())).status, 401);
-  const token = (await (await post(exchange, {}, verifier)).json()).token;
+  const { token, newAccount } = await (await post(exchange, {}, verifier)).json();
+  assert.equal(newAccount, false);
   assert.equal((await post("overview", {}, token)).status, 200);
   assert.equal((await post(exchange, {}, verifier)).status, 401);
+  const registration = await fetch(url + "/login/complete/" + hash(verifier) + "/new", {
+    headers: { cookie: login.headers.get("set-cookie").split(";")[0] },
+  });
+  const signupCode = (await registration.text()).match(/<h2>(.+)<\/h2>/)?.[1];
+  assert(signupCode);
+  const signup = await (await post("login/exchange/" + signupCode, {}, verifier)).json();
+  assert.equal(signup.newAccount, true);
+  assert.equal(signup.token, token);
   await owner.call("api/auth/sign-out");
   await owner.call("overview", {}, 401);
 });
