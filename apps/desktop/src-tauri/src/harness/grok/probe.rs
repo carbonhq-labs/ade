@@ -79,6 +79,7 @@ pub async fn initialize(cwd: Option<&str>) -> Result<Value> {
         // Belt to the kill's braces: it covers this whole future being dropped,
         // which the explicit kill below cannot, since it never runs then.
         .kill_on_drop(true);
+    crate::provider_connections::configure(&mut command, Some(crate::harness::Harness::Grok)).await;
     let (mut child, _process_tree) = crate::local_servers::ProcessTree::spawn_agent(&mut command)
         .context("couldn't start grok to read its handshake")?;
 

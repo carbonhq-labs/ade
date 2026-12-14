@@ -28,7 +28,7 @@ function CardAction({ label, icon: Icon, pressed, onClick }: {
       <TooltipTrigger asChild>
         <Button type="button" size="icon-sm" variant="ghost" aria-label={label}
           aria-pressed={pressed} onClick={onClick}
-          className="text-muted-foreground transition-[scale,background-color,color] duration-150 ease-out aria-pressed:text-foreground active:not-aria-[haspopup]:translate-y-0 motion-safe:active:scale-[0.96]">
+          className="text-muted-foreground transition-colors duration-150 ease-out aria-pressed:text-foreground active:not-aria-[haspopup]:translate-y-0">
           <Icon className="size-4" strokeWidth={1.75} fill={pressed ? "currentColor" : "none"} />
         </Button>
       </TooltipTrigger>

@@ -1,3 +1,4 @@
+import { SharedItems } from "@/components/cloud/SharedItems";
 import { useDeferredValue, useMemo, useState } from "react";
 import { ChevronDown, FileText, LayoutGrid, List, Loader2, Plus, Presentation } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -66,6 +67,7 @@ export default function ListTabBody({ tab, shown, active, projects, visibleProje
     <header className="spaces-header">
       <h2 className="text-xl font-semibold tracking-tight">{spaceTabTitle(tab, projects)}</h2>
       <div className="ml-auto flex items-center gap-3">
+        <SharedItems collection="space" />
         <DropdownMenu>
           <DropdownMenuTrigger asChild><Button size="sm" disabled={creating}><Plus />Create<ChevronDown /></Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end">

@@ -36,7 +36,7 @@ export function useEnter(): string {
 
 /// Press feedback for this demo's own pressables. The app's `Button` keeps its
 /// own 1px press, which is the language everything else on the page speaks.
-export const PRESS = "transition-[scale,background-color,color] duration-150 ease-out motion-safe:active:scale-[0.96]";
+export const PRESS = "transition-colors duration-150 ease-out";
 
 /// Where the demo writes what a control would have done beyond the page.
 export const pageLog = (line: string) => window.dispatchEvent(new CustomEvent("demo-log", { detail: line }));

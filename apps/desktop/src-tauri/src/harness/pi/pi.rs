@@ -169,6 +169,7 @@ pub async fn init(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    crate::provider_connections::configure(&mut command, Some(crate::harness::Harness::Pi)).await;
     let (mut child, _process_tree) = crate::local_servers::ProcessTree::spawn_agent(&mut command)
         .context("couldn't start pi")?;
 
@@ -512,6 +513,7 @@ pub(super) async fn spawn_probe(cwd: Option<&str>, what: &str) -> Result<(Child,
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
+    crate::provider_connections::configure(&mut command, Some(crate::harness::Harness::Pi)).await;
     let (mut child, process_tree) = crate::local_servers::ProcessTree::spawn_agent(&mut command)
         .with_context(|| format!("couldn't start pi to ask for its {what}"))?;
 

@@ -2,7 +2,6 @@ import { useState, type FormEvent } from "react";
 import { SquareTerminalOutline18 } from "@/components/icons/nucleo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { SelectField } from "@/components/ui/select-field";
 import { cloudAccountState, cloudProviders, type CloudProvider, type CloudLoginSettings } from "@/lib/cloudAccounts";
 import { serverName, useServers } from "@/lib/servers";
 import { invoke, LOCAL } from "@/lib/transport";
@@ -18,22 +17,8 @@ type Props = ConnectionProps & {
 
 export default function CloudLoginGuide(props: Props) {
   const servers = useServers().filter((s) => s.status === "connected" && s.url.startsWith("cloud://"));
-  const [target, setTarget] = useState(props.initial);
+  const { initial: target, id, labels, saveLabel, ...card } = props;
   const offline = target !== LOCAL && !servers.some((s) => s.id === target);
-  const options = [...(props.id === "claude_code" ? [] : [{ value: LOCAL, label: "This Mac" }]),
-    ...servers.map((s) => ({ value: s.id, label: s.name }))];
-  return <LoginSteps key={target} {...props} target={target} offline={offline}
-    picker={(busy) => options.length > 1 || offline ? (
-      <SelectField label="Sign in on" size="sm" className="max-w-52" value={target}
-        options={options} placeholder="Pick a machine" onChange={setTarget} disabled={busy} />
-    ) : null} />;
-}
-
-function LoginSteps({ id, target, offline, picker, labels, saveLabel, ...card }: Props & {
-  target: string;
-  offline: boolean;
-  picker: (busy: boolean) => React.ReactNode;
-}) {
   const [pending, setPending] = useState<"launch" | "check" | null>(null);
   const [error, setError] = useState("");
   const [launched, setLaunched] = useState(false);
@@ -102,10 +87,9 @@ function LoginSteps({ id, target, offline, picker, labels, saveLabel, ...card }:
       error={offline ? "This machine disconnected. Reconnect or pick another machine." : error}
       action={pending === "check" ? "Checking…" : localOnly ? "Done" : "Verify and connect"}
       description={local && transferable ? "Private Cloud tasks can reuse this Mac login when sharing is enabled."
-        : local ? "This login stays on your Mac. For Cloud, sign in on a connected machine."
+        : local ? "This login stays on your Mac."
         : `This login stays on ${machine}.`}>
       <ConnectionCommand command={local ? provider.command : provider.remote} machine={local ? undefined : machine}>
-        {picker(busy)}
         <Button type="button" size="sm" variant="secondary" disabled={offline || busy} onClick={launch}>
           <SquareTerminalOutline18 className="size-3.5" />Run in Terminal
         </Button>
@@ -116,7 +100,7 @@ function LoginSteps({ id, target, offline, picker, labels, saveLabel, ...card }:
         <p className="text-muted-foreground">{provider.step}</p>
         {launched && !localOnly && <p role="status" className="text-xs text-muted-foreground">Return here to verify when you’re done.</p>}
       </div>
-      {localOnly ? <p role="status" className="col-start-2">Signed in on this Mac. Choose a connected Cloud machine to sign in there, or start a Cloud task first.</p> :
+      {localOnly ? <p role="status" className="col-start-2">Signed in on this Mac. This method does not support Cloud sharing.</p> :
         <div className="col-start-2 grid gap-1.5">
           <label htmlFor="connection-label">Label</label>
           <Input id="connection-label" name="label" defaultValue={labels[labelKey] ?? ""} maxLength={64} disabled={busy} />

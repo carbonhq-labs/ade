@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Check, Plus, Search, X } from "lucide-react";
+import { useCloudAccount } from "@/lib/workspaceCloud";
+import { Cloud, Settings2, Check, Plus, Search, X } from "lucide-react";
 import { Popover } from "radix-ui";
 import { cn } from "@/lib/utils";
 
@@ -10,6 +11,7 @@ const action = cn(row, "hover:bg-foreground/[0.065] focus-visible:bg-foreground/
 
 type Props<T extends Item> = {
   workspace?: boolean;
+  onCloud?: (id: string) => void; onManage?: () => void;
   icon: (item: T) => React.ReactNode;
   items: T[];
   current: T | null;
@@ -17,7 +19,8 @@ type Props<T extends Item> = {
   onCreate: (name: string) => void;
 };
 
-export default function ProjectMenu<T extends Item>({ items, current, icon, onPick, onCreate, workspace }: Props<T>) {
+export default function ProjectMenu<T extends Item>({ items, current, icon, onPick, onCreate, workspace, onCloud, onManage }: Props<T>) {
+  const { w } = useCloudAccount();
   const id = useId();
   const activeRow = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
@@ -74,6 +77,9 @@ export default function ProjectMenu<T extends Item>({ items, current, icon, onPi
           ))}
           {!matches.length && <p role="status" className="px-2.5 py-1 text-xs text-muted-foreground">No projects found</p>}
         </div>
+        {w?.plan && onCloud && <div className="max-h-40 shrink-0 overflow-y-auto">{w.projects.filter(p => !p.archived && (p.name || p.repo).toLowerCase().includes(term)).map(p =>
+          <button type="button" className={action} key={p.id} onClick={() => onCloud(p.id)}><Cloud className="size-3.5 shrink-0" /><span className="truncate">{p.name || p.repo}</span><span className="ml-auto text-muted-foreground">Cloud</span></button>)}</div>}
+        {w?.plan && onManage && <button type="button" className={action} onClick={onManage}><Settings2 className="size-3.5" />Manage projects</button>}
         <div className="mx-2 mt-[5px] mb-1 shrink-0 border-t border-hairline" />
         <button type="button" className={cn(action, "shrink-0 text-muted-foreground")} onClick={() => onCreate(query.trim())}>
           <Plus className="size-3.5" />New project

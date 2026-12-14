@@ -1,3 +1,7 @@
+import TaskControls from "@/components/composer/TaskControls";
+import { useComposerTask } from "@/hooks/useComposerTask";
+import { openCloudTask, useCloudAccount } from "@/lib/workspaceCloud";
+import { CloudTaskChat, CloudTaskRows } from "@/components/cloud/CloudTaskChat";
 import CloudSetup from "@/components/composer/CloudSetup";
 import { IS_MAC } from "@/lib/platform";
 import { useCanvasDesktop } from "@/hooks/useCanvasDesktop";
@@ -21,6 +25,7 @@ import Chat from "@/components/Chat";
 import ChatInput from "@/components/ChatInput";
 import DiffWorkerPool from "@/components/DiffWorkerPool";
 import NoticeStack from "@/components/NoticeStack";
+import WorkspaceDialog from "@/components/cloud/WorkspaceDialog";
 import LinkDialog from "@/components/chat/LinkDialog";
 import QuitDialog from "@/components/QuitDialog";
 import type { SettingsTab } from "@/components/SettingsPage";
@@ -431,6 +436,23 @@ function App() {
   }, [drafts, openDraftId]);
   const composerKey = selectedSessionId ?? (openDraftId ? draftKey(openDraftId) : null);
 
+  const { w: cloudTeam, overview: cloudOverview } = useCloudAccount();
+  const [cloudTaskId, selectCloudTask] = useState("");
+  const cloudTask = !selectedSessionId && cloudTeam?.plan && cloudTeam.machines.find(m => m.id === cloudTaskId && m.kind === "task");
+  useEffect(() => {
+    if (selectedSessionId || openDraftId || !cloudTeam?.plan || !cloudTeam.machines.some(m => m.id === cloudTaskId)) selectCloudTask("");
+  }, [selectedSessionId, openDraftId, cloudTeam, cloudTaskId]);
+  const task = useComposerTask({
+    onStarted: openCloudTask.emit,
+    projects: machineProjects, path: projectPath, branches, draft: openDraftId ? getDraft(openDraftId) : undefined,
+    update: updateDraft, local: activeServer === LOCAL && !cloud.state, error: setError,
+  });
+  const managedTask = !selectedSessionId && task.destination.active;
+  function finishTask(message: string) {
+    if (task.options.pinned) void setSessionFlags(newTaskId, { pinned: true });
+    void task.sentLocal(newTaskId, message);
+  }
+
   useEffect(
     () =>
       onDraftWrite(() => {
@@ -479,7 +501,9 @@ function App() {
       const nav = navGen.current;
       // The composer cleared both on handing them over, and a failed upload
       // is no reason to type the message or pick the files again.
-      if (!(await sending) && nav === navGen.current) {
+      const sent = await sending;
+      if (sent && !selectedSessionId) finishTask(message);
+      if (!sent && nav === navGen.current) {
         if (!readDraft(selectedSessionId) && !readAtomReply(selectedSessionId)) {
           writeDraft(selectedSessionId, message);
           if (selectedSessionId && quote) setAtomReply(selectedSessionId, quote);
@@ -500,6 +524,7 @@ function App() {
     // it is out counts as leaving.
     const nav = navGen.current;
     if (await sending) {
+      finishTask(message);
       removeDraft(id);
       writeDraft(draftKey(id), "");
     } else if (nav === navGen.current) {
@@ -538,6 +563,7 @@ function App() {
       id,
       prompt,
       projectPath: draftProject,
+      taskOptions: source ? undefined : task.options,
       harness,
       model: modelId,
       effort,
@@ -549,6 +575,7 @@ function App() {
       created: new Date().toISOString(),
     });
     if (!saved) return;
+    if (!source) task.reset();
     // Only what was saved leaves: text typed while the write was out stays.
     const now = readDraft(key);
     writeDraft(key, now.startsWith(prompt) ? now.slice(prompt.length) : now);
@@ -572,7 +599,7 @@ function App() {
   // check landing mid-update may already have cleared.
   const agentUpdates = useAgentUpdates();
   const agentLabel = useAgentAvailability(activeServer)?.find((a) => a.harness === harness)?.label ?? harness;
-  const sendHeld =
+  const sendHeld = !selectedSessionId && task.held ? task.held : managedTask ? null :
     !selectedSessionId && cloud.state && !cloud.state.ready
       ? cloud.state.error ? "Retry Cloud setup or switch to this computer" : "You can send once setup finishes"
       : agentUpdates.running === harness &&
@@ -2507,12 +2534,19 @@ function App() {
 
   const showNewTaskComposer = () => setViewTabs((prev) => ({ ...prev, [newTaskId]: "chat" }));
   const handleNewSession = (path?: string) => {
+    selectCloudTask("");
     cancelPendingIssueConversation(newTaskId);
     resetSession();
     const next = newTaskProject(sidebarProjects, projectPath, selectedSession?.projectPath, path);
     if (next !== projectPath || path) handleSelectProject(next);
     showNewTaskComposer();
   };
+
+  useEffect(() => openCloudTask.subscribe(id => goToSession(() => {
+    resetSession();
+    showNewTaskComposer();
+    selectCloudTask(id);
+  })));
 
   // Back and forward over pages and sessions. Every move is recorded off what
   // ends up on screen, so no route in has to remember to; a step marks where
@@ -3665,6 +3699,7 @@ function App() {
   );
 
   const destination: DestinationProps = {
+    managed: task.destination,
     projects: sidebarProjects,
     projectPath,
     cloud: "__TAURI_INTERNALS__" in window ? cloud : undefined,
@@ -3673,14 +3708,14 @@ function App() {
       handleSelectProject(path);
     },
     onAttachProject: (server, list) => handleAttachProject(server, list, space),
-    branches,
-    branch: useWorktree ? worktreeBase : branch,
-    onSelectBranch: useWorktree ? setWorktreeBase : handleSelectBranch,
+    branches: managedTask ? task.pushed : branches,
+    branch: managedTask ? task.options.branch ?? task.project?.branch ?? null : useWorktree ? worktreeBase : branch,
+    onSelectBranch: managedTask ? ref => task.change({ branch: ref }) : useWorktree ? setWorktreeBase : handleSelectBranch,
     onOpenBranches: refreshBranches,
     pendingBranch,
     onConfirmBranchSwitch: stash => pendingBranch && runCheckout(pendingBranch, stash),
     onCancelBranchSwitch: () => setPendingBranch(null),
-    useWorktree,
+    useWorktree: managedTask || useWorktree,
   };
 
   // One composer, drawn under the transcript on Chat and in the floating card
@@ -3691,7 +3726,25 @@ function App() {
       floating={floating}
       placeholder={!selectedSessionId && pendingIssue ? "Describe an issue. @files. /skills."
         : !floating && !shownSession ? "Ask anything, / for commands, @ for context" : undefined}
-      onSend={(message, attachments, annotations, delivery) => void sendFromComposer(message, attachments, annotations, delivery)}
+      onSend={(message, attachments, annotations, delivery) => {
+        if (!managedTask) return void sendFromComposer(message, attachments, annotations, delivery);
+        if (attachments.length || annotations.length) {
+          setError("Remove local attachments and annotations before sending to Cloud.");
+          return false;
+        }
+        void task.sendCloud(message, harness, { model: modelId, effort, fast, permissionMode }).then(sent => {
+          if (!sent || readDraft(composerKey).trim() !== message) return;
+          if (openDraftId) {
+            if (openDraftRef.current === openDraftId) {
+              openDraftRef.current = null;
+              setOpenDraftId(null);
+            }
+            removeDraft(openDraftId);
+          }
+          writeDraft(composerKey, "");
+        });
+        return false;
+      }}
       commands={slashCommands}
       commandsLoading={slashCommandsLoading}
       mcpServers={mcpServers}
@@ -3749,7 +3802,7 @@ function App() {
       notice={
         offlineServer ? (
           <ServerOfflineNotice server={offlineServer} />
-        ) : !selectedSessionId && missingAgent && (!cloud.state || cloud.state.ready) ? (
+        ) : !selectedSessionId && !managedTask && missingAgent && (!cloud.state || cloud.state.ready) ? (
           <AgentMissingNotice agent={missingAgent} />
         ) : loggedOutAgent && authTurn && selectedSession ? (
           <LoginExpiredNotice
@@ -3823,6 +3876,9 @@ function App() {
           permissionMode={permissionMode}
           onPermissionModeChange={setPermissionMode}
           {...destination}
+          extra={!selectedSessionId && !pendingIssue && <TaskControls options={task.options} change={task.change}
+            overview={task.overview} w={task.team} project={task.project} base={worktreeBase} onBase={setWorktreeBase}
+            branches={useWorktree && !existingWorktree && projectPath ? branches : null} onMcp={() => openSettings("mcp")} />}
           onToggleWorktree={() => setUseWorktree(v => !v)}
           existingCheckout={existingWorktree ? existingWorktree.branch ?? "Detached HEAD" : undefined}
           destinationAbove={!floating && !shownSession}
@@ -3846,6 +3902,8 @@ function App() {
   );
   const homeSidebar = (
     <Sidebar
+      cloudTasks={cloudTeam?.plan && cloudTeam.machines.some(m => m.kind === "task") ?
+        <CloudTaskRows w={cloudTeam} search={search} selected={cloudTaskId} /> : null}
       items={searchedSessions}
       search={search}
       onSearchChange={setSearch}
@@ -4395,7 +4453,7 @@ function App() {
       pageOpen={fullPageOpen || canvasHome || spacesOpen}
       // The issues page fills the column, so the centred empty-composer state
       // is wrong there even with no session selected.
-      centered={!shownSession && !issuesOpen && viewTab === "chat"}
+      centered={!cloudTask && !shownSession && !issuesOpen && viewTab === "chat"}
       home={{ open: activityOpen, cards: profileOpen ? null : activityCards() }}
       panelLeft={panelSide === "left"}
       panelOpen={issuesOpen && !!pickedIssue}
@@ -4648,7 +4706,7 @@ function App() {
         // Under the transcript on Chat alone. Every other tab floats it in a
         // card naming the session it sends into, since a bare composer there
         // would write to a conversation the reader can't see.
-        issuesOpen || viewTab !== "chat" ? null : composer(false)
+        issuesOpen || cloudTask || viewTab !== "chat" ? null : composer(false)
       }
       // A new task's full browser floats one too, with no session behind it yet.
       float={canvasFullTab ? null : floatingComposer}
@@ -4704,7 +4762,9 @@ function App() {
           make: the transcript keeps its scroll position and its highlighted
           diffs, and the repo view keeps its selection and its reads. */}
       <TabBody active={!issuesOpen && viewTab === "chat"}>
-      {mainGroup ? (
+      {cloudTask && cloudTeam && cloudOverview ? (
+        <CloudTaskChat key={cloudTask.id} w={cloudTeam} m={cloudTask} user={cloudOverview.user.id} close={() => selectCloudTask("")} />
+      ) : mainGroup ? (
         <SplitView
           columns={paneColumns}
           focusedId={selectedSessionId}
@@ -4892,6 +4952,7 @@ function App() {
     <DragGhost />
     <QuitDialog />
     <LinkDialog />
+    <WorkspaceDialog />
     {profileOpen && (
       <ProfilePage profile={userProfile} onSave={saveProfile} onClose={closeSettings} rail={rail}
         navigation={navigation} activity={activityCards} fullscreen={fullscreen}

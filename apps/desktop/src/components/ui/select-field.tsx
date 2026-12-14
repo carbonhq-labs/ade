@@ -28,6 +28,7 @@ export function SelectField<T extends Value>({
   size,
   variant = "outline",
   className,
+  roundedMenu,
   triggerContent,
   onCloseAutoFocus,
 }: {
@@ -41,6 +42,7 @@ export function SelectField<T extends Value>({
   size?: ComponentProps<typeof Button>["size"];
   variant?: "outline" | "ghost";
   className?: string;
+  roundedMenu?: boolean;
   triggerContent?: ReactNode;
   onCloseAutoFocus?: ComponentProps<typeof Select.Content>["onCloseAutoFocus"];
 }) {
@@ -63,7 +65,7 @@ export function SelectField<T extends Value>({
           size={size}
           aria-label={label}
           className={cn(
-            "min-w-0 justify-between gap-2 pe-2 text-start font-normal transition-[scale,background-color,border-color,color] duration-150 ease-out data-placeholder:text-muted-foreground motion-safe:active:scale-[0.96]",
+            "min-w-0 justify-between gap-2 pe-2 text-start font-normal transition-colors duration-150 ease-out data-placeholder:text-muted-foreground",
             className,
           )}
         >
@@ -81,7 +83,10 @@ export function SelectField<T extends Value>({
           sideOffset={4}
           collisionPadding={8}
           onCloseAutoFocus={onCloseAutoFocus}
-          className="z-50 max-h-(--radix-select-content-available-height) w-max max-w-[min(22rem,var(--radix-select-content-available-width))] min-w-[min(var(--radix-select-trigger-width),var(--radix-select-content-available-width))] overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 backdrop-blur-xl"
+          className={cn(
+            "z-50 max-h-(--radix-select-content-available-height) w-max max-w-[min(22rem,var(--radix-select-content-available-width))] min-w-[min(var(--radix-select-trigger-width),var(--radix-select-content-available-width))] overflow-hidden bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 backdrop-blur-xl",
+            roundedMenu ? "rounded-[18px]" : "rounded-lg",
+          )}
         >
           <Select.ScrollUpButton className="flex items-center justify-center py-0.5 text-muted-foreground">
             <ChevronUp aria-hidden className="size-3" />
@@ -96,7 +101,10 @@ export function SelectField<T extends Value>({
                   disabled={disabled}
                   textValue={label}
                   aria-describedby={descriptionId}
-                  className="relative flex min-h-7 cursor-default items-center rounded-[calc(var(--radius-lg)-4px)] py-1 ps-2 pe-7 text-ui outline-none select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:opacity-50"
+                  className={cn(
+                    "relative flex min-h-7 cursor-default items-center py-1 pe-7 text-ui outline-none select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:opacity-50",
+                    roundedMenu ? "rounded-full ps-3" : "rounded-[calc(var(--radius-lg)-4px)] ps-2",
+                  )}
                 >
                   <span className="min-w-0 [overflow-wrap:anywhere]">
                     <Select.ItemText>{label}</Select.ItemText>

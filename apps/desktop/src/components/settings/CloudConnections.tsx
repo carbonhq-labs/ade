@@ -215,7 +215,7 @@ export default function CloudConnections({ server, agents, github, onVerified }:
             </div>
             {open && <p className="px-4 pb-3 text-xs text-muted-foreground">
               {!local ? `This login stays on ${serverName(server)}.`
-                : !canShare ? "For Cloud tasks, sign in on a connected Cloud machine."
+                : !canShare ? "This sign-in method works on this Mac only."
                 : enabled ? "Shared when a private Cloud machine starts or resumes and its environment allows it."
                 : "Sharing is off. Existing machines may still have a copy."}
             </p>}

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
-import AtomAvatar from "@/components/atoms/AtomAvatar";
-import { ease, mix } from "./intro";
+import { moleculeSurface } from "@/components/atoms/halftoneMolecule";
+import { ATOM_COLORS } from "@/components/atoms/looks";
+import { ease, mix } from "@/components/onboarding/intro";
 
 export const tour = [
   { name: "Tasks", title: "Work in parallel", copy: "Let one agent build a feature while another writes tests in its own worktree." },
@@ -93,21 +94,43 @@ function position(stop: SculptureStop, i: number, time: number): Point {
   }
 }
 
-function Sculpture({ name }: { name: SculptureStop }) {
+type Dot = { x: number; y: number; z: number; radius: number; alpha: number; blue: number };
+const duration = .78;
+
+function atomPose() {
+  const project = moleculeSurface("carbon", 360);
+  const dots: Dot[] = [];
+  return (time: number) => {
+    // Hold the print grid still while particles land, then resume the Atom’s idle turn.
+    if (time === 0 && dots.length) return dots;
+    const visit = project({ yaw: time * .28, pitch: 0, roll: 0, lift: .06 * Math.sin(tau * time / 6), flex: 0 });
+    dots.length = 0;
+    for (const blue of [0, 1]) {
+      visit(blue, 640, (x, y, radius) => {
+        dots.push({ x: (x - 320) / 200, y: (y - 320) / 200, z: 0, radius, alpha: 1, blue });
+      });
+    }
+    return dots;
+  };
+}
+
+function Sculpture({ name }: { name: Stop }) {
   const ref = useRef<HTMLCanvasElement>(null);
-  const pose = useRef<Point[]>([]);
+  const pose = useRef<Dot[]>([]);
   useLayoutEffect(() => {
     const canvas = ref.current!;
-    const ctx = canvas.getContext("2d")!;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
     const motion = matchMedia("(prefers-reduced-motion: reduce)");
     const previous = pose.current;
-    const points: Point[] = [];
+    const points: Dot[] = [];
     pose.current = points;
+    const atom = name === "Atoms" ? atomPose() : undefined;
     let frame = 0;
     let last = 0;
     const started = performance.now();
 
-    function draw(now: number) {
+    const draw = (now: number) => {
       if (motion.matches) cancelAnimationFrame(frame);
       else frame = requestAnimationFrame(draw);
       if (now - last < 24 && !motion.matches) return;
@@ -116,29 +139,49 @@ function Sculpture({ name }: { name: SculptureStop }) {
       const sway = Math.sin(t * .7);
       const yaw = name === "Spaces" ? .42 + .17 * sway : name === "Tasks" ? .52 + .26 * t : .38 * sway;
       const pitch = name === "Spaces" ? -.2 : name === "Tasks" ? -.44 + .08 * Math.cos(t) : .16;
-      const progress = motion.matches ? 1 : ease(t / .78);
+      const progress = motion.matches ? 1 : ease(t / duration);
+      const dots = atom?.(Math.max(0, t - duration));
+      const foreground = getComputedStyle(canvas).color;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = getComputedStyle(canvas).color;
+      ctx.fillStyle = foreground;
+      let ink = 0;
       for (let i = 0; i < count; i++) {
-        const [x, y, z] = position(name, i, t);
-        const nx = x * Math.cos(yaw) - z * Math.sin(yaw);
-        const depth = z * Math.cos(yaw) + x * Math.sin(yaw);
-        const ny = y * Math.cos(pitch) - depth * Math.sin(pitch);
-        const nz = depth * Math.cos(pitch) + y * Math.sin(pitch);
-        const from = previous[i] ?? [0, 0, 0];
+        const dot = dots?.[i % dots.length];
+        let nx: number, ny: number, nz: number;
+        if (name === "Atoms") {
+          ({ x: nx, y: ny, z: nz } = dot!);
+        } else {
+          const [x, y, z] = position(name, i, t);
+          nx = x * Math.cos(yaw) - z * Math.sin(yaw);
+          const depth = z * Math.cos(yaw) + x * Math.sin(yaw);
+          ny = y * Math.cos(pitch) - depth * Math.sin(pitch);
+          nz = depth * Math.cos(pitch) + y * Math.sin(pitch);
+        }
+        const from = previous[i];
         const k = ease(progress * 1.24 - .24 * (i % 29) / 29);
         const lift = Math.sin(k * Math.PI) * .35;
-        const px = mix(from[0], nx, k) + lift * Math.cos(i * 7);
-        const py = mix(from[1], ny, k) + lift * Math.sin(i * 7);
-        const pz = mix(from[2], nz, k);
-        points[i] = [px, py, pz];
-        const scale = 200 / (1 - pz * .19);
-        ctx.globalAlpha = Math.min(1, .14 + .86 * ease((pz + 1.1) / 2));
+        const x = mix(from?.x ?? 0, nx, k) + lift * Math.cos(i * 7);
+        const y = mix(from?.y ?? 0, ny, k) + lift * Math.sin(i * 7);
+        const z = mix(from?.z ?? 0, nz, k);
+        const scale = 200 / (1 - z * .19);
+        // Extra particles converge on the same print dots and shrink out of view.
+        const target = dots && i >= dots.length ? 0 : dot?.radius ?? 1.8 + .86 * nz;
+        const radius = mix(from?.radius ?? 1.8, target, k);
+        const alpha = mix(from?.alpha ?? .14, dot?.alpha ?? .14 + .86 * ease((nz + 1.1) / 2), k);
+        const blue = mix(from?.blue ?? 0, dot?.blue ?? 0, k);
+        points[i] = { x, y, z, radius, alpha, blue };
+        if (radius <= 0) continue;
+        ctx.globalAlpha = alpha;
+        if (blue !== ink) {
+          ctx.fillStyle = blue === 0 ? foreground : blue === 1 ? ATOM_COLORS.blue
+            : `color-mix(in srgb, ${foreground}, ${ATOM_COLORS.blue} ${blue * 100}%)`;
+          ink = blue;
+        }
         ctx.beginPath();
-        ctx.arc(400 + scale * px, 320 + scale * py, 1.8 + .86 * pz, 0, tau);
+        ctx.arc(400 + scale * x, 320 + scale * y, radius, 0, tau);
         ctx.fill();
       }
-    }
+    };
     const redraw = () => { cancelAnimationFrame(frame); draw(performance.now()); };
     redraw();
     motion.addEventListener("change", redraw);
@@ -152,11 +195,7 @@ export default function Tour({ name, jump }: { name: Stop; jump: (stop: Stop) =>
   const { title, copy } = tour[index];
   return <>
     <div className="mx-auto grid aspect-5/4 w-[min(48dvh,90vw,540px)] max-w-full place-items-center">
-      {name === "Atoms" ? (
-        <div className="onboarding-step aspect-square w-4/5 [&>canvas]:size-full!">
-          <AtomAvatar look="carbon-blue" presence="idle" size={360} railIcon />
-        </div>
-      ) : <Sculpture name={name} />}
+      <Sculpture name={name} />
     </div>
     <div key={name} className="onboarding-step">
       <div className="mb-3 text-sm text-muted-foreground">{name} · {index + 1} of {tour.length}</div>

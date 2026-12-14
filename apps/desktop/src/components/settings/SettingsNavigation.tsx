@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import {
-  Blocks, Boxes, Info, Cpu, Keyboard, KeyRound, Layers, MessageSquareText,
+  GitPullRequest, Activity, CircleUser, ListChecks, Bell, Building2, ChartColumn, Cloud, CreditCard, FolderGit2, Users, Blocks, Boxes, Info, Cpu, Keyboard, KeyRound, Layers, MessageSquareText,
   Mic, Monitor, Newspaper, Paintbrush, Plug, Search, Server, X,
 } from "lucide-react";
 
@@ -11,24 +11,35 @@ import { DIGIT_CHORDS } from "@/lib/digitChords";
 import { FONT_SLOTS } from "@/lib/fontSize";
 import { BUILTIN_HANDOFF } from "@/lib/handoff";
 import { HAS_ISLAND } from "@/lib/island";
-import { IS_MAC } from "@/lib/platform";
+import { useCloudAccount, useCloudPlan } from "@/lib/workspaceCloud";
 import { useServers } from "@/lib/servers";
 import { SHORTCUTS, SHORTCUT_GROUPS } from "@/lib/shortcuts";
 
 const pages = [
+  { id: "cloudAccount", label: "My account", Icon: CircleUser, group: "", rows: ["Display name", "Password", "Sessions"] },
   { id: "appearance", label: "Personalization", Icon: Paintbrush, group: "",
-    rows: ["Appearance", "Theme", "Mode", "Typography", "Main font", ...FONT_SLOTS.map(s => s.label), "Zoom", "Workspace", "Auto-hide side tabs outside Chat", "Issue details position", "Sounds"] },
+    rows: ["Appearance", "Theme", "Mode", "Typography", "Main font", ...FONT_SLOTS.map(s => s.label), "Zoom", "Workspace", "Auto-hide side tabs outside Chat", "Issue details position", "Sounds", "Sidebar pages"] },
   { id: "spaces", label: "Profiles", Icon: Layers, group: "", rows: ["Project profiles", "New profile", "Projects"] },
-  { id: "composer", label: "Composer", Icon: MessageSquareText, group: "", rows: ["Quick actions", ...BUILTIN_HANDOFF.map(b => b.label), "Add button"] },
+  { id: "composer", label: "Composer", Icon: MessageSquareText, group: "", rows: ["During a turn", "Enter", "Alt / Option + Enter", "Quick actions", ...BUILTIN_HANDOFF.map(b => b.label), "Add button"] },
+  { id: "notifications", label: "Notifications", Icon: Bell, group: "", rows: ["Desktop notifications", "Task titles", "In-app alerts", "Task sound", "Custom sound", "Task finished", "Needs input", "Local tasks", "Remote tasks"] },
   { id: "shortcuts", label: "Shortcuts", Icon: Keyboard, group: "", rows: ["Search shortcuts"] },
   { id: "transcription", label: "Transcription", Icon: Mic, group: "", rows: ["Model", "Input", "Microphone", "Mute while recording"] },
   { id: "island", label: "Island", Icon: Monitor, group: "", rows: ["Carbon Island", "Activation", "Shortcut", "Open with", "Screenshot key", "Display", "Position", "Layout", "Messages"] },
-  { id: "accounts", label: "Accounts", Icon: KeyRound, group: "Agents & tools", rows: ["Count Claude Code and Codex runs outside Carbon", ...(IS_MAC && "__TAURI_INTERNALS__" in globalThis ? ["Your connections"] : []), "GitHub"] },
+  { id: "accounts", label: "Accounts", Icon: KeyRound, group: "Agents & tools", rows: ["Count Claude Code and Codex runs outside Carbon", "GitHub"] },
   { id: "agents", label: "Agents", Icon: Cpu, group: "Agents & tools", rows: ["Filter agents", "Add agent"] },
   { id: "mcp", label: "MCP", Icon: Plug, group: "Agents & tools", rows: ["Add server"] },
   { id: "skills", label: "Skills", Icon: Boxes, group: "Agents & tools", rows: ["Import", "New skill"] },
   { id: "servers", label: "Servers", Icon: Server, group: "Connections", rows: ["Add server", "Remote access"] },
-  { id: "integrations", label: "Integrations", Icon: Blocks, group: "Connections", rows: ["Applications", "Open files with", "Browser", "Connections", "Issue tracker", "Carbon Board"] },
+  { id: "integrations", label: "Integrations", Icon: Blocks, group: "Connections", rows: ["Applications", "Open files with", "Browser", "Connections", "Issue tracker", "Carbon Board", "Paper", "Slack"] },
+  { id: "workspace", label: "General", Icon: Building2, group: "Workspace", rows: ["Workspace name", "Workspace ID", "Sharing defaults"] },
+  { id: "workspaceMembers", label: "Members", Icon: Users, group: "Workspace", rows: ["Invitations"] },
+  { id: "workspaceProjects", label: "Projects", Icon: FolderGit2, group: "Workspace", rows: ["GitHub repository", "Issue sources"] },
+  { id: "workspaceMachines", label: "Cloud machines", Icon: Cloud, group: "Workspace", rows: [] },
+  { id: "workspaceReviews", label: "PR reviews", Icon: GitPullRequest, group: "Workspace", rows: ["Automatic reviews", "PR filters", "Review history"] },
+  { id: "workspaceIssues", label: "Issues", Icon: ListChecks, group: "Workspace", rows: ["Issue prefix", "Issue states", "Labels"] },
+  { id: "workspaceActivity", label: "Activity", Icon: Activity, group: "Workspace", rows: ["Audit log"] },
+  { id: "workspaceUsage", label: "Usage", Icon: ChartColumn, group: "Workspace", rows: ["Machine minutes", "Usage breakdown"] },
+  { id: "workspaceBilling", label: "Billing", Icon: CreditCard, group: "Workspace", rows: ["Plan"] },
   { id: "changelog", label: "Changelog", Icon: Newspaper, group: "Carbon", rows: [] },
   { id: "about", label: "About", Icon: Info, group: "Carbon", rows: ["Software", "Updates", "Beta updates", "What's new", "Support", "Feedback"] },
 ] as const;
@@ -36,18 +47,35 @@ const pages = [
 export type SettingsTab = (typeof pages)[number]["id"];
 export const SETTINGS_TABS = pages.filter(page => HAS_ISLAND || page.id !== "island");
 
+function useVisibleTabs() {
+  const { w, overview } = useCloudAccount();
+  return SETTINGS_TABS.filter(page => {
+    if (page.id === "cloudAccount") return !!overview;
+    if (page.id === "workspaceActivity") return !!(w?.plan && w.admin);
+    return page.group !== "Workspace" || (w && (w.plan || page.id === "workspace" || page.id === "workspaceBilling"));
+  });
+}
+
 type PickResult = (tab: SettingsTab, row?: string) => void;
 
 function Results({ query, onPick, hasTracker }: { query: string; onPick: PickResult; hasTracker: boolean }) {
   const { pagesEnabled } = useFeatureFlags();
   const servers = useServers();
   const chromium = useChromium();
+  const hasPlan = useCloudPlan();
   const terms = query.toLowerCase().split(/\s+/);
   const matches = (text: string) => terms.every(term => text.toLowerCase().includes(term));
-  const results = SETTINGS_TABS.flatMap(page => {
+  const { w } = useCloudAccount();
+  const results = useVisibleTabs().flatMap(page => {
     const rows: string[] = page.rows.filter(row =>
       (row !== "Issue tracker" || hasTracker) && (row !== "Browser" || chromium)
     );
+    if (page.id === "workspace") {
+      rows.push(w?.owner ? "Delete workspace" : "Leave workspace");
+      if (!w?.plan) rows.splice(rows.indexOf("Sharing defaults"), 1);
+    }
+    if (page.id === "workspaceMembers" && !(w?.admin || w?.owner)) rows.length = 0;
+    if (page.id === "accounts" && hasPlan) rows.push("Your connections");
     if (page.id === "servers" && servers.length) {
       rows.push("Connection", "Release", "Release channel");
       if (servers.some(server => !server.id.startsWith("cloud-"))) rows.push("Wake command");
@@ -59,7 +87,7 @@ function Results({ query, onPick, hasTracker }: { query: string; onPick: PickRes
       }
       rows.push(...DIGIT_CHORDS.map(c => c.label));
     }
-    const match = matches(page.label);
+    const match = matches(page.group === "Workspace" ? page.group + " " + page.label : page.label);
     const hits = [...new Set(rows)].filter(row => matches(row) || (!match && matches(page.label + " " + row)));
     return match || hits.length ? [{ page, hits, match }] : [];
   });
@@ -97,8 +125,13 @@ export default function SettingsNavigation({ tab, onTabChange, onResult, panelId
   const [query, setQuery] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  const index = SETTINGS_TABS.findIndex(t => t.id === tab);
-  const { refs, onKeyDown } = useRovingGroup(SETTINGS_TABS.length, index, next => onTabChange(SETTINGS_TABS[next].id));
+  const tabs = useVisibleTabs();
+  const index = tabs.findIndex(t => t.id === tab);
+  const { w } = useCloudAccount();
+  useEffect(() => {
+    if (index < 0) onTabChange(w ? "workspace" : "appearance");
+  }, [index, onTabChange, w]);
+  const { refs, onKeyDown } = useRovingGroup(tabs.length, index, next => onTabChange(tabs[next].id));
   const search = query.trim();
 
   useEffect(() => { if (focusOnMount) refs.current[index]?.focus(); }, []);
@@ -143,9 +176,9 @@ export default function SettingsNavigation({ tab, onTabChange, onResult, panelId
           onResult(page, row);
         }} />}
         <div hidden={!!search} role="tablist" aria-label="Settings" aria-orientation="vertical" onKeyDown={onKeyDown}>
-          {SETTINGS_TABS.map(({ id, label, Icon, group }, i) => (
+          {tabs.map(({ id, label, Icon, group }, i) => (
             <Fragment key={id}>
-              {group && group !== SETTINGS_TABS[i - 1]?.group && <div aria-hidden className="settings-nav-heading">{group}</div>}
+              {group && group !== tabs[i - 1]?.group && <div aria-hidden className="settings-nav-heading">{group}</div>}
               <button type="button" role="tab" ref={el => { refs.current[i] = el; }}
                 id={`${panelId}-${id}`} aria-selected={tab === id} aria-controls={`${panelId}-panel`}
                 tabIndex={tab === id ? 0 : -1} onClick={() => onTabChange(id)} className="settings-link">

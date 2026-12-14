@@ -267,6 +267,7 @@ pub async fn init(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    crate::provider_connections::configure(&mut command, Some(crate::harness::Harness::Fx)).await;
     let (mut child, _process_tree) = crate::local_servers::ProcessTree::spawn_agent(&mut command)
         .context("couldn't start fx")?;
 

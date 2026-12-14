@@ -1,3 +1,4 @@
+import { organization } from "./taskOptions";
 import type { Draft } from "@/hooks/useDrafts";
 import { members, type SplitGroup } from "@/lib/groups";
 import { projectOf } from "@/lib/projectFolders";
@@ -360,7 +361,12 @@ export function filterSessions(
 ): SessionIndexItem[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return items;
-  return items.filter((item) => item.title.toLowerCase().includes(needle));
+  const info = organization();
+  return items.filter(item => {
+    const labels = info[item.sessionId];
+    return item.title.toLowerCase().includes(needle) || (labels &&
+      [...labels.folders, ...labels.tags.map(t => "#" + t)].some(name => name.toLowerCase().includes(needle)));
+  });
 }
 
 /// Whether a row has a parent to detach from, judged the same way

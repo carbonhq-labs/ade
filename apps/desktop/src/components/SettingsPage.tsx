@@ -1,3 +1,5 @@
+import { AgentIntegrations } from "./settings/AgentIntegrations";
+import { InputSettings, NotificationSettings, SidebarSettings } from "@/components/settings/TaskPreferences";
 import type { ProfileAppearance, ProfileAppearances } from "@/lib/profileAppearance";
 import type { SettingsFocus } from "@/lib/board/context";
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -7,6 +9,8 @@ import AppIcon from "@/components/AppIcon";
 import LinearIcon from "@/components/LinearIcon";
 import type { PanelSide } from "@/components/RightPanel";
 import ShortcutKeys from "@/components/ShortcutKeys";
+import { AccountSettings as MyAccount } from "./settings/CloudPreferences";
+import WorkspaceSettings from "@/components/settings/WorkspaceSettings";
 import SettingsNavigation, { SETTINGS_TABS, type SettingsTab } from "@/components/settings/SettingsNavigation";
 import "@/components/composer/workspace.css";
 import ThemeSwatches, { useRovingGroup } from "@/components/ThemeSwatches";
@@ -215,9 +219,11 @@ export default function SettingsPage({
               <PanelSideRow value={panelSide} onChange={onPanelSideChange} />
               <SoundsRow />
             </Section>
+            <SidebarSettings />
           </>
         ),
-        composer: <HandoffSettings />,
+        composer: <><InputSettings /><HandoffSettings /></>,
+        notifications: <NotificationSettings />,
         shortcuts: <ShortcutsSettings reveal={target} onOpenIsland={() => goTo("island")} />,
         island: <IslandSettings />,
         spaces: (
@@ -237,6 +243,16 @@ export default function SettingsPage({
           />
         ),
         servers: <ServersSettings reveal={target} />,
+        cloudAccount: <MyAccount />,
+        workspaceReviews: <WorkspaceSettings section="Reviews" />,
+        workspaceIssues: <WorkspaceSettings section="Issues" />,
+        workspaceActivity: <WorkspaceSettings section="Activity" />,
+        workspace: <WorkspaceSettings section="General" />,
+        workspaceMembers: <WorkspaceSettings section="Members" />,
+        workspaceProjects: <WorkspaceSettings section="Projects" />,
+        workspaceMachines: <WorkspaceSettings section="Machines" />,
+        workspaceUsage: <WorkspaceSettings section="Usage" />,
+        workspaceBilling: <WorkspaceSettings section="Billing" />,
         accounts: <AccountsSettings cwd={cwd} />,
         agents: <AgentsSettings cwd={cwd} />,
         mcp: <McpSettings projects={projects} focus={focus?.tab === "mcp" ? focus : undefined} onFocused={onFocused} />,
@@ -263,6 +279,7 @@ export default function SettingsPage({
               <IssueTrackerRow {...integrations} />
               <BoardRow onOpenChannel={onOpenBoardChannel} />
             </Section>
+            <AgentIntegrations manage={() => goTo("mcp")} />
           </>
         ),
         about: (

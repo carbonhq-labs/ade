@@ -1,15 +1,14 @@
+import { cloudDialog, useCloudPlan } from "@/lib/workspaceCloud";
 import { supportsAgent } from "@/lib/agentPlatform";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke, LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
-import { serverName, useServers } from "@/lib/servers";
+import { serverName } from "@/lib/servers";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ArrowLeftOutline18, CheckOutline18, CopyOutline18, DotsOutline18, ExternalLinkOutline18, PlusOutline18, RefreshClockwiseOutline18, SquareTerminalOutline18 } from "@/components/icons/nucleo";
 
 import AgentIcon from "@/components/AgentIcon";
 import AgentRecordsRow from "@/components/settings/AgentRecordsRow";
 import GitHubIcon from "@/components/GitHubIcon";
-import CloudConnections from "@/components/settings/CloudConnections";
-import { IS_MAC } from "@/lib/platform";
 import CommandChip from "@/components/settings/CommandChip";
 import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
 import { Button } from "@/components/ui/button";
@@ -572,6 +571,7 @@ function MissingAgent({ agent, server }: { agent: AgentAccounts; server: ServerI
 export default function AccountsSettings({
   cwd,
   only,
+  focusAgent,
   onFormOpen,
 }: {
   /// Where the terminal button opens. The selected session's directory where
@@ -582,6 +582,7 @@ export default function AccountsSettings({
   /// One server's installed agents and nothing else: the sign-in step of
   /// installing Carbon there, drawn inside a dialog rather than on the page.
   only?: ServerId;
+  focusAgent?: Harness;
   /// Told when a sign-in form opens and closes, so the install dialog can
   /// withhold Done while one agent's form is up.
   onFormOpen?: (open: boolean) => void;
@@ -592,10 +593,8 @@ export default function AccountsSettings({
   // which is the gate. Four child processes on every settings open, whichever
   // tab the reader wanted, is the cost the external-app scan next door is
   // deliberately not paying either.
-  // Which machine's accounts are drawn: the selected session's by default. A
-  // server other than the session's is asked in its own home directory.
-  const servers = useServers();
-  const [server, setServer] = useState<ServerId>(() => only ?? serverOfPath(cwd));
+  const hasPlan = useCloudPlan();
+  const server = only ?? LOCAL;
   const askIn = serverOfPath(cwd) === server ? cwd : "";
   const { agents, busy: agentsBusy, error, refresh: refreshAgents, addAccount, signOut } = useAgentAccounts(askIn, server);
   const github = useGithub(server);
@@ -690,32 +689,14 @@ export default function AccountsSettings({
         )}
       </SettingsHeaderAction>
 
-      {/* Above the server picker: it writes to every server, not the picked one. */}
-      {!signingIn && !only && <div className="settings-card settings-rows"><AgentRecordsRow /></div>}
-
-      {servers.length > 0 && !signingIn && !only && (
-        <ServerPicker
-          value={server}
-          options={[LOCAL, ...servers.map((s) => s.id)]}
-          onPick={(next) => {
-            setConfirming(null);
-            setServer(next);
-          }}
-        />
+      {hasPlan && !signingIn && !only && (
+        <div data-setting="Your connections" className="settings-card flex items-center justify-between gap-3 p-4 text-ui">
+          <div><h3 className="font-medium">Your connections</h3>
+            <p className="text-muted-foreground">Connect once for this Mac and Carbon Cloud. Other servers stay separate.</p></div>
+          <Button className="rounded-full transition-colors! active:scale-none!" size="sm" variant="outline" onClick={() => cloudDialog.emit({ connections: true })}>Manage connections</Button>
+        </div>
       )}
-
-      {!signingIn && !only && IS_MAC && "__TAURI_INTERNALS__" in window &&
-        (server === LOCAL || servers.some((s) => s.id === server && s.url.startsWith("cloud://") && s.status === "connected")) && (
-          <CloudConnections key={server} server={server} agents={agents} github={github.account}
-            onVerified={(target) => {
-              if (target === server) void refresh();
-              else {
-                setConfirming(null);
-                setServer(target);
-              }
-            }} />
-        )}
-
+      {!signingIn && !only && <div className="settings-card settings-rows"><AgentRecordsRow /></div>}
       {error && <p className="text-ui text-destructive">{error}</p>}
 
       {agents === null ? (
@@ -743,7 +724,7 @@ export default function AccountsSettings({
         />
       ) : (
         <div className={only ? "flex flex-col gap-5" : "settings-card settings-rows"}>
-        {agents.filter((agent) => supportsAgent(agent.harness, server) && (!only || agent.installed)).map((agent) => {
+        {agents.filter((agent) => supportsAgent(agent.harness, server) && (focusAgent ? agent.harness === focusAgent : !only || agent.installed)).map((agent) => {
           const on = only !== undefined || enabledAgents.includes(agent.harness);
           // pi's rows are the providers it is *configured* for, and its own
           // list is a seed rather than a catalogue — a name this build never
@@ -787,7 +768,10 @@ export default function AccountsSettings({
               </div>
 
               {!on ? null : !agent.installed ? (
-                <MissingAgent agent={agent} server={server} />
+                <>
+                  <MissingAgent agent={agent} server={server} />
+                  {focusAgent && <p className="text-xs text-muted-foreground">After installing, restart the local Carbon server to detect the new agent.</p>}
+                </>
               ) : (
                 <>
                   {agent.accounts.map((account) => {
@@ -863,7 +847,7 @@ export default function AccountsSettings({
         </div>
       )}
 
-      {!signingIn && (!only || github.account || github.error) && (
+      {!focusAgent && !signingIn && (!only || github.account || github.error) && (
         <div data-setting="GitHub" className={cn("flex flex-col gap-1.5", !only && "settings-card p-4")}>
           <div className="flex items-center gap-2">
             <GitHubIcon className="size-4 text-muted-foreground" />
@@ -959,12 +943,12 @@ function useGithub(server: ServerId) {
 
 /// Which machine the tab is about, drawn only once a remote server exists.
 export function ServerPicker({
-  label = "Accounts on",
+  label,
   value,
   options,
   onPick,
 }: {
-  label?: string;
+  label: string;
   value: ServerId;
   options: ServerId[];
   onPick: (server: ServerId) => void;

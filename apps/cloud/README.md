@@ -1,0 +1,136 @@
+# Carbon Cloud test service
+
+The private machine service runs on Node 24 with Postgres or SQLite. Run one machine service per database. The hosted collaboration preview uses a Cloudflare Worker and Postgres. The desktop switches to managed Cloud when built with `VITE_CARBON_CLOUD_URL`. Builds without it keep their current Boat integration. Local sessions work without a Cloud account.
+
+## Run without provider charges
+
+After workspace setup and `pnpm install` at the repository root, run the tests and start the demo. Both commands build the headless server with Cargo.
+
+```sh
+cd apps/cloud
+pnpm test
+pnpm demo
+```
+
+In a second terminal from the repository root, start the desktop frontend.
+
+```sh
+cd apps/desktop
+VITE_CARBON_CLOUD_URL=http://127.0.0.1:4719 pnpm dev
+```
+
+Open [the onboarding demo](http://localhost:1420/demo/workspace-cloud.html). After the welcome animation, click Get started. Choose Continue with Free to work locally or sign in with a test account. Set up your profile and take the tour, or skip those steps. For Cloud, choose a plan, name a workspace and confirm checkout in the new tab. You can also use an invite code to join an active workspace. Connect Anthropic with Use test connection, invite teammates as an owner and add a project. Both paths offer local agents, a default agent, a private project and an optional SSH server. Use the desktop app for these local actions. Setup starts no Cloud machines or tasks. After setup, open Carbon Cloud to create an Atom. Create a second machine to check that the first connection is reused. Invite a second account using a one-use code from Members. Use a separate window for the second account. Give the second member access to both a project and its Atom. Remove either grant to verify loss of access. Manage subscription under Billing simulates immediate cancellation.
+
+The demo uses Better Auth, an in-memory database, signed test events and a separate local `carbon-serve` per machine. Repositories are empty directories. A fixture answers in place of Claude Code. Closing the service discards the demo.
+
+For native development run `VITE_CARBON_CLOUD_URL=http://127.0.0.1:4719 pnpm tauri dev` in apps/desktop. Restart the service with `DESKTOP_ORIGIN=http://localhost:<dev port>` using the port printed by the Tauri shim. Open Profile menu → Carbon Cloud, Settings → Accounts, the machine picker or New Atom.
+
+## Run the hosted collaboration preview
+
+Use a dedicated empty Postgres database for testing. The Worker handles sign-in and collaboration even when the workspace owner's Mac is offline. Better Auth accounts, membership, invitations, settings, project grants, shared pages, canvas documents and simulated checkout state persist in Postgres. Existing local files stay on their original machines.
+
+This preview accepts email signups with a private preview code. It simulates checkout and blocks machine starts, model connections, agent edits and automation runs. Use test data. Email addresses are unverified. Never reuse this database for real compute.
+
+Create an owner-only, git-ignored `.env.test.local` in apps/cloud with just `DATABASE_URL`, `BETTER_AUTH_SECRET` and `PREVIEW_CODE`. Use a direct Postgres connection with certificate verification and two different random secrets. Keep these out of the desktop bundle. Configure Cloudflare credentials separately. Run migrations from Node once before deploying each schema change. Use the existing Wrangler installation in apps/web.
+
+```sh
+cd apps/cloud
+export BETTER_AUTH_URL=https://carbon-cloud-test.YOUR-SUBDOMAIN.workers.dev
+export DESKTOP_ORIGIN=http://localhost:1473
+node --env-file=.env.test.local migrate-preview.mjs
+../web/node_modules/.bin/wrangler deploy --secrets-file .env.test.local \
+  --var BETTER_AUTH_URL:"$BETTER_AUTH_URL" --var DESKTOP_ORIGIN:"$DESKTOP_ORIGIN"
+node --env-file=.env.test.local check-preview.mjs
+cd ../desktop
+CARBON_DEV_PORT=1473 VITE_CARBON_CLOUD_URL="$BETTER_AUTH_URL" pnpm dev
+```
+
+Open `/demo/workspace-cloud.html` at the desktop origin. Enter the preview code once when creating a test account. The smoke test creates two synthetic users, checks isolation and sharing, cancels the subscription and deletes its own workspace. It signs both accounts out. The user records remain in the test database.
+
+To run the entire API test suite against a disposable local Postgres cluster, set `CARBON_TEST_PG_SOCKET` to its absolute socket directory and set `PGPORT` before running `pnpm test`. The test role needs permission to create databases. Each test drops its own database at the end. Without the socket setting the suite uses SQLite.
+
+## Run Polar sandbox with real Boat
+
+**Boat and model providers bill real usage.** Keep this service private. Anyone who can reach the API can sign up and use sandbox payment details to start billable machines. Bind the reverse proxy to a trusted test network. Only the signed POST /polar route needs to be public for webhook delivery. Never pass provider secrets to Vite.
+
+1. Sign the service account into the Boat CLI. Check `boat limits --json`. Use a dedicated Carbon account and host. The service uses the CLI account under HOME and checks available sizes at startup.
+2. In [Polar sandbox](https://polar.sh/docs/integrate/sandbox) create three fixed monthly USD products. With a sandbox organization token in the environment, `node check-polar.mjs` finds or creates them, prints their IDs and verifies the prices on one checkout. Add `--checkout` to test Plus payment through http://127.0.0.1:4732 within four minutes. This creates a sandbox subscription. The check uses an isolated database.
+3. Subscribe a sandbox webhook to `customer.state_changed` at the service's /polar route. Configure the token for checkout, customer state and customer session access. Copy the sandbox webhook signing secret and product IDs into apps/cloud/.env.
+4. Fill in the remaining settings. Generate the Better Auth secret with `openssl rand -hex 32`. To enable social sign-in, register the callback paths `/api/auth/callback/github` and `/api/auth/callback/google` under BETTER_AUTH_URL. Use HTTPS beyond loopback.
+
+```dotenv
+BETTER_AUTH_URL=http://127.0.0.1:4719
+BETTER_AUTH_SECRET=
+DESKTOP_ORIGIN=http://localhost:1420
+POLAR_ACCESS_TOKEN=
+POLAR_WEBHOOK_SECRET=
+POLAR_PLUS_PRODUCT=
+POLAR_PRO_PRODUCT=
+POLAR_MAX_PRODUCT=
+GITHUB_CLIENT_ID=
+GITHUB_CLIENT_SECRET=
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+```
+
+Run `pnpm start` in apps/cloud. Use the same frontend command as the demo. Set `DATABASE_URL` to use a separate Postgres database. Without it this mode persists data in cloud.sqlite. The listener defaults to loopback. Only override `HOST` behind a private network boundary. It cannot load the demo checkout. To smoke-test a disposable real small VM with a simulated Anthropic response, run `node check-boat.mjs --bill-boat`. It stops, resumes and deletes the test machine. Inspect Boat usage after any interrupted test.
+
+## What access covers
+
+One Polar customer per workspace pays for unlimited members. The workspace owner manages billing, invitations and removals. A draft workspace only holds billing details until the service verifies an active subscription with Polar. The owner can refresh to recover a missed delivery. The browser return page never activates a plan.
+
+| Monthly plan | Weighted minutes | Compute at full use |
+| --- | ---: | ---: |
+| Plus · $20 | 30,000 | $9 |
+| Pro · $100 | 150,000 | $45 |
+| Max · $200 | 300,000 | $90 |
+
+At [Boat's published rates](https://docs.boat.dev/pricing), a 4 GB machine costs $0.018/hour. 8 GB and 16 GB consume 2× and 4× minutes. The estimate excludes storage, network, fees and other overhead. A start reserves at most 30 minutes of wall time, capped by the remaining pool and period. Stopping returns unused seconds. Boat also gets a TTL. Delete unused machines to remove their disks.
+
+- New local tasks start private. Access can publish a read-only transcript with messages, tool inputs and tool outputs. These may contain sensitive text. Files, model reasoning and remote control stay local. The desktop syncs while connected. Stop sharing in Machines removes the Cloud copy.
+- Cloud tasks and Atoms have their own access lists. Each Atom has its own machine and chat, including direct child tasks. Only the creator can share a task, Atom or project. Both grants must allow the viewer. Members with access can prompt, stop and resume the Atom. A project clones the selected GitHub repository on first start. Give access only to people who can read the entire checkout.
+- The composer shows minimum CPU and RAM. Plus offers 1/4, 2/8 and 4/16 at 1×, 2× and 4×. Pro adds 8/32 at 12×. Max lists 16/64 as unavailable until the fleet supports it. Boat supplies at least the advertised resources. The service checks plan and fleet capacity on creation and resume.
+- Project settings apply to new Cloud tasks. Personal setup runs before the first snapshot, then startup runs with the shared and personal environment on each start. A saved snapshot is private to the creator, project, branch, agent and size. Save setup again to rebuild. Personal HTTPS MCP servers use Carbon’s MCP catalog. The demo never executes setup or startup scripts on the host.
+- Everyone with access to a Cloud task or an Atom can direct its agent, read its chat and spend its creator's model budget. Use dedicated keys with spending limits. A reverse tunnel gives each machine a temporary credential for the chosen provider’s inference routes. GitHub access permits only the initial read of the selected repository. The machine never receives the original credentials.
+- Onboarding runs once per Carbon home, including on an existing installation. If you finished the shorter Cloud flow, Carbon offers the missing steps once. Skip onboarding dismisses them. Log out from the profile menu to end your Cloud session. The Mac app saves the session in Keychain for this service and Carbon home. Browser and other desktop sessions last for the window lifetime. Email/password signup has no verification in this test service. OAuth uses a single-use browser code tied to the initiating desktop. These are test accounts. Keep real projects and sensitive content out of the demo.
+
+## Shared work
+
+- Workspace Spaces and Design folders contain shared pages and canvases. Use Share a copy on an existing local page or canvas to publish a snapshot. Local attachments stay local. Shared pages reject stale writes. Shared canvases merge independent changes by layer ID and field. Incompatible edits report a conflict. The editor checks for changes every 1.5 seconds.
+- Shared canvases support documents up to 8 MB and exclude executable React layers. On the machine service, multiple authorized Atoms can propose edits to the same canvas. An agent request must fit the 16,000-character prompt including the document. Replies have 90 seconds to arrive.
+- Under Projects, the owner selects GitHub repositories and Linear teams. Only source identifiers and names are shared. All issues reads and edits each external tracker with the current member's own account. Workspace issues and assignments live in Carbon.
+- Workspace automations are available with compute. Choose a new private task or an existing Cloud Atom owned by the runner. Sharing a local schedule copies the instructions for review and leaves the original intact. The creator runs it by default. A different runner must accept first. Everyone can read the prompt and the last 20 runs. The daily limit counts starts, including manual runs, from midnight UTC. Completion follows the agent's turn result.
+
+## Workspace settings
+
+Open the profile menu to switch workspaces or open Workspace settings. General shows the workspace ID and sharing defaults for new projects and Atoms. Owners can rename a workspace, set defaults, issue and revoke invitations, remove members and manage billing. Each person can override the default before sharing. Projects and Cloud machines show only resources the current member can access. Usage shows shared weighted minutes for the current period.
+
+To leave, stop your machines and confirm the workspace name. Owners must cancel billing and wait for checkout and active machines to settle before confirming deletion. Deletion removes stopped machines for all members.
+
+## Connect once per provider
+
+Members with an active workspace plan can open Settings → Accounts → Manage connections in a managed build. Connect the provider once on the Mac that will use it. The service verifies the key and encrypts it in SQLite with AES-256-GCM. Keep BETTER_AUTH_SECRET stable and separate from the database backup. Losing it requires reconnecting each provider.
+
+| Connection | Carbon agents |
+| --- | --- |
+| Anthropic API key | Claude Code and pi |
+| OpenAI API key | Codex and pi |
+| xAI API key | Grok Build |
+| Mistral API key | Vibe |
+| Vercel AI Gateway key | fx |
+| GitHub App or fine-grained token | Repository clone |
+
+Use a GitHub token with read-only Contents access to selected repositories. For native device sign-in, set the public `VITE_CARBON_GITHUB_APP_CLIENT_ID` in the desktop build. Enable [device flow](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) for a GitHub App with the same permissions. This is separate from signing in to Carbon. Reconnect if the GitHub token expires.
+
+The desktop saves keys entered there in Mac Keychain. Sign-out disables them. Browser-only connections stay in Cloud. A refresh retires outdated local copies. Restart running local agents after a change. Cloud machines use the new key on the next request. Disconnecting stops the owner’s machines using that provider. Separately added servers keep independent logins.
+
+This test service supports the six built-in agents through the providers above. Local CLI subscriptions, other pi providers and custom ACP agents remain local. The service does not upload device sessions or refresh tokens.
+
+## Settings and reviews
+
+- The workspace owner can promote admins. Admins can invite teammates, revoke codes, remove ordinary members and view recent activity. Invite codes are single use. Optional email restrictions match the account email, which is unverified in the test service. Share codes privately.
+- The owner sets a prefix, states and labels for workspace issues. Existing issues must move off a state or label before it can be removed. GitHub and Linear use their own workflows.
+- A project can start empty. The creator can upload a folder copy after confirming the file list. Up to 2,000 files and 12 MiB are encrypted with the project configuration. Review the list for secrets. Members with project access can read the files on new Cloud tasks. Removing the copy leaves existing checkouts intact. Uploaded copies bypass snapshots.
+- PR reviews are off by default. A project creator with repository write access can enable automatic comments with their GitHub and model connections. The worker checks the latest 100 open PRs every two minutes. It skips drafts, bots and filtered PRs. Each scan starts at most one new private review task, subject to the project’s UTC daily limit and remaining machine minutes. Review input is limited to 13,000 characters from the first 100 file patches. A successful turn can post a comment only if the PR head still matches. Review history records the outcome. No approvals or change requests are submitted.
+- In the local demo, connect test GitHub and Anthropic accounts and enable reviews to simulate a PR. No GitHub traffic or paid machine is needed. The hosted preview has no compute worker. Run the preview migration before deploying a schema change.
+- Slack and Paper use the local Carbon MCP configuration. Slack needs a Slack MCP user token in an environment variable available to Carbon. Paper uses browser sign-in. These grants stay on the local device.

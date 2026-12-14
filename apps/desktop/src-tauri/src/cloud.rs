@@ -20,6 +20,25 @@ const ACCESS: &str = "Check your Cloud sign-in and available credits, then try a
 const PUSH: &str = "Push this branch to GitHub before starting Cloud.";
 const CLEANUP: &str = "Couldn’t delete the unused Cloud machine. Check your Cloud account.";
 
+/// Keep completion across dev port changes, separate from other Carbon homes.
+#[tauri::command]
+pub async fn cloud_onboarding_complete(finish: bool) -> Result<u8, String> {
+    let path = crate::store::get_home_app_dir()
+        .await
+        .map_err(|e| e.to_string())?
+        .join("cloud-onboarding-complete");
+    if finish {
+        tokio::fs::write(&path, b"2").await.map_err(|e| e.to_string())?;
+        return Ok(2);
+    }
+    match tokio::fs::read(path).await {
+        Ok(bytes) if bytes == b"2" => Ok(2),
+        Ok(_) => Ok(1),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 async fn cli() -> Result<Command, String> {
     let bin = binpath::resolve("boat")
         .await

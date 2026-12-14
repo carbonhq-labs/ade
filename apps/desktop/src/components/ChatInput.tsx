@@ -1,3 +1,4 @@
+import { useTaskPreferences } from "@/lib/taskPreferences";
 import {
   useContext,
   useEffect,
@@ -94,7 +95,7 @@ type ChatInputProps = {
   /// its paths described a second time.
   /// `delivery` says how a prompt sent mid-turn lands: Enter steers it into
   /// the turn, the `queue.send` chord holds it for after (#402).
-  onSend: (message: string, attachments: Attachment[], annotations: PendingAnnotation[], delivery: PromptDelivery) => void;
+  onSend: (message: string, attachments: Attachment[], annotations: PendingAnnotation[], delivery: PromptDelivery) => unknown;
   /// What the `/` picker offers. Empty until the backend's probe lands, and
   /// empty forever where the harness publishes none — fx, and Codex with no
   /// skills installed. A command typed by hand still works either way, since
@@ -770,6 +771,7 @@ export default function ChatInput({
   // prompt and pressing a button that was never going to work.
   const preparingAnnotations = annotations.some(a => a.preparing);
   const queueChord = useChord("queue.send");
+  const keys = useTaskPreferences();
   const canSend =
     !preparingAnnotations && !notice && !held && (message.trim().length > 0 || attachments.length > 0 || annotations.length > 0);
 
@@ -846,7 +848,7 @@ export default function ChatInput({
                   : held
                     ? held
                     : busy
-                      ? `Steer this turn${queueChord ? ` · ${formatChord(queueChord).join("")} queues it for after` : ""}`
+                      ? `Steer this turn${queueChord && keys.queueKey === "queue" ? ` · ${formatChord(queueChord).join("")} queues it for after` : ""}`
                       : "Send"}
               </TooltipContent>
             </Tooltip>
@@ -873,7 +875,7 @@ export default function ChatInput({
     // typed by hand counts the same as one picked.
     for (const name of usedCommands(trimmed, commands)) recordCommand(name);
 
-    onSend(trimmed, attachments, annotations, delivery);
+    if (onSend(trimmed, attachments, annotations, delivery) === false) return;
     if (draftKey && quote) setAtomReply(draftKey, null);
     setMessage("");
     // The box is empty, so the caret has nowhere else to be — and left where it
@@ -1232,23 +1234,18 @@ export default function ChatInput({
                     // Esc is not read here — it is the document listener's, so it
                     // works with the composer unfocused too.
 
-                    // The queue chord holds the prompt for after the turn. Read
-                    // here rather than bound on the document, since every mounted
-                    // composer would answer one there. Idle, it simply sends.
-                    // Not while a picker is open: half a `/` or `@` is no prompt.
-                    const pressed = !e.nativeEvent.isComposing && !(menuOpen && rowCount > 0) && chordFromKey(e);
-                    if (pressed && queueChord && sameChord(pressed, queueChord)) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      submit("queue");
-                      return;
-                    }
-
-                    // Shift+Enter is the only way to get a newline; plain Enter sends.
-                    if (e.key === "Enter" && plainEnter && !e.nativeEvent.isComposing) {
-                      if (!e.shiftKey) {
+                    const available = !e.nativeEvent.isComposing && !(menuOpen && rowCount > 0);
+                    const chord = available && chordFromKey(e);
+                    const queue = chord && queueChord && sameChord(chord, queueChord);
+                    const enter = available && e.key === "Enter" && plainEnter;
+                    const alt = available && busy && e.key === "Enter" && e.altKey && !e.shiftKey && !e.metaKey && !e.ctrlKey;
+                    if (queue || enter || alt) {
+                      const action = queue ? (busy ? keys.queueKey : "queue") : alt ? keys.altEnter :
+                        e.shiftKey ? "newline" : busy ? keys.enter : "steer";
+                      if (queue) e.stopPropagation();
+                      if (action !== "newline") {
                         e.preventDefault();
-                        submit();
+                        submit(action);
                         return;
                       }
 

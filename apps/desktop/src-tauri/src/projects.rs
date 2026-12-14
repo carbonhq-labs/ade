@@ -682,6 +682,7 @@ fn repo_name(slug: &str) -> Option<&str> {
 async fn clone(slug: &str, dir: &Path, sink: &Sink) -> Result<(), String> {
     let bin = binpath::gh().await.ok_or(github::NO_CLI)?;
     let mut command = binpath::command(bin);
+    crate::provider_connections::configure(&mut command, None).await;
     let mut child = command
         .args(["repo", "clone", slug])
         .arg(dir)

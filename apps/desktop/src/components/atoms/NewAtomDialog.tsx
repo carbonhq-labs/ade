@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { useAgentAvailability } from "@/hooks/useAgentAvailability";
 import { useBoardOverview } from "@/hooks/useBoard";
 import { acpLabel } from "@/lib/acpAgents";
+import { cloudDialog, managedCloud } from "@/lib/workspaceCloud";
 import { LOCAL } from "@/lib/transport";
 import type { Harness } from "@/types/events";
 import AtomAppearance from "./AtomAppearance";
@@ -111,6 +112,10 @@ export default function NewAtomDialog({ act, harness, agents, onClose, onCreated
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
+              {managedCloud && <Button type="button" variant="outline" onClick={() => {
+                onClose();
+                cloudDialog.emit({ kind: "atom", name: name.trim() });
+              }}>Create in Carbon Cloud</Button>}
               {notice && <p role="note" className="text-ui text-muted-foreground">{notice}</p>}
             </fieldset>
           )}

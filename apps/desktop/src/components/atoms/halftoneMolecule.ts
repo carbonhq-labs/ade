@@ -35,7 +35,7 @@ function bondWalk(bonds: readonly (readonly [number, number])[], root: number) {
 }
 
 /** Trace the visible surface at each print dot. Bonds and spheres share a depth buffer. */
-export function halftoneMolecule(look: AtomLook, size: number, color?: string, dark = false) {
+export function moleculeSurface(look: AtomLook, size: number) {
   const model = MODELS[look];
   const basePitch = ["carbon", "spindle", "octa"].includes(look) ? 0.9 : -0.34;
   const colored = model.points.map((_, i) => model.cores.includes(i));
@@ -49,13 +49,6 @@ export function halftoneMolecule(look: AtomLook, size: number, color?: string, d
 
   const root = model.cores[0];
   const walk = bondWalk(model.bonds, root);
-  const baseInks = [dark ? "#f3f3f2" : "#0c0c0d", color ?? model.color];
-  const palette = [...baseInks];
-  for (let level = 1; level <= LAMP_STEPS; level++) {
-    for (const ink of baseInks) {
-      palette.push(`color-mix(in srgb, ${ink}, #ffbd38 ${100 * level / LAMP_STEPS}%)`);
-    }
-  }
   let foldAmount = 0;
   let lamp: Point | undefined;
   let brightness = 0;
@@ -135,7 +128,16 @@ export function halftoneMolecule(look: AtomLook, size: number, color?: string, d
       });
   }
 
-  return (ctx: CanvasRenderingContext2D, pose: Orientation, fold: number, signal: number, signalAge: number) => {
+  function visitInk(ink: number, width: number, dot: (x: number, y: number, radius: number) => void) {
+    const cell = width / grid;
+    for (let i = 0; i < depth.length; i++) {
+      if (depth[i] === -Infinity || inks[i] !== ink) continue;
+      const row = Math.floor(i / grid);
+      dot((i % grid + 0.5 + (row % 2) / 2) * cell, (row + 0.5) * cell, dots[i] * cell);
+    }
+  }
+
+  return (pose: Orientation, fold = 0, signal = 0, signalAge = 0) => {
     const yaw = pose.yaw + 0.3, pitch = basePitch + pose.pitch, roll = -0.7 + pose.roll;
     const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
     const cr = Math.cos(roll), sr = Math.sin(roll), ch = Math.cos(0.55), sh = Math.sin(0.55);
@@ -166,19 +168,32 @@ export function halftoneMolecule(look: AtomLook, size: number, color?: string, d
         a === root ? lower : upper, b === root ? lower : upper, colored[a], colored[b]);
     }
 
-    const cell = ctx.canvas.width / grid;
-    for (let ink = 0; ink < (lamp ? palette.length : 2); ink++) {
+    return visitInk;
+  };
+}
+
+export function halftoneMolecule(look: AtomLook, size: number, color?: string, dark = false) {
+  const project = moleculeSurface(look, size);
+  const model = MODELS[look];
+  const baseInks = [dark ? "#f3f3f2" : "#0c0c0d", color ?? model.color];
+  const palette = [...baseInks];
+  for (let level = 1; level <= LAMP_STEPS; level++) {
+    for (const ink of baseInks) {
+      palette.push(`color-mix(in srgb, ${ink}, #ffbd38 ${100 * level / LAMP_STEPS}%)`);
+    }
+  }
+
+  return (ctx: CanvasRenderingContext2D, pose: Orientation, fold: number, signal: number, signalAge: number) => {
+    const visitInk = project(pose, fold, signal, signalAge);
+    for (let ink = 0; ink < (signal ? palette.length : 2); ink++) {
       ctx.fillStyle = ink === 0 && fold
         ? `color-mix(in srgb, ${baseInks[0]}, ${baseInks[1]} ${fold * 100}%)`
         : palette[ink];
       ctx.beginPath();
-      for (let i = 0; i < depth.length; i++) {
-        if (depth[i] === -Infinity || inks[i] !== ink) continue;
-        const row = Math.floor(i / grid), r = dots[i] * cell;
-        const x = (i % grid + 0.5 + (row % 2) / 2) * cell, y = (row + 0.5) * cell;
+      visitInk(ink, ctx.canvas.width, (x, y, r) => {
         ctx.moveTo(x + r, y);
         ctx.arc(x, y, r, 0, Math.PI * 2);
-      }
+      });
       ctx.fill();
     }
   };

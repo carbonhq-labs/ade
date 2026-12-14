@@ -1,3 +1,4 @@
+import { organization } from "@/lib/taskOptions";
 import { LOCAL_MACHINE } from "@/lib/platform";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Folder, Laptop, Server } from "lucide-react";
@@ -25,6 +26,7 @@ export function SessionCard({
   /// A remote server's name; `null` is this Mac.
   server: string | null;
 }) {
+  const labels = organization()[item.sessionId];
   return (
     <div className="flex flex-col py-1">
       <div className="flex min-h-7 items-center gap-2 px-3 text-ui">
@@ -49,6 +51,10 @@ export function SessionCard({
           {project ? project.name : basename(splitPath(item.projectPath).path)}
         </span>
       </div>
+      {labels && <div className="flex flex-wrap gap-1 px-3 text-xs text-muted-foreground">
+        {labels.folders.map(name => <span key={name} className="flex items-center gap-1"><Folder className="size-3" />{name}</span>)}
+        {labels.tags.map(name => <span key={"tag-" + name}>#{name}</span>)}
+      </div>}
     </div>
   );
 }

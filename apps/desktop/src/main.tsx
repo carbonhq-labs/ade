@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import "streamdown/styles.css";
 import App from "./App";
+import FirstLaunch from "@/components/onboarding/FirstLaunch";
 import CrashScreen from "@/components/CrashScreen";
 import { trackActiveDay } from "@/lib/analytics";
 import { onFocusChange } from "@/lib/focus";
@@ -44,7 +45,7 @@ window.addEventListener("keydown", (e) => {
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <CrashScreen>
-      <App />
+      <FirstLaunch><App /></FirstLaunch>
     </CrashScreen>
   </React.StrictMode>,
 );

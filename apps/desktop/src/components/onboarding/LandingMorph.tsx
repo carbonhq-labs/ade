@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import render from "html2canvas-pro";
-import { ease, mix } from "./intro";
+import { ease, mix } from "@/components/onboarding/intro";
 
 type Dot = { x: number; y: number; radius: number };
 

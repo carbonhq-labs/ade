@@ -54,6 +54,7 @@ export type ComposerToolbarProps = {
   permissionMode: ApprovalPolicy;
   onPermissionModeChange: (mode: ApprovalPolicy) => void;
 
+  managed?: import("@/lib/taskOptions").Destination;
   cloud?: CloudPicker;
   destinationAbove?: boolean;
   existingCheckout?: string;
@@ -130,7 +131,7 @@ export default function ComposerToolbar({
   loadingModels,
   permissionMode,
   onPermissionModeChange,
-  cloud,
+  cloud, managed,
   destinationAbove,
   existingCheckout,
   projectPicker,
@@ -213,7 +214,7 @@ export default function ComposerToolbar({
 
       {isNewSession && !destinationAbove && (projectPicker ?? (
         <ProjectSelector
-          cloud={cloud}
+          cloud={cloud} managed={managed}
           projects={projects}
           value={projectPath}
           onSelect={onSelectProject}
@@ -239,7 +240,7 @@ export default function ComposerToolbar({
         />
       )}
 
-      {isNewSession && !destinationAbove && projectPath && !cloud?.state && (
+      {isNewSession && !destinationAbove && projectPath && !cloud?.state && !managed?.active && (
         <div className="relative flex items-center">
           {existingCheckout && <span className="max-w-32 truncate text-ui text-muted-foreground">{existingCheckout}</span>}
           <WorktreeMenu

@@ -448,6 +448,34 @@ pub fn auth_options(harness: Harness, provider: Option<&str>) -> Vec<AuthOption>
 }
 
 async fn probe(harness: Harness, cwd: &str) -> anyhow::Result<Vec<Account>> {
+    let connected = crate::provider_connections::connected(harness).await;
+    if !connected.is_empty() {
+        let mut rows = Vec::new();
+        if matches!(harness, Harness::Pi | Harness::Fx) {
+            rows = if harness == Harness::Pi { pi(cwd).await } else { fx(cwd).await }.unwrap_or_default();
+        }
+        for id in connected {
+            let (provider, label) = match id {
+                "openai" => ("openai", "OpenAI"),
+                "anthropic" => ("anthropic", "Anthropic"),
+                "mistral" => ("mistral", "Mistral"),
+                "xai" => ("xai", "xAI"),
+                "vercel" => ("vercel-ai-gateway", "Vercel AI Gateway"),
+                _ => continue,
+            };
+            rows.retain(|a| a.provider.as_deref() != Some(provider));
+            rows.push(Account {
+                provider: matches!(harness, Harness::Pi | Harness::Fx).then(|| provider.to_string()),
+                label: label.to_string(),
+                state: AccountState::LoggedIn,
+                detail: Some("Managed in Your connections".into()),
+                auth_type: Some("API key".into()),
+                can_sign_out: false,
+                can_change_method: false,
+            });
+        }
+        return Ok(rows);
+    }
     match harness {
         Harness::ClaudeCode => claude(cwd).await,
         Harness::Codex => codex(cwd).await,

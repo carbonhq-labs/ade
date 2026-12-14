@@ -1,0 +1,10 @@
+{
+  "name": "carbon-cloud-test",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-11-25",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "minify": true,
+  "observability": { "enabled": false }
+}

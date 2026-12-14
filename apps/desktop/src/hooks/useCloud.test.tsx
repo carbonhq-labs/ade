@@ -8,6 +8,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import CloudSetup from "@/components/composer/CloudSetup";
 import ProjectSelector from "@/components/composer/ProjectSelector";
 
+vi.hoisted(() => vi.stubEnv("VITE_CARBON_CLOUD_URL", ""));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...await original<typeof import("@tauri-apps/api/core")>(),

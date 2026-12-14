@@ -19,6 +19,7 @@ macro_rules! fail {
 }
 
 pub mod accounts;
+mod provider_connections;
 pub mod message_edit;
 pub mod subscription_usage;
 pub mod agent_updates;
@@ -1117,8 +1118,15 @@ pub fn run() {
             // the two lists together.
             servers::list_servers,
             servers::local_server,
+            cloud::cloud_onboarding_complete,
+            #[cfg(target_os = "macos")]
+            provider_connections::mac_cloud_session,
             cloud::prepare_cloud,
             cloud::discard_cloud,
+            #[cfg(target_os = "macos")]
+            provider_connections::mac_provider_connection,
+            #[cfg(target_os = "macos")]
+            provider_connections::github_device_login,
             cloud::logins::cloud_login_settings,
             cloud::logins::set_cloud_login_enabled,
             #[cfg(target_os = "macos")]

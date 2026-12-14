@@ -1,5 +1,6 @@
 import startUrl from "@/assets/dictate-start.wav";
 import stopUrl from "@/assets/dictate-stop.wav";
+import { readLocalStorage } from "@/hooks/useLocalStorage";
 import { soundsOn } from "@/lib/soundPref";
 
 const clips = new Map<string, HTMLAudioElement>();
@@ -45,7 +46,40 @@ export function playCelebration() {
 /// carries with the eyes anywhere on screen. Silent when the window is in the
 /// background, since the desktop notification makes its own noise there.
 export function playNotification() {
-  play("/notification.wav");
+  play(customTone?.data ?? "/notification.wav");
+}
+
+const toneKey = "carbon.notificationSound";
+type Tone = { name: string; data: string };
+let customTone = readLocalStorage<Tone | null>(toneKey, null);
+if (!customTone?.data?.startsWith("data:audio/")) customTone = null;
+export const toneName = () => customTone?.name;
+
+export async function changeNotificationSound(file?: File) {
+  let next: Tone | null = null;
+  if (file) {
+    if (file.size > 2 * 1024 * 1024 || !file.type.startsWith("audio/")) throw new Error("Choose an audio file under 2 MB.");
+    const data = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error("Couldn’t open this clip."));
+      reader.readAsDataURL(file);
+    });
+    const audio = new Audio();
+    await new Promise<void>((resolve, reject) => {
+      audio.onloadedmetadata = () => resolve();
+      audio.onerror = () => reject(new Error("Choose a supported audio format."));
+      audio.src = data;
+    });
+    next = { data, name: file.name };
+  }
+  if (next) localStorage.setItem(toneKey, JSON.stringify(next));
+  else localStorage.removeItem(toneKey);
+  if (customTone) {
+    clips.get(customTone.data)?.pause();
+    clips.delete(customTone.data);
+  }
+  customTone = next;
 }
 
 /// The two ends of a dictation: Handy's own marimba pair (MIT, see

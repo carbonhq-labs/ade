@@ -47,6 +47,7 @@ pub async fn ask(cwd: Option<&str>, method: &str, params: Value) -> Result<Value
         // Belt to the kill's braces: it covers this whole future being dropped,
         // which the explicit kill below cannot, since it never runs then.
         .kill_on_drop(true);
+    crate::provider_connections::configure(&mut command, Some(crate::harness::Harness::Codex)).await;
     let (mut child, _process_tree) = crate::local_servers::ProcessTree::spawn_agent(&mut command)
         .with_context(|| format!("couldn't start codex to ask it {method}"))?;
 

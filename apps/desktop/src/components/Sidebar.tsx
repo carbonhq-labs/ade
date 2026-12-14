@@ -95,6 +95,7 @@ export const SEARCH_INPUT_ID = "sidebar-search";
 const CLOSED_PROJECTS_KEY = "ade.closedProjects";
 
 type SidebarProps = {
+  cloudTasks?: React.ReactNode;
   // Already scoped to the space and to `search` by the caller, so the list and
   // the ⌘⇧↑/↓ walk step through exactly the same rows.
   items: SessionIndexItem[];
@@ -310,6 +311,7 @@ const FOLD_IN_MS = 340;
 const FOLD_OUT_MS = 260;
 
 export default function Sidebar({
+  cloudTasks,
   items,
   search,
   onSearchChange,
@@ -783,7 +785,8 @@ export default function Sidebar({
           noGutter ? "pr-2" : "pr-0",
         )}
       >
-        {rows.every((r) => !r) ? (
+        {!draftsShown && !archivedShown && cloudTasks}
+        {rows.every((r) => !r) ? cloudTasks && !draftsShown && !archivedShown ? null : (
           <p className="px-2 py-6 text-ui text-muted-foreground">{emptyText}</p>
         ) : (
           rows
