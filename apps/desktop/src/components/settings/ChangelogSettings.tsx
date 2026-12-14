@@ -154,7 +154,7 @@ export default function ChangelogSettings({ channel }: { channel: UpdateChannel 
 
   if (failed)
     return (
-      <div className="flex items-center gap-3 text-ui text-muted-foreground">
+      <div className="settings-card flex items-center gap-3 p-4 text-ui text-muted-foreground">
         Couldn't load the changelog.
         <Button variant="outline" size="sm" onClick={load}>
           Try again
@@ -164,11 +164,11 @@ export default function ChangelogSettings({ channel }: { channel: UpdateChannel 
   if (!releases) return <Spinner className="size-4 text-muted-foreground" />;
 
   return (
-    <div className="flex flex-col gap-10">
+    <div className="settings-stack">
       {forChannel(releases, channel)
         .filter((r) => r.sections.length > 0)
         .map((r) => (
-          <article key={r.version} className="flex flex-col gap-4">
+          <article key={r.version} className="settings-section">
             <header className="flex items-baseline gap-2 text-ui">
               <h2 className="font-medium text-foreground">{r.version}</h2>
               {r.date && (
@@ -177,6 +177,7 @@ export default function ChangelogSettings({ channel }: { channel: UpdateChannel 
                 </time>
               )}
             </header>
+            <div className="settings-card settings-rows">
             {r.sections.map((s) => {
               const { label, Icon, color } = CATEGORY[s.kind];
               return (
@@ -203,6 +204,7 @@ export default function ChangelogSettings({ channel }: { channel: UpdateChannel 
                 </ul>
               </section>
             )}
+            </div>
           </article>
         ))}
     </div>

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { CheckOutline18, ChevronDownOutline18, DownloadOutline18, ExternalLinkOutline18, Trash2Outline18, XmarkOutline18 } from "@/components/icons/nucleo";
 
+import SettingRow from "./SettingRow";
 import { ConfirmOrKeep } from "@/components/settings/InRowConfirm";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -133,9 +134,9 @@ function ModelRow({
           : undefined
       }
       className={cn(
-        "flex flex-col gap-2 rounded-lg border p-3 transition-colors",
+        "flex flex-col gap-2 p-3",
         "focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-        selected ? "border-ring bg-muted/40" : "border-border",
+        selected && "bg-muted/40",
         pickable && "cursor-pointer hover:bg-muted/30",
       )}
     >
@@ -305,20 +306,20 @@ export default function TranscriptionSettings({
     selectedDevice === SYSTEM_DEFAULT ? "System default" : selectedDevice;
 
   return (
-    <div className="flex flex-col gap-7">
-      <section className="flex flex-col gap-4">
-        <div className="flex flex-col gap-1">
-          <h2 className="text-ui font-medium text-foreground">Model</h2>
+    <div className="settings-stack">
+      <section className="settings-section">
+        <header data-setting="Model" className="flex flex-col gap-1">
+          <h2>Model</h2>
           {/* The one thing worth saying here, and the reason the download is
               worth its size: nothing is sent anywhere. */}
           <p className="text-ui text-muted-foreground">
             Transcription runs on {LOCAL_MACHINE_LOWER}. Audio never leaves it.
           </p>
-        </div>
+        </header>
 
         {/* The list is a single choice, so it says so — that is also what makes
             arrow keys move between rows rather than tab. */}
-        <div role="radiogroup" aria-label="Transcription model" className="flex flex-col gap-2">
+        <div role="radiogroup" aria-label="Transcription model" className="settings-card settings-list">
           {status.models.map((model) => (
             <ModelRow
               key={model.id}
@@ -351,18 +352,15 @@ export default function TranscriptionSettings({
         </div>
       </section>
 
-      <section className="flex flex-col gap-4">
-        <h2 className="text-ui font-medium text-foreground">Input</h2>
-
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center justify-between gap-4">
-            <label className="text-ui font-medium" id="transcription-device">
-              Microphone
-            </label>
-
+      <section className="settings-section" data-setting="Input">
+        <h2>Input</h2>
+        <div className="settings-card settings-rows">
+          <SettingRow label="Microphone" id="transcription-device"
+            description={!status.devices.length && "No microphone was found."}>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
+                  id="transcription-device"
                   type="button"
                   size="sm"
                   variant="ghost"
@@ -390,33 +388,11 @@ export default function TranscriptionSettings({
                 </DropdownMenuRadioGroup>
               </DropdownMenuContent>
             </DropdownMenu>
-          </div>
-
-          {status.devices.length === 0 && (
-            <p className="text-ui text-muted-foreground">No microphone was found.</p>
-          )}
-        </div>
-
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center justify-between gap-4">
-            <label className="text-ui font-medium" htmlFor="transcription-mute">
-              Mute while recording
-            </label>
-
-            <Switch
-              id="transcription-mute"
-              checked={status.muteWhileRecording}
-              onCheckedChange={onSetMute}
-            />
-          </div>
-
-          {/* Two sentences doing two jobs: why it is on by default, and that
-              the machine is not left silent. Without the second the switch
-              reads as something the reader has to undo themselves. */}
-          <p className="text-ui text-muted-foreground">
-            Keeps whatever is playing out of the transcript. Unmuted automatically when
-            recording stops.
-          </p>
+          </SettingRow>
+          <SettingRow label="Mute while recording" id="transcription-mute"
+            description="Keeps other audio out of the transcript. Audio unmutes when recording stops.">
+            <Switch id="transcription-mute" checked={status.muteWhileRecording} onCheckedChange={onSetMute} />
+          </SettingRow>
         </div>
       </section>
     </div>

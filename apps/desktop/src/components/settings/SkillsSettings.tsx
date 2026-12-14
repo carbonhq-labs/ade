@@ -113,7 +113,7 @@ export default function SkillsSettings({ focus, onFocused }: {
   };
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="settings-stack">
       <SettingsHeaderAction>
         {mode ? (
           <Button variant="ghost" size="icon-sm" aria-label="Back" className="-order-1" onClick={() => setMode(null)}>
@@ -121,11 +121,11 @@ export default function SkillsSettings({ focus, onFocused }: {
           </Button>
         ) : (
           <>
-            <Button variant="ghost" size="sm" className="ml-auto" disabled={!targets.length} onClick={() => void pickFolder()}>
+            <Button data-setting="Import" variant="ghost" size="sm" className="ml-auto" disabled={!targets.length} onClick={() => void pickFolder()}>
               <FolderImportOutline18 className="size-3.5" />
               Import
             </Button>
-            <Button variant="secondary" size="sm" disabled={!targets.length} onClick={() => setMode({ kind: "new" })}>
+            <Button data-setting="New skill" variant="secondary" size="sm" disabled={!targets.length} onClick={() => setMode({ kind: "new" })}>
               <PlusOutline12 className="size-3" />
               New skill
             </Button>
@@ -172,12 +172,12 @@ export default function SkillsSettings({ focus, onFocused }: {
           Reading skill folders&hellip;
         </div>
       ) : groups.length === 0 ? (
-        <p className="text-ui text-muted-foreground">No skills yet. Make one, or import a folder holding a SKILL.md.</p>
+        <p className="settings-card p-4 text-ui text-muted-foreground">No skills yet. Make one, or import a folder holding a SKILL.md.</p>
       ) : (
         groups.map((root) => {
           const { title, detail } = rootTitle(root);
           return (
-            <section key={root.id} className="flex flex-col gap-1">
+            <section key={root.id} className="settings-card settings-source flex flex-col gap-1">
               <GroupHeader
                 icon={
                   root.writable && !root.project ? (
@@ -408,7 +408,7 @@ function SkillForm({
 
   return (
     <form
-      className="@container flex flex-col gap-3 rounded-xl border border-border/60 p-3"
+      className="settings-card @container flex flex-col gap-3 p-4"
       onSubmit={(e) => {
         e.preventDefault();
         if (locked || !ready || saving) return;
@@ -526,7 +526,7 @@ function ImportForm({
 
   return (
     <form
-      className="@container flex flex-col gap-3 rounded-xl border border-border/60 p-3"
+      className="settings-card @container flex flex-col gap-3 p-4"
       onSubmit={(e) => {
         e.preventDefault();
         if (!target || saving) return;

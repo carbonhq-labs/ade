@@ -1,6 +1,7 @@
-import { ChevronRight, CircleUserRound, Settings } from "lucide-react";
+import { Check, CircleUserRound, Paintbrush, Server, Settings } from "lucide-react";
 
 import ProfileAvatar from "@/components/profile/ProfileAvatar";
+import type { SettingsTab } from "@/components/SettingsPage";
 import ShortcutKeys from "@/components/ShortcutKeys";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,18 +14,25 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { UserProfile } from "@/lib/userProfile";
 import { cn } from "@/lib/utils";
+import "@/components/composer/workspace.css";
 
 export function UserAvatar({ profile, className }: { profile: UserProfile; className?: string }) {
   return <ProfileAvatar name={profile.name} avatar={profile.avatar} className={className} />;
 }
 
+const sections = [
+  { tab: "appearance", label: "Personalization", Icon: Paintbrush },
+  { tab: "servers", label: "Servers", Icon: Server },
+] as const;
+
 export default function ProfileMenu({ profile, current, onOpen, onProfile, onSettings }: {
   profile: UserProfile;
-  current?: "profile" | "settings";
+  current?: "profile" | SettingsTab;
   onOpen?: () => void;
   onProfile: () => void;
-  onSettings: () => void;
+  onSettings: (tab?: SettingsTab) => void;
 }) {
+  const otherSettings = current && current !== "profile" && !sections.some(({ tab }) => tab === current);
   return (
     <DropdownMenu onOpenChange={open => { if (open) onOpen?.(); }}>
       <Tooltip>
@@ -40,26 +48,24 @@ export default function ProfileMenu({ profile, current, onOpen, onProfile, onSet
         <TooltipContent side="right">Profile menu</TooltipContent>
       </Tooltip>
       <DropdownMenuContent side="right" align="end" sideOffset={8} collisionPadding={8}
-        className="w-56 p-1.5" aria-label="Profile menu">
-        <DropdownMenuItem textValue="Profile" onSelect={onProfile} aria-current={current === "profile" ? "page" : undefined}
-          className="gap-2.5 px-2 py-2">
-          <UserAvatar profile={profile} className="size-7 text-[11px]" />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate font-medium">{profile.name || "Your profile"}</span>
-            <span className="block text-xs text-muted-foreground">Personal profile</span>
-          </span>
-          <ChevronRight className="size-3.5 text-muted-foreground" />
+        className="workspace-menu w-56" aria-label="Profile menu">
+        <DropdownMenuItem onSelect={onProfile} aria-current={current === "profile" ? "page" : undefined}>
+          <CircleUserRound />
+          Profile
+          {current === "profile" && <Check className="ml-auto" />}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={onProfile} className="gap-2.5 px-2 py-1.5">
-          <CircleUserRound strokeWidth={1.6} />
-          Profile
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={onSettings} aria-current={current === "settings" ? "page" : undefined}
-          className="gap-2.5 px-2 py-1.5">
-          <Settings strokeWidth={1.6} />
+        {sections.map(({ tab, label, Icon }) => (
+          <DropdownMenuItem key={tab} onSelect={() => onSettings(tab)} aria-current={current === tab ? "page" : undefined}>
+            <Icon />
+            {label}
+            {current === tab && <Check className="ml-auto" />}
+          </DropdownMenuItem>
+        ))}
+        <DropdownMenuItem className="py-0.5" onSelect={() => onSettings()} aria-current={otherSettings ? "page" : undefined}>
+          <Settings />
           Settings
-          <span className="ml-auto"><ShortcutKeys ids={["settings"]} /></span>
+          <ShortcutKeys ids={["settings"]} className="ml-auto" />
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

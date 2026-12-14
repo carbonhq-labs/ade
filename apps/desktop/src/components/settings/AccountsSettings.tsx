@@ -632,7 +632,7 @@ export default function AccountsSettings({
   }, [formOpen, onFormOpen]);
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className={only ? "flex flex-col gap-5" : "settings-stack"}>
       {/* No preamble about the logins. A paragraph here explained *Carbon's*
           constraints — which CLI can be driven headlessly and which cannot — to
           a reader who came to see which account they are on. Both facts are
@@ -691,7 +691,7 @@ export default function AccountsSettings({
       </SettingsHeaderAction>
 
       {/* Above the server picker: it writes to every server, not the picked one. */}
-      {!signingIn && !only && <AgentRecordsRow />}
+      {!signingIn && !only && <div className="settings-card settings-rows"><AgentRecordsRow /></div>}
 
       {servers.length > 0 && !signingIn && !only && (
         <ServerPicker
@@ -742,7 +742,8 @@ export default function AccountsSettings({
           onDone={() => setSigningIn(null)}
         />
       ) : (
-        agents.filter((agent) => supportsAgent(agent.harness, server) && (!only || agent.installed)).map((agent) => {
+        <div className={only ? "flex flex-col gap-5" : "settings-card settings-rows"}>
+        {agents.filter((agent) => supportsAgent(agent.harness, server) && (!only || agent.installed)).map((agent) => {
           const on = only !== undefined || enabledAgents.includes(agent.harness);
           // pi's rows are the providers it is *configured* for, and its own
           // list is a seed rather than a catalogue — a name this build never
@@ -858,11 +859,12 @@ export default function AccountsSettings({
               )}
             </div>
           );
-        })
+        })}
+        </div>
       )}
 
       {!signingIn && (!only || github.account || github.error) && (
-        <div className="flex flex-col gap-1.5">
+        <div data-setting="GitHub" className={cn("flex flex-col gap-1.5", !only && "settings-card p-4")}>
           <div className="flex items-center gap-2">
             <GitHubIcon className="size-4 text-muted-foreground" />
             <span className="text-ui font-medium">GitHub</span>

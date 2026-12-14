@@ -48,11 +48,12 @@ export default function HandoffSettings() {
     <>
       <RowPicture config={config} />
 
-      <section className="flex flex-col gap-3">
-        <div ref={drag.list} className="flex flex-col gap-1.5">
+      <section className="settings-section" data-setting="Quick actions">
+        <h2>Quick actions</h2>
+        <div ref={drag.list} className="settings-card settings-list">
           {drag.shown.map((entry, i) =>
             entry.kind === "builtin" ? (
-              <div key={entry.id} {...drag.row(i, "gap-4 py-2 pr-3 pl-1.5")}>
+              <div key={entry.id} data-setting={builtinHandoff(entry.id).label} {...drag.row(i, "gap-4 py-2 pr-3 pl-1.5")}>
                 <BuiltinRow
                   id={entry.id}
                   on={entry.on}
@@ -61,7 +62,7 @@ export default function HandoffSettings() {
                 />
               </div>
             ) : (
-              <div key={entry.id} {...drag.row(i, "group items-start gap-2 py-2.5 pr-3 pl-1.5")}>
+              <div key={entry.id} {...drag.row(i, "group flex-wrap items-start gap-2 py-2.5 pr-3 pl-1.5")}>
                 <CustomRow
                   button={entry}
                   focus={entry.id === added}
@@ -81,6 +82,7 @@ export default function HandoffSettings() {
         </div>
         <div>
           <Button
+            data-setting="Add button"
             variant="outline"
             size="sm"
             onClick={() => {
@@ -122,7 +124,7 @@ function RowPicture({ config }: { config: HandoffConfig }) {
           edge, and clearing its top by the reserve. */}
       <div className="relative flex h-7 gap-1 overflow-hidden px-3">
         {buttons.map(({ key, label, Icon }) => (
-          <Button key={key} type="button" size="sm" variant="secondary" tabIndex={-1} className="max-w-48">
+          <Button key={key} type="button" size="sm" variant="secondary" tabIndex={-1} className="max-w-48 rounded-full">
             <Icon className="size-3.5" strokeWidth={1.5} />
             <span className="truncate">{label}</span>
           </Button>
@@ -137,8 +139,8 @@ function RowPicture({ config }: { config: HandoffConfig }) {
         )}
       </div>
       {/* The composer as it sits with one line in it: send on the same line. */}
-      <div className="flex h-11 items-center justify-end rounded-2xl border border-edge-surface bg-composer px-2 shadow-(--shadow-surface)">
-        <span className="flex size-7 items-center justify-center rounded-full bg-primary text-primary-foreground">
+      <div className="flex h-11 items-center justify-end rounded-[1.375rem] border border-border bg-composer px-2 shadow-(--shadow-surface)">
+        <span className="flex size-7 items-center justify-center rounded-full bg-foreground text-background">
           <ArrowUpOutline18 className="size-4" />
         </span>
       </div>
@@ -229,7 +231,7 @@ function CustomRow({
           />
         </div>
       </div>
-      <div className="relative flex min-w-0 flex-1 flex-col gap-1.5">
+      <div className="relative flex min-w-40 flex-1 flex-col gap-1.5">
         <label htmlFor={promptId} className="flex h-6 items-center text-ui text-muted-foreground">
           Prompt
         </label>
