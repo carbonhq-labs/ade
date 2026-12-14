@@ -19,7 +19,7 @@ export type TaskOptions = {
   tags?: string[];
 };
 
-export type Destination = { projectName?: string; pick?: (id: string) => void; active: boolean; select: (active: boolean) => void };
+export type Destination = { projectName?: string; repo?: string; pick?: (id: string) => void; active: boolean; select: (active: boolean) => void };
 
 export function sizeAllowed(w: Pick<Workspace, "plan">, size: Overview["sizes"][number]) {
   const ranks = ["plus", "pro", "max"];

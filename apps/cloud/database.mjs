@@ -12,7 +12,17 @@ export function database(file, databaseUrl) {
     }
   }
   const db = postgres ? new pg.Pool({ connectionString: databaseUrl, max: 8, connectionTimeoutMillis: 10000 }) : new (process.getBuiltinModule("node:sqlite").DatabaseSync)(file);
-  if (!postgres) db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON");
+  const clients = new Set();
+  if (postgres) db.on("connect", client => {
+    clients.add(client);
+    client.once("end", () => clients.delete(client));
+  });
+  else db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON");
+  async function close() {
+    if (!postgres) return db.close();
+    await db.end();
+    await Promise.all([...clients].map(client => new Promise(resolve => client.once("end", resolve))));
+  }
   const transactions = new AsyncLocalStorage();
   let idle = Promise.resolve();
   async function query(sql, values, write) {
@@ -56,6 +66,6 @@ export function database(file, databaseUrl) {
     one: async (sql, ...args) => (await query(sql, args, false))[0],
     all: (sql, ...args) => query(sql, args, false),
     run: (sql, ...args) => query(sql, args, true),
-    close: () => postgres ? db.end() : db.close(),
+    close,
   };
 }

@@ -95,14 +95,19 @@ export default function WorkspaceBar({
             onChoose={create => { setUseWorktree(create); close(); }}
             onExisting={tree => { selectExistingWorktree(tree); close(); }} />
         ) }} />
-      {projectPath && <>
+      {(projectPath || managed?.repo) && <>
         {!managed?.active && <button type="button" className="project-setup" onClick={() => {
           appendToDraft(draftKey, "Configure worktree setup in carbon.json at the project root. Inspect the project’s scripts and package manager, preserve existing settings, and set worktree.setup to the command a fresh worktree needs. Test it and explain what runs.");
           focusComposerEnd();
         }}><Database />Ask Carbon to set up</button>}
         <div className="workspace-branch">
           {fixed ? <span className="flex min-w-0 items-center gap-1"><GitBranch /><span className="truncate">{fixed}</span></span>
-            : !cloud?.state && branches && (
+            : managed?.repo && !branches ? <label className="flex min-w-0 items-center gap-1.5">
+              <GitBranch />
+              <input aria-label={`Base branch for ${managed.repo}`} placeholder="Default branch" maxLength={240}
+                className="h-7 w-36 min-w-0 truncate rounded-md border border-border px-2 text-foreground focus-visible:outline-ring"
+                value={branch ?? ""} onChange={e => onSelectBranch(e.target.value)} />
+            </label> : !cloud?.state && branches && (
               <BranchSelector key={projectPath} branches={branches} useWorktree={useWorktree}
                 value={branch} onSelect={onSelectBranch}
                 workspace={{ onOpen: onOpenBranches, disabled: pendingBranch !== null }} />

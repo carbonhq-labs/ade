@@ -4,7 +4,7 @@ import { field, requireThat, sizes, canRun, Refusal } from "./plans.mjs";
 import { agents } from "./connections.mjs";
 import { now } from "./store.mjs";
 
-export function machines(store, driver, models, configApi) {
+export function machines(store, driver, models, configApi, checkout) {
   const { one, all, run, atomic, allowed } = store;
   const busy = new Set();
 
@@ -112,6 +112,9 @@ export function machines(store, driver, models, configApi) {
       try {
         const repo = m.project ? (await project(w.id, uid, m.project)).repo : null;
         if (fresh && m.project && m.kind === "task") m.config = await configApi.resolve(m);
+        if (fresh && repo && checkout && m.kind === "task" && m.audience === "private") {
+          m.onCheckout = info => checkout(m, repo, info);
+        }
         const session = await driver.start(m, repo, deadline, () => models.read(m.creator, m.modelProvider), async provider => {
           m.provider = provider;
           await run("UPDATE machines SET provider=? WHERE id=?", provider, m.id);

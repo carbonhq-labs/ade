@@ -1,7 +1,7 @@
 import { readLocalStorage } from "./useLocalStorage";
 import { useRef, useState } from "react";
 import { groupFor, remoteOf, type MachineProject } from "@/lib/projectMachines";
-import { cloudDialog, openCloudSettings, loadOverview, request, useCloudAccount } from "@/lib/workspaceCloud";
+import { canPublish, cloudDialog, openCloudSettings, loadOverview, request, useCloudAccount } from "@/lib/workspaceCloud";
 import { cloudBranches, organize, publishTask, sharedLabels, sizeAllowed, useTranscriptSync, type TaskOptions } from "@/lib/taskOptions";
 import type { BranchList } from "@/types/events";
 import type { Draft } from "./useDrafts";
@@ -45,7 +45,7 @@ export function useComposerTask({ projects, path, branches, draft, update, local
     if (active && path && !project) {
       return openCloudSettings.emit(local ? { projects: true, name: group?.name, localPath: path, repo } : "workspaceProjects");
     }
-    if (active && w && project?.audience === "private") {
+    if (active && w && project && (project.audience === "private" || (project.repo && overview && canPublish(overview)))) {
       change({ cloud: true, project: project.id, branch: undefined, size: undefined, audience: "private", users: [] });
       return;
     }
@@ -82,7 +82,7 @@ export function useComposerTask({ projects, path, branches, draft, update, local
     try {
       const { id } = await request<{ id: string }>("create", {
         workspace: team.id, kind: "task", name, harness, modelProvider, size, project: project?.id,
-        branch: project?.repo ? options.branch ?? project.branch ?? pushed?.defaultBase : undefined, audience: options.audience, users: options.users ?? [],
+        branch: project?.repo ? options.branch?.trim() ?? project.branch ?? pushed?.defaultBase : undefined, audience: options.audience, users: options.users ?? [],
         labels: sharedLabels(options), ...settings,
       });
       organize(id, options);
@@ -96,5 +96,6 @@ export function useComposerTask({ projects, path, branches, draft, update, local
   return { options, overview, team, project, pushed, change, sentLocal, sendCloud, reset: () => setFresh({}),
     held: pending ? "Starting Cloud task…" : problem, destination: { active: ready && !!options.cloud, select,
       projectName: ready && options.cloud ? project?.name || project?.repo : undefined,
+      repo: ready && options.cloud && options.audience === "private" && project?.repo && overview && canPublish(overview) ? project.repo : undefined,
       pick: (id: string) => change({ cloud: true, project: id, branch: undefined, size: undefined, audience: "private", users: [] }) } };
 }

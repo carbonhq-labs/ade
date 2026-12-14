@@ -11,11 +11,12 @@ import { runtime } from "./runtime.mjs";
 import { proxy, verifyProvider } from "./proxy.mjs";
 import { now } from "./store.mjs";
 import { requireThat, Refusal, sizes } from "./plans.mjs";
+import { captureChanges } from "./taskChanges.mjs";
 
 const env = { HOME: process.env.HOME, PATH: process.env.PATH, BOAT_NO_UPDATE: "1" };
 const home = "/home/user";
 
-async function boat(...args) {
+async function runBoat(...args) {
   const { stdout } = await promisify(execFile)("boat", args, { env, timeout: 150_000, maxBuffer: 1024 * 1024 })
     .catch(() => { throw new Refusal(502, "Boat couldn’t complete " + args[0] + ". Check Cloud capacity and access."); });
   return stdout.trim();
@@ -25,7 +26,7 @@ async function upload(vm, file, content) {
   try {
     const path = join(dir, file);
     await writeFile(path, content, { mode: 0o600 });
-    await boat("files", "put", vm, path, home + "/" + file);
+    await runBoat("files", "put", vm, path, home + "/" + file);
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
@@ -45,14 +46,48 @@ async function availablePort() {
 }
 
 export async function availableSizes() {
-  const { machineTypes } = JSON.parse(await boat("limits", "--json"));
+  const { machineTypes } = JSON.parse(await runBoat("limits", "--json"));
   const available = sizes.filter(s => machineTypes.some(m => m.type === s.id && m.available));
   requireThat(available.length, "No supported Boat machine sizes available.");
   return sizes.map(s => ({ ...s, available: available.includes(s) && s.available !== false }));
 }
 
-export function boatDriver(forward) {
+export async function checkout(boat, vm, m, repo, gateway) {
+  const raw = await boat("exec", vm, "--timeout", "120", "--json", "--", "sh", "-ec", `
+    export GIT_TERMINAL_PROMPT=0
+    url=http://127.0.0.1:7412/repo.git
+    branch=$2
+    if test "$3" = restore; then
+      cd "$HOME/project"
+      if test -z "$branch"; then
+        branch=$(git -c http.extraHeader="Authorization: Bearer $4" ls-remote --symref "$url" HEAD |
+          awk '$1=="ref:" && $3=="HEAD" {sub("^refs/heads/", "", $2); print $2}')
+      fi
+      git check-ref-format "refs/heads/$branch"
+      git -c http.extraHeader="Authorization: Bearer $4" fetch -q --no-tags "$url" "+refs/heads/$branch:refs/remotes/origin/$branch"
+      git checkout -qf -B "$branch" "refs/remotes/origin/$branch"
+    else
+      git -c http.extraHeader="Authorization: Bearer $4" clone -q -- "$url" "$HOME/project"
+      cd "$HOME/project"
+      if test -n "$branch"; then git checkout -q -B "$branch" "refs/remotes/origin/$branch"; fi
+    fi
+    git remote set-url origin "https://github.com/$1.git"
+    ${m.onCheckout ? "git symbolic-ref HEAD; git rev-parse --verify HEAD^{commit}" : ""}
+  `, "carbon", repo, m.branch ?? "", m.config?.restore ? "restore" : "fresh", gateway.token);
+  gateway.finishClone();
+  if (m.onCheckout) {
+    const match = /^refs\/heads\/([^\s\x00-\x1f]{1,240})\n([a-f0-9]{40})\n?$/.exec(JSON.parse(raw).stdout);
+    requireThat(match && (!m.branch || match[1] === m.branch), "Couldn’t identify the task’s pushed branch.", 502);
+    await m.onCheckout({ base: match[1], baseSha: match[2] });
+  }
+}
+
+export function boatDriver(forward, boat = runBoat) {
   const connections = new Map();
+  function taskVM(m) {
+    requireThat(m.kind === "task" && /^bx_[\w]+$/.test(m.provider), "Resume this Cloud task first.", 409);
+    return m.provider;
+  }
   function disconnect(id) {
     const conn = connections.get(id);
     conn?.gateway.close();
@@ -88,19 +123,8 @@ export function boatDriver(forward) {
         CARBON_UPDATING=1 sh /tmp/install-carbon.sh >/dev/null 2>&1
         test -x "$HOME/.local/bin/carbon-serve"
         ${agent.install}
-        if test -n "$1"; then
-          export GIT_TERMINAL_PROMPT=0
-          if test "$3" = restore; then
-            git -C "$HOME/project" -c http.extraHeader="Authorization: Bearer ${gateway.token}" fetch http://127.0.0.1:7412/repo.git "\${2:-HEAD}"
-            git -C "$HOME/project" reset --hard FETCH_HEAD
-          else
-            git -c http.extraHeader="Authorization: Bearer ${gateway.token}" clone -- http://127.0.0.1:7412/repo.git "$HOME/project"
-            if test -n "$2"; then git -C "$HOME/project" checkout -B "$2" "refs/remotes/origin/$2"; fi
-          fi
-          git -C "$HOME/project" remote set-url origin "https://github.com/$1.git"
-        fi
-      `, "carbon", repo ?? "", m.branch ?? "", config?.restore ? "restore" : "fresh");
-      gateway.finishClone();
+      `);
+      if (repo) await checkout(boat, vm, m, repo, gateway);
       if (m.project && !repo && !config?.restore) {
         await boat("exec", vm, "--", "mkdir", "-p", path);
         if (config?.files) {
@@ -173,6 +197,14 @@ os.execl("/bin/sh","sh","-ec",sys.argv[1])' "$1"
   }
   return {
     start, stop, requiresModel: true, verify: verifyProvider,
+    changes: (m, baseSha) => captureChanges(boat, taskVM(m), baseSha),
+    async testTask(m, command) {
+      requireThat(typeof command === "string" && command.trim() && command.length <= 16384 && !command.includes("\0"), "Check the test command.");
+      const result = await boat("exec", taskVM(m), "--timeout", "120", "--", "sh", "-ec",
+        'cd "$HOME/project"; if bash -eo pipefail -c -- "$1" </dev/null >/dev/null 2>&1; then printf passed; else printf failed; fi',
+        "carbon", command);
+      return result === "passed";
+    },
     forget: disconnect,
     connected(id) {
       const conn = connections.get(id);
