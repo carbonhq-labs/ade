@@ -1004,7 +1004,11 @@ fn is_auth_failure(err: &TurnError) -> bool {
         return true;
     }
 
-    crate::harness::mentions_any(&err.message, &["codex login", "sign in again"])
+    crate::harness::mentions_any(&err.message, &[
+        "codex login",
+        "sign in again",
+        "401 unauthorized: missing bearer or basic authentication in header",
+    ])
 }
 
 /// What to call a subagent on its card.
@@ -1458,6 +1462,9 @@ mod tests {
         // because the discriminant is doubted.
         assert!(failed(json!({
             "message": "Your access token could not be refreshed. Please sign in again."
+        })));
+        assert!(failed(json!({
+            "message": "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses"
         })));
         assert!(!failed(json!({"message": "Something else went wrong."})));
     }

@@ -8,6 +8,8 @@ import { ArrowLeftOutline18, CheckOutline18, CopyOutline18, DotsOutline18, Exter
 import AgentIcon from "@/components/AgentIcon";
 import AgentRecordsRow from "@/components/settings/AgentRecordsRow";
 import GitHubIcon from "@/components/GitHubIcon";
+import CloudConnections from "@/components/settings/CloudConnections";
+import { IS_MAC } from "@/lib/platform";
 import CommandChip from "@/components/settings/CommandChip";
 import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
 import { Button } from "@/components/ui/button";
@@ -566,11 +568,7 @@ function MissingAgent({ agent, server }: { agent: AgentAccounts; server: ServerI
 /// capability made four differently-shaped blocks out of one list. So every row
 /// is status plus a ⋯ menu, and every way *in* is the one form.
 ///
-/// **Carbon runs no sign-in command and stores no credential.** A pasted key goes
-/// to the CLI's own store; everything else is a command shown with a copy on it
-/// beside the reader's own terminal. macOS lets no app type into another's
-/// prompt, so anything else would be Carbon deciding what to execute in their
-/// shell.
+/// Cloud connections also support a separately saved Claude setup token.
 export default function AccountsSettings({
   cwd,
   only,
@@ -705,6 +703,18 @@ export default function AccountsSettings({
           }}
         />
       )}
+
+      {!signingIn && !only && IS_MAC && "__TAURI_INTERNALS__" in window &&
+        (server === LOCAL || servers.some((s) => s.id === server && s.url.startsWith("cloud://") && s.status === "connected")) && (
+          <CloudConnections key={server} server={server} agents={agents} github={github.account}
+            onVerified={(target) => {
+              if (target === server) void refresh();
+              else {
+                setConfirming(null);
+                setServer(target);
+              }
+            }} />
+        )}
 
       {error && <p className="text-ui text-destructive">{error}</p>}
 

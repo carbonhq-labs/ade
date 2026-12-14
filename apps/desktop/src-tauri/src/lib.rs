@@ -1119,6 +1119,14 @@ pub fn run() {
             servers::local_server,
             cloud::prepare_cloud,
             cloud::discard_cloud,
+            cloud::logins::cloud_login_settings,
+            cloud::logins::set_cloud_login_enabled,
+            #[cfg(target_os = "macos")]
+            cloud::claude::cloud_claude_label,
+            #[cfg(target_os = "macos")]
+            cloud::claude::connect_cloud_claude,
+            #[cfg(target_os = "macos")]
+            cloud::claude::forget_cloud_claude,
             servers::add_server,
             servers::remove_server,
             servers::reconnect_servers,

@@ -379,7 +379,7 @@ export function useSessions() {
     const [worktreeBase, setWorktreeBase] = useState<string | null>(null);
     const [useWorktree, setUseWorktreeState] = useState(() => prefs.useWorktree);
     const [existingWorktree, setExistingWorktree] = useState<ExistingWorktree | null>(null);
-    const cloud = useCloud(selectedSessionId ? null : projectPath, useWorktree ? worktreeBase ?? branches?.defaultBase ?? null : null, projects,
+    const cloud = useCloud(selectedSessionId ? null : projectPath, useWorktree ? worktreeBase ?? branches?.defaultBase ?? null : null, projects, harness,
       (server, list) => setProjects((prev) => mergeFrom(prev, server, list, pathOfProject)));
     // The server the composer talks to: the open session's, else the picked
     // project's. Models and agent availability are read from it.

@@ -227,3 +227,13 @@ export function nextHarness(current: Harness, order: Harness[] = HARNESS_ORDER):
   const i = order.indexOf(current);
   return order[(i + 1) % order.length];
 }
+
+/// The agents' names as Rust's `Harness::label` gives them.
+export const AGENT_NAMES: Record<Harness, string> = {
+  claude_code: "Claude Code",
+  codex: "Codex",
+  pi: "pi",
+  fx: "fx",
+  vibe: "Mistral Vibe",
+  grok: "Grok Build",
+};

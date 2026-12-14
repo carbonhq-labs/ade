@@ -1152,13 +1152,19 @@ pub async fn run_gh_login(server: Option<String>) -> Result<(), String> {
 const GH_LOGIN: &str = "gh auth login --hostname github.com --git-protocol https --web";
 
 async fn run_on_server(server: &str, command: &str) -> Result<(), String> {
-    let target = conns()
-        .iter()
-        .find(|c| c.saved.id == server)
-        .ok_or("no such server")?
-        .saved
-        .ssh
-        .clone()
+    let saved = conns().iter().find(|c| c.saved.id == server)
+        .ok_or("no such server")?.saved.clone();
+    if let Some(machine) = saved.url.strip_prefix("cloud://") {
+        let boat = crate::binpath::resolve("boat").await.ok_or("Install the Cloud CLI first.")?;
+        let login = match command {
+            "codex login" => "codex login --device-auth",
+            "grok login" => "grok login --device-auth",
+            other => other,
+        };
+        let line = crate::apps::terminal_line(&boat, &["--no-update", "ssh", "-t", machine, "--", login]);
+        return crate::apps::run_in_terminal(&line, "").await;
+    }
+    let target = saved.ssh
         .ok_or("This server was added by address, so there is no login to open. Run the command on it yourself.")?;
     crate::apps::run_in_terminal(&ssh::terminal_line(&target, command), "").await
 }

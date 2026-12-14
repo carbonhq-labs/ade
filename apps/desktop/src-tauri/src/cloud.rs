@@ -10,6 +10,10 @@ use tokio::sync::oneshot;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
+#[cfg(target_os = "macos")]
+pub(crate) mod claude;
+pub(crate) mod logins;
+
 const ROOT: &str = "/home/user/carbon-task";
 const CONNECT: &str = "Couldn’t connect to Cloud. Try again.";
 const ACCESS: &str = "Check your Cloud sign-in and available credits, then try again.";
@@ -266,7 +270,11 @@ pub async fn prepare_cloud(
         let result = tokio::select! {
             biased;
             _ = &mut rx => Err("Cloud setup cancelled.".to_owned()),
-            result = configure(&machine, &source, &server) => result,
+            result = async {
+                servers::cloud_progress(&server, "Setting up Cloud logins…");
+                logins::sync(&machine).await?;
+                configure(&machine, &source, &server).await
+            } => result,
         };
         if let Err(e) = result {
             delete(&server, &machine).await?;
@@ -323,6 +331,7 @@ pub(crate) async fn resume(machine: &str) -> Result<(), String> {
         )
         .await?;
     }
+    logins::sync(machine).await?;
     start_server(machine).await
 }
 
@@ -476,7 +485,30 @@ mod tests {
             branch: "master".into(),
             commit: "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d".into(),
         };
+        logins::install(
+            &machine,
+            json!({
+                "codex": {"OPENAI_API_KEY":"test-only"},
+                "claude": {"CLAUDE_CODE_OAUTH_TOKEN":"test-only"},
+            }),
+        )
+        .await
+        .unwrap();
         configure(&machine, &source, &server).await.unwrap();
+        let accounts =
+            servers::server_invoke(server.clone(), "agent_accounts".into(), json!({"cwd":ROOT}))
+                .await
+                .unwrap();
+        for harness in ["codex", "claude_code"] {
+            assert!(
+                accounts
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|a| a["harness"] == harness && a["accounts"][0]["state"] == "logged_in"),
+                "{harness} missing from Cloud"
+            );
+        }
         let branches =
             servers::server_invoke(server.clone(), "list_branches".into(), json!({"cwd":ROOT}))
                 .await

@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { useSessions } from "./useSessions";
 import { LOCAL } from "@/lib/transport";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import CloudSetup from "@/components/composer/CloudSetup";
 import ProjectSelector from "@/components/composer/ProjectSelector";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
@@ -19,6 +20,9 @@ const remote = "/home/user/carbon-task";
 const pending: { server: string; finish: () => void; fail: () => void }[] = [];
 const sends: Request[] = [];
 const discarded: string[] = [];
+const logins = new Set(["claude_code"]);
+const loginRequests: Request[] = [];
+let probeFailure = false;
 async function bridge(cmd: string, args: Request) {
   if (cmd === "prepare_cloud") {
     const server = `cloud-${args.requestId}`;
@@ -27,7 +31,17 @@ async function bridge(cmd: string, args: Request) {
     }));
   }
   if (cmd === "discard_cloud") discarded.push(args.server);
+  if (cmd === "run_server_login") loginRequests.push(args);
   if (cmd === "server_invoke") {
+    if (args.cmd === "agent_accounts") {
+      expect(args.server).toMatch(/^cloud-/);
+      expect(args.args.cwd).toBe(remote);
+      if (probeFailure) throw new Error("private probe output");
+      return ["codex", "claude_code", "pi", "grok", "fx", "vibe"].map((harness) => ({
+        harness, installed: true,
+        accounts: harness === "pi" ? [] : [{ state: logins.has(harness) ? "logged_in" : "logged_out" }],
+      }));
+    }
     if (args.cmd === "list_projects") return [local];
     if (args.cmd === "update_project") return [{ ...local, path: remote }];
     if (args.cmd === "send_msg") {
@@ -55,6 +69,7 @@ it("holds the draft through setup, ignores late results and routes only this tas
     return <TooltipProvider>
       <ProjectSelector projects={app.machineProjects} value={app.projectPath} cloud={app.cloud}
         onSelect={app.handleSelectProject} onAttached={vi.fn()} />
+      <CloudSetup cloud={app.cloud} />
     </TooltipProvider>;
   }
   const button = (label: string) => [...document.querySelectorAll("button")].find((b) =>
@@ -86,7 +101,32 @@ it("holds the draft through setup, ignores late results and routes only this tas
   expect(await app.handleSendMsg("failed")).toBe(false);
   expect(sends).toHaveLength(0);
   await act(async () => { void app.cloud.start(local.path); });
+  await act(async () => app.setHarness("codex"));
   await act(async () => pending[2].finish());
+  expect(host.textContent).toContain("Sign in to Codex on Cloud");
+  expect(await app.handleSendMsg("missing login")).toBe(false);
+  expect(sends).toHaveLength(0);
+  for (const id of ["pi", "fx", "grok", "vibe"] as const) {
+    await act(async () => app.setHarness(id));
+    expect(app.cloud.state?.login).toMatchObject({ harness: id, canLogin: true });
+    expect(await app.handleSendMsg("missing login")).toBe(false);
+  }
+  await act(async () => app.setHarness("claude_code"));
+  expect(app.cloud.state?.ready?.server).toBe(pending[2].server);
+  await act(async () => app.setHarness("codex"));
+  expect(await app.handleSendMsg("still missing")).toBe(false);
+  await click("Log in");
+  expect(loginRequests).toMatchObject([{ server: pending[2].server, harness: "codex" }]);
+  expect(await app.handleSendMsg("not signed in yet")).toBe(false);
+  probeFailure = true;
+  await click("Check again");
+  expect(host.textContent).toContain("Couldn’t verify Codex sign-in");
+  expect(host.textContent).not.toContain("private probe output");
+  expect(await app.handleSendMsg("unverified")).toBe(false);
+  probeFailure = false;
+  logins.add("codex");
+  await click("Check again");
+  expect(pending).toHaveLength(3);
   expect(app.activeServer).toBe(pending[2].server);
   await act(async () => { expect(await app.handleSendMsg("edited")).toBe(true); });
   expect(sends[0]).toMatchObject({ server: pending[2].server, args: {
