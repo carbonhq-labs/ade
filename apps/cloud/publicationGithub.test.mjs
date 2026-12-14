@@ -109,6 +109,13 @@ test("GitHub publication is opt-in and never accepts a URL or repository travers
   assert.equal(requests, 0);
 });
 
+test("GitHub outages and rate limits are not permanent authorization failures", async () => {
+  for (const [status, headers] of [[503, {}], [429, {}], [403, { "retry-after": "45" }], [403, { "x-ratelimit-remaining": "0" }]]) {
+    const connect = githubPublisher(env, async () => new Response(null, { status, headers }));
+    await assert.rejects(connect({ repo, key: randomUUID() }), error => error.status === 503);
+  }
+});
+
 test("publication scopes every token to the repo, creates a dedicated ref and commits the exact Git tree by CAS", async () => {
   const { connect, routes, writes } = setup();
   const client = await connect();

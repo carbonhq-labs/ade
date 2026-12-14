@@ -10,6 +10,7 @@ import { service } from "./service.mjs";
 import { fixturePolar } from "./fixture-polar.mjs";
 import { secret } from "./store.mjs";
 import { captureChanges } from "./taskChanges.mjs";
+import { Refusal } from "./plans.mjs";
 
 async function fixture(t, mode = {}) {
   const home = await mkdtemp(tmpdir() + "/carbon-pr-");
@@ -75,7 +76,7 @@ async function fixture(t, mode = {}) {
     assert.equal(key, token);
     return {
       login: "owner", author: "publisher[bot]", repoId: "42",
-      ref: async branch => branch === "main" ? baseSha : pr.head,
+      ref: async branch => branch === "main" ? baseSha : pr.head ?? null,
       async verifyBase(sha, files) {
         assert.equal(sha, baseSha);
         for (const f of files) assert.equal(Buffer.from(f.original, "base64").toString().trim(), git("show", sha + ":" + f.path));
@@ -109,9 +110,14 @@ async function fixture(t, mode = {}) {
         assert.equal(base, pr.base);
         state.opens++;
         pr.draft = draft;
+        if (state.loseOpen) throw new Error("Response lost");
         return 7;
       },
-      async status(n) { assert.equal(n, 7); return structuredClone(pr); },
+      async status(n) {
+        assert.equal(n, 7);
+        if (state.unavailable) throw new Refusal(503, "Temporary outage");
+        return structuredClone(pr);
+      },
       async reply(n, id, body, sha) { await guard(); state.replies.push({ n, id, body, sha }); },
       async merge(n, sha) { await guard(); state.merges.push(sha); pr.state = "merged"; },
     };
@@ -334,4 +340,70 @@ test("simulated service never exposes publishing", async t => {
   const f = await fixture(t, { simulated: true });
   assert.equal((await f.owner("overview")).publishing, false);
   await f.call("deliveryDiff", {}, 403);
+});
+
+test("an accepted PR survives a lost response, hold and manual resume with no more writes", async t => {
+  const f = await fixture(t);
+  await f.edit("3");
+  const { change, head } = await f.call("deliveryDiff");
+  f.state.loseOpen = true;
+  await f.call("deliveryPublish", { digest: change.digest, head, title: "Fix sum", draft: true, auto: true, testCommand: "node check.js" }, 502);
+  await f.call("deliveryHold", { hold: true });
+  await f.restart();
+  await f.tick();
+  const restored = await f.call("deliveryHold", { hold: false });
+  assert.equal(restored.number, 7);
+  assert.equal(restored.auto, false);
+  assert.equal(f.state.opens, 1);
+  assert.equal(f.state.pushes.length, 1);
+});
+
+test("holding after a lost push preserves the branch but requires fresh approval to open a PR", async t => {
+  const f = await fixture(t);
+  await f.edit("3");
+  const { change, head } = await f.call("deliveryDiff");
+  f.state.loseResponse = true;
+  await f.call("deliveryPublish", { digest: change.digest, head, title: "Fix sum", draft: true }, 502);
+  await f.call("deliveryHold", { hold: true });
+  await f.call("deliveryHold", { hold: false });
+  assert.equal(f.state.opens, 0);
+  assert.equal((await f.publish()).number, 7);
+  assert.equal(f.state.pushes.length, 1);
+});
+
+test("temporary status failures retain the PR, back off and preserve automatic follow-up", async t => {
+  const f = await fixture(t);
+  await f.edit("2");
+  const { change, head } = await f.call("deliveryDiff");
+  f.state.unavailable = true;
+  await f.call("deliveryPublish", { digest: change.digest, head, title: "Fix sum", draft: true, auto: true, testCommand: "node check.js" }, 503);
+  await f.tick();
+  await f.tick();
+  const row = await f.app().store.one("SELECT pr,held,due FROM task_delivery WHERE machine=?", f.id);
+  assert.equal(row.pr, 7);
+  assert.equal(row.held, 0);
+  assert(row.due > Date.now() / 1000 + 45);
+  f.state.unavailable = false;
+  f.pr.feedback = [{ id: "ci", text: "Fix the failing test" }];
+  await f.tick();
+  assert.equal(f.state.prompts.length, 1);
+  assert.equal(f.state.opens, 1);
+});
+
+test("reopening restores manual delivery and deletion erases the saved payload", async t => {
+  const f = await fixture(t);
+  await f.edit("2");
+  await f.publish({ auto: true, testCommand: "node check.js" });
+  f.pr.state = "closed";
+  await f.tick();
+  f.pr.state = "open";
+  const view = await f.call("deliveryStatus");
+  assert.equal(view.state, "open");
+  assert.equal(view.auto, false);
+  const lookup = () => f.app().store.one("SELECT * FROM task_delivery WHERE machine=?", f.id);
+  assert((await lookup()).due);
+  await f.edit("3");
+  assert.equal((await f.publish()).number, 7);
+  await f.call("delete");
+  assert.equal(await lookup(), undefined);
 });

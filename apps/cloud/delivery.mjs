@@ -3,7 +3,7 @@ import { field, now, requireThat, Refusal } from "./plans.mjs";
 import { hash } from "./store.mjs";
 import { validateChanges } from "./taskChanges.mjs";
 
-const schema = `
+export const deliverySchema = `
   CREATE TABLE IF NOT EXISTS task_delivery(
     machine TEXT PRIMARY KEY REFERENCES machines ON DELETE CASCADE, repo TEXT NOT NULL,
     pr INTEGER, head TEXT NOT NULL, status TEXT, due INTEGER, held INTEGER NOT NULL, revision INTEGER NOT NULL, data TEXT NOT NULL
@@ -49,9 +49,8 @@ function view(d, pr, change) {
   };
 }
 
-export async function deliveries({ store, fleet, driver, models, publisher, authSecret, webhookSecret }) {
+export function deliveries({ store, fleet, driver, models, publisher, authSecret, webhookSecret }) {
   const { one, run, all } = store;
-  if (store.initializeSchema) await store.exec(schema);
   const key = hkdfSync("sha256", authSecret, "", "carbon/delivery/v1", 32);
   const busy = new Set();
   function encode(id, data) {
@@ -134,7 +133,7 @@ export async function deliveries({ store, fleet, driver, models, publisher, auth
     const edits = patches(d.files, files);
     if (files.length) await gh.verifyBase(d.baseSha, files);
     const diff = validateChanges({ changes: edits }).diff;
-    const digest = hash(JSON.stringify([id, d.repoId, d.userId, d.installationId, d.login, d.author, d.base, d.head, edits]));
+    const digest = hash(JSON.stringify([id, d.repoId, d.userId, d.installationId, d.login, d.author, d.base, d.head, d.prepared?.sha, edits]));
     return { files, edits, change: { digest, diff, files: edits.map(f => f.path) } };
   }
   async function current({ d, gh }) {
@@ -144,42 +143,64 @@ export async function deliveries({ store, fleet, driver, models, publisher, auth
       if (!d.finished) stop(d, matches(d, pr) ? `Pull request ${pr.state}.` : "Pull request head or target changed. Publishing stopped.");
       d.finished = true;
       d.status = !matches(d, pr) ? "Stale" : pr.state === "merged" ? "Merged" : "Closed";
+    } else if (d.finished && d.status === "Closed") {
+      d.finished = false;
+      d.status = "Open";
+      log(d, "Pull request reopened. Automatic fixes remain off.");
     }
     return pr;
   }
-  async function commit(ctx, recovering = false) {
+  async function commit(ctx, mode = "publish") {
     const { d, gh, id, check } = ctx;
     const p = d.pending;
-    const edits = patches(d.files, p.files);
+    const parent = d.prepared?.sha ?? d.head;
+    const edits = patches(d.prepared?.files ?? d.files, p.files);
     let sha = await gh.ref(d.branch);
-    requireThat(d.number || recovering || !sha, "The task branch already exists.", 409);
+    requireThat(d.number || d.prepared || mode !== "publish" || !sha, "The task branch already exists.", 409);
+    if (mode === "inspect" && (!sha || sha === parent)) {
+      if (sha && !d.number) d.prepared ??= { sha, files: [] };
+      delete d.pending;
+      return;
+    }
     if (!sha && !d.number) {
+      requireThat(!d.prepared, "The task branch was removed.", 409);
       requireThat(!await gh.find(d.branch, d.base), "This task already has a pull request.", 409);
       requireThat(await gh.ref(d.base) === d.baseSha, "Base moved. Start a task from the latest branch.", 409);
       await gh.createBranch(d.branch, d.baseSha);
       sha = d.baseSha;
     }
-    if (sha === d.head) {
+    if (sha === parent) {
       if (d.number) {
         const pr = await gh.status(d.number);
         requireThat(matches(d, pr) && pr.state === "open" && (!p.automatic || !pr.conflict), "The pull request changed.", 409);
       } else {
         requireThat(await gh.ref(d.base) === d.baseSha && !await gh.find(d.branch, d.base), "The target changed.", 409);
       }
-      sha = await gh.commit(d.branch, d.head, p.title, edits, d.number, d.base);
+      if (edits.length) sha = await gh.commit(d.branch, parent, p.title, edits, d.number, d.base);
     } else {
-      requireThat(sha && await gh.matches(sha, d.head, p.title, edits), "The task branch changed. No push was made.", 409);
+      requireThat(sha && (p.sha === sha || await gh.matches(sha, parent, p.title, edits)), "The task branch changed. No push was made.", 409);
     }
-    await check();
+    if (mode !== "inspect") {
+      await check();
+      p.sha = sha;
+      await save(id, d);
+    }
     requireThat(await gh.ref(d.branch) === sha, "The task branch moved.", 409);
-    const number = d.number ?? await gh.find(d.branch, d.base) ?? await gh.open(d.branch, d.base, p.title, p.draft, sha);
-    const pr = await gh.status(number);
-    requireThat(pr.branch === d.branch && pr.head === sha && pr.base === d.base, "The published pull request changed.", 409);
+    let number = d.number ?? await gh.find(d.branch, d.base);
+    if (!number && mode === "inspect") {
+      d.prepared = { sha, files: p.files };
+      delete d.pending;
+      return;
+    }
+    number ??= await gh.open(d.branch, d.base, p.title, p.draft, sha);
     log(d, `${p.automatic ? "Automatic fix" : d.login} published ${sha.slice(0, 12)} to PR ${number}${p.auto ? " with follow-up enabled" : ""}.`);
     Object.assign(d, { number, head: sha, files: p.files, auto: p.auto, testCommand: p.testCommand, status: "Open" });
+    delete d.prepared;
     delete d.pending;
     delete d.job;
     await save(id, d);
+    const pr = await current(ctx);
+    if (d.finished) await save(id, d);
     return pr;
   }
   async function publish(ctx, data) {
@@ -193,7 +214,7 @@ export async function deliveries({ store, fleet, driver, models, publisher, auth
     requireThat(change.files.length && data.digest === change.digest, "Changes moved. Review the diff again.", 409);
     if (!d.number) {
       requireThat(await ctx.gh.ref(d.base) === d.baseSha, "Base moved. Start a task from the latest branch.", 409);
-      requireThat(!await ctx.gh.ref(d.branch), "The task branch already exists.", 409);
+      requireThat(await ctx.gh.ref(d.branch) === (d.prepared?.sha ?? null), "The task branch changed.", 409);
     }
     d.pending = { title, files, draft: data.draft, auto, testCommand };
     log(d, `${d.login} approved ${change.digest.slice(0, 12)} on ${d.head.slice(0, 12)}.`);
@@ -261,21 +282,32 @@ export async function deliveries({ store, fleet, driver, models, publisher, auth
     const row = await one("SELECT * FROM task_delivery WHERE machine=?", id);
     requireThat(row, "Start a new GitHub task to publish changes.", 409);
     const d = decode(row);
-    if (action === "deliveryHold") {
-      requireThat(typeof data.hold === "boolean", "Choose a hold setting.");
-      d.hold = data.hold;
-      stop(d, d.hold ? "Owner paused publication." : "Owner resumed manual publication.");
-      d.status = "Open";
-      if (d.pending) delete d.pending;
+    if (action === "deliveryHold" && data.hold === true) {
+      d.hold = true;
+      stop(d, "Owner paused publication.");
       await save(id, d);
     }
-    if (d.hold) { delete d.job; d.auto = false; }
+    if (d.hold) {
+      delete d.job;
+      d.auto = false;
+      if (d.pending) { d.pending.auto = false; delete d.pending.testCommand; }
+    }
     const ctx = await session(id, w.id, uid, d);
     const { gh, check } = ctx;
+    if (action === "deliveryHold" && data.hold !== true) {
+      requireThat(typeof data.hold === "boolean", "Choose a hold setting.");
+      requireThat(d.hold, "Publishing is not paused.", 409);
+      if (d.pending) await commit(ctx, "inspect");
+      d.hold = false;
+      if (!d.finished) d.status = "Open";
+      log(d, "Owner resumed manual publication.");
+      await save(id, d);
+    }
     requireThat(!d.pending || d.hold, "Confirming the last push. Refresh shortly.", 409);
-    let pr = await current(ctx);
+    const finished = d.finished;
+    let pr = d.pending ? undefined : await current(ctx);
+    if (d.finished !== finished) await save(id, d);
     if (action === "deliveryStatus" || action === "deliveryHold") {
-      if (d.finished && row.due !== null) await save(id, d);
       return view(d, pr);
     }
     requireThat(!d.hold && !d.finished && !d.job, "Publishing is paused, closed or busy.", 409);
@@ -318,19 +350,24 @@ export async function deliveries({ store, fleet, driver, models, publisher, auth
         try {
           await access(id, row.workspace, row.creator);
           const ctx = await session(id, row.workspace, row.creator, d);
-          if (d.pending) await commit(ctx, true);
+          if (d.pending) await commit(ctx, "recover");
           else {
             const pr = await current(ctx);
             if (d.job?.testing) stop(d, "Testing was interrupted. Review manually.");
             else if (!d.finished) await follow(ctx, pr);
           }
+          delete d.failures;
         } catch (error) {
-          if (d.job || d.pending || [401, 403, 402, 409].includes(error.status)) {
+          if (error.status === 503 || (d.pending && !(error instanceof Refusal))) {
+            d.failures = Math.min(6, (d.failures ?? 0) + 1);
+            const delay = Math.max(error.retryAfter ?? 0, 15 * 2 ** d.failures);
+            await run("UPDATE task_delivery SET due=? WHERE machine=? AND revision=?", now() + delay, id, d.revision);
+          } else if (d.job || d.pending || [401, 403, 402, 409].includes(error.status)) {
             d.hold = true;
             stop(d, "Delivery paused. Check access and the current branch before continuing.");
           }
         }
-        if (d.job) await run("UPDATE task_delivery SET due=? WHERE machine=?", now() + 10, id);
+        if (d.job && !d.failures) await run("UPDATE task_delivery SET due=? WHERE machine=?", now() + 10, id);
         await save(id, d);
       } catch (error) {
         if (!(error instanceof Refusal)) console.error("Could not reconcile a task delivery.");

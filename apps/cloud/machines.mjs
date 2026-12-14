@@ -69,11 +69,12 @@ export function machines(store, driver, models, configApi, checkout) {
     await run("UPDATE machines SET state=? WHERE id=?", remove ? "deleting" : "stopping", m.id);
     if (m.provider || m.state === "starting" || m.state === "deleting") await driver.stop(m, remove);
     await release(m.id);
-    if (remove) {
+    if (remove) await atomic(async () => {
+      await run("DELETE FROM task_delivery WHERE machine=?", m.id);
       await run("DELETE FROM task_labels WHERE resource=?", m.id);
       await run("DELETE FROM grants WHERE resource=?", m.id);
       await run("UPDATE machines SET state='deleted',provider=NULL,session=NULL,name='' WHERE id=?", m.id);
-    }
+    });
   }
   async function exclusive(id, fn) {
     requireThat(!busy.has(id), "The machine is busy. Try again shortly.", 409);

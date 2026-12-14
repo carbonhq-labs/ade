@@ -16,7 +16,7 @@ import { billing } from "./billing.mjs";
 import { automations } from "./automations.mjs";
 import { shared } from "./shared.mjs";
 import { machines } from "./machines.mjs";
-import { deliveries } from "./delivery.mjs";
+import { deliveries, deliverySchema } from "./delivery.mjs";
 
 async function read(req, limit = 512 * 1024) {
   const chunks = [];
@@ -52,6 +52,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     }
     await (await getMigrations(config)).runMigrations();
     await store.initialize();
+    await store.exec(deliverySchema);
   }
   if (typeof polar === "function") polar = await polar(store);
   const auth = betterAuth(config);
@@ -62,7 +63,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
   const configApi = projectConfig(store, authSecret);
   const publishing = !!publisher && !driver.disabled && !driver.simulated && !previewCode;
   const fleet = machines(store, driver, models, configApi, publishing ? (m, repo, info) => delivery.checkout(m, repo, info) : null);
-  const delivery = publishing ? await deliveries({ store, fleet, driver, models, publisher, authSecret, webhookSecret }) : null;
+  const delivery = publishing ? deliveries({ store, fleet, driver, models, publisher, authSecret, webhookSecret }) : null;
   const collaborate = await shared(store, fleet);
   const catalog = { preview: !!previewCode, compute: !driver.disabled, publishing, agents: driver.simulated ? { claude_code: agents.claude_code } : agents, plans, sizes: driver.sizes ?? sizes, providers: Object.keys(social), local: !!driver.simulated, demo: !!polar.demo };
   const scheduler = await automations(store, fleet, catalog);

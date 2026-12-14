@@ -152,8 +152,19 @@ export function githubPublisher(env, fetcher = fetch) {
       method, redirect: "error", signal: AbortSignal.timeout(15000),
       headers: { authorization: "Bearer " + token, "user-agent": "Carbon", accept: "application/vnd.github+json", "content-type": "application/json" },
       body: body && JSON.stringify(body),
+    }).catch(error => {
+      if (error instanceof TypeError || ["AbortError", "TimeoutError"].includes(error.name))
+        throw new Refusal(503, "GitHub is temporarily unreachable.");
+      throw error;
     });
     if (optional && res.status === 404) return null;
+    if (res.status >= 500 || [408, 429].includes(res.status) ||
+      (res.status === 403 && (res.headers.has("retry-after") || res.headers.get("x-ratelimit-remaining") === "0"))) {
+      const error = new Refusal(503, "GitHub is temporarily unavailable. Try again later.");
+      error.retryAfter = Math.min(3600, Math.max(0, Number(res.headers.get("retry-after")) || 0,
+        Number(res.headers.get("x-ratelimit-reset")) - now() || 0));
+      throw error;
+    }
     requireThat(res.ok, "GitHub refused publication. Check access, installation permissions and branch rules.", 409);
     return res.json();
   }
