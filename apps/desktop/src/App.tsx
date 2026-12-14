@@ -3658,8 +3658,8 @@ function App() {
         <>
           <UpdateRailButton status={updateStatus} blocked={anyRunning} failure={updateFailure(updateManual)} onInstall={() => void installUpdate()} />
           <SubscriptionUsageButton onAccounts={() => openSettings("accounts")} />
-          <ProfileMenu profile={userProfile} current={profileOpen ? "profile" : settingsOpen ? "settings" : undefined}
-            onOpen={closePeek} onProfile={() => openSettings("profile")} onSettings={() => openSettings()} />
+          <ProfileMenu profile={userProfile} current={settingsOpen ? settingsTab : undefined}
+            onOpen={closePeek} onProfile={() => openSettings("profile")} onSettings={openSettings} />
         </>
       }
     />

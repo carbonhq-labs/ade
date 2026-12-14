@@ -172,27 +172,27 @@ export default function CloudConnections({ server, agents, github, onVerified }:
   };
 
   return (
-    <section className="@container grid gap-2 text-ui">
-      <div>
-        <h3 className="font-medium">Your connections</h3>
+    <section className="settings-section @container text-ui" data-setting="Your connections">
+      <header>
+        <h2>Your connections</h2>
         <p className="mt-1 text-muted-foreground">{local
           ? "Choose which logins to share with agents and setup scripts on private Cloud machines."
           : `Accounts signed in on ${serverName(server)}.`}</p>
-      </div>
-      <div className="overflow-hidden rounded-lg border border-border bg-foreground/3">
+      </header>
+      <div className="settings-card overflow-hidden">
         <div className="flex items-center justify-between px-4 py-4">
           <span className="font-medium">{agents === null ? "Loading connections…" :
             `${connections.length} connection${connections.length === 1 ? "" : "s"}`}</span>
           <Button variant="ghost" size="icon-sm" aria-label="Add a connection" onClick={(e) => openDrawer(e.currentTarget, "picker")}><Plus /></Button>
         </div>
-        {connections.length > 0 && <div className={`${grid} hidden border-t border-border py-3 text-xs text-muted-foreground @lg:grid`}>
+        {connections.length > 0 && <div className={`${grid} hidden border-t border-hairline py-3 text-xs text-muted-foreground @lg:grid`}>
           <span className="pl-11">Account</span><span>5h left</span><span>7d left</span><span>Refreshes</span>
         </div>}
         {connections.map(({ id, name, usage, canShare }) => {
           const provider = cloudProviders[id];
           const enabled = !!settings && !settings.disabled.includes(id);
           const open = expanded === id;
-          return <div key={id} className="border-t border-border">
+          return <div key={id} className="border-t border-hairline">
             <div className={`${grid} py-3.5`}>
               <div className="flex min-w-0 items-center gap-3">
                 <Mark id={id} />
@@ -205,7 +205,7 @@ export default function CloudConnections({ server, agents, github, onVerified }:
               </div>
               <Usage row={usage} now={now} />
               <div className="flex items-center justify-end gap-1">
-                {canShare && <Switch className="mr-1 data-[state=checked]:bg-[#4365ec] [&_span]:bg-white"
+                {canShare && <Switch className="mr-1"
                   checked={enabled} disabled={!settings || saving} aria-label={`Share ${provider.name} with Cloud`}
                   onCheckedChange={(next) => void toggle(id, next)} />}
                 <Button variant="ghost" size="icon-sm" aria-label={`Manage ${provider.name}`} onClick={(e) => openDrawer(e.currentTarget, id)}><Ellipsis /></Button>

@@ -630,7 +630,7 @@ export default function AccountsSettings({
   }, [formOpen, onFormOpen]);
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className={only ? "flex flex-col gap-5" : "settings-stack"}>
       {/* No preamble about the logins. A paragraph here explained *Carbon's*
           constraints — which CLI can be driven headlessly and which cannot — to
           a reader who came to see which account they are on. Both facts are
@@ -689,13 +689,13 @@ export default function AccountsSettings({
       </SettingsHeaderAction>
 
       {managedCloud && !signingIn && !only && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-border p-4 text-ui">
+        <div data-setting="Your connections" className="settings-card flex items-center justify-between gap-3 p-4 text-ui">
           <div><h3 className="font-medium">Your connections</h3>
             <p className="text-muted-foreground">Connect once for this Mac and Carbon Cloud. Other servers stay separate.</p></div>
-          <Button className="rounded-full transition-colors active:not-aria-[haspopup]:translate-y-0" size="sm" variant="outline" onClick={() => cloudDialog.emit({ connections: true })}>Manage connections</Button>
+          <Button className="rounded-full transition-colors! active:scale-none!" size="sm" variant="outline" onClick={() => cloudDialog.emit({ connections: true })}>Manage connections</Button>
         </div>
       )}
-      {!signingIn && !only && <AgentRecordsRow />}
+      {!signingIn && !only && <div className="settings-card settings-rows"><AgentRecordsRow /></div>}
       {!managedCloud && !signingIn && !only && IS_MAC && "__TAURI_INTERNALS__" in window &&
         <CloudConnections server={LOCAL} agents={agents} github={github.account} onVerified={() => void refresh()} />}
       {error && <p className="text-ui text-destructive">{error}</p>}
@@ -724,7 +724,8 @@ export default function AccountsSettings({
           onDone={() => setSigningIn(null)}
         />
       ) : (
-        agents.filter((agent) => supportsAgent(agent.harness, server) && (!only || agent.installed)).map((agent) => {
+        <div className={only ? "flex flex-col gap-5" : "settings-card settings-rows"}>
+        {agents.filter((agent) => supportsAgent(agent.harness, server) && (!only || agent.installed)).map((agent) => {
           const on = only !== undefined || enabledAgents.includes(agent.harness);
           // pi's rows are the providers it is *configured* for, and its own
           // list is a seed rather than a catalogue — a name this build never
@@ -840,11 +841,12 @@ export default function AccountsSettings({
               )}
             </div>
           );
-        })
+        })}
+        </div>
       )}
 
       {!signingIn && (!only || github.account || github.error) && (
-        <div className="flex flex-col gap-1.5">
+        <div data-setting="GitHub" className={cn("flex flex-col gap-1.5", !only && "settings-card p-4")}>
           <div className="flex items-center gap-2">
             <GitHubIcon className="size-4 text-muted-foreground" />
             <span className="text-ui font-medium">GitHub</span>

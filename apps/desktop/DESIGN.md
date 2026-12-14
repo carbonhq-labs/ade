@@ -295,15 +295,15 @@ Card name its subject — it and `worktree-failed` the only two that do — brea
 
 **Settings keeps the rail and toolbar.** The profile avatar at the rail's foot opens Profile and Settings, and marks either page as current. The Settings section list sits inside the sheet on the task sidebar's half-frame scrim. Both pages use `WindowToolbar` for traffic-light clearance, height and drag behaviour. Back and Forward include the profile and each Settings section. Escape returns to the page underneath. Navigation shortcuts stay live and session controls are suspended.
 
-**Row = label and reason left, control right** (`SettingRow`), **except where control wider than a switch — then it go under label, full width** (`stacked`). Beside-the-label take its width out of description, which then wrap to three ragged line and leave orphan, and dialog read as set of row that don't fit rather than list of setting. Under = also where picker want to be: option ranged along one edge, not pushed against far one. Description **not optional except where control show answer instead of telling it** — see theme row below; everywhere else it where "why is this off by default" live, and row with bare label make reader guess.
+**Search sits above the section list.** It matches page titles, groups of controls and individual setting names, including shortcuts. Typing leaves the open page in place. Enter opens the first result and arrow keys move through the list. Escape clears a query before leaving Settings. Keep the search entries in `SettingsNavigation` in sync with labels and `data-setting` targets.
 
-**Page, not dialog, and content capped at 40rem, left-aligned.** Settings take whole window — list where sidebar stand, group filling rest — because every dialog width it tried was argument about prose measure. Cap keep that measure on wide window. Setting that cannot apply on this platform **disabled, not hidden**: row that vanish read as setting app forgot, and sentence under it = only place reason can be said.
+**Center the page within the available space.** Cap the column at 46rem. Align the title and group headings with the labels inside each card. Use space between groups and hairlines between related rows.
+
+**Keep the control beside its label and explanation** (`SettingRow`). Use `stacked` for wide pickers. At narrower widths, move wide controls below the label. When a setting is unavailable, keep the row visible and explain why.
 
 **Switch one rung up from composer's own toggle** — `h-4 w-7` against its `h-3 w-5`. There track sit inside toolbar button among other 12px chrome; here it thing being pressed and have to take click on own.
 
 **Copy say what it for and what it never touch, and stop.** Analytics row = two sentence, no itemised field list. Naming every field read as something to be wary of; "analytics" alone read as behavioural tracking. Second sentence — conversation and activity never collected — carry row.
-
-**Group heading arrive with second group, not before.** One heading over only group there was = label for dialog, which `DialogTitle` already is. Separated by **space, not rules**, for reason PR panel's own sections are.
 
 **Theme picked by looking at it, not by reading label.** Swatch draw theme's own backdrop — gradient and all — because each swatch carry `data-theme`/`data-mode` itself, so palette blocks match it exactly as they match `<html>`. Follow that swatch cannot drift from theme it stand for, which table of colours in TSX could and eventually would. Square, so it read as sample of colour rather than as picture of window.
 

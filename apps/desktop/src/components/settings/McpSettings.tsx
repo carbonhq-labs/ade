@@ -192,7 +192,7 @@ export default function McpSettings({ projects, focus, onFocused }: {
   const statusError = (owner: Harness) => status?.errors.find((e) => e.harness === owner)?.error;
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="settings-stack">
       <SettingsHeaderAction>
         {editing ? (
           <Button variant="ghost" size="icon-sm" aria-label="Back" className="-order-1" onClick={() => setEditing(null)}>
@@ -201,6 +201,7 @@ export default function McpSettings({ projects, focus, onFocused }: {
         ) : (
           <>
             <Button
+              data-setting="Add server"
               variant="secondary"
               size="sm"
               className="ml-auto"
@@ -262,7 +263,7 @@ export default function McpSettings({ projects, focus, onFocused }: {
             const target: McpTarget | null = source.file ? { file: source.file, project: source.project } : null;
             const failed = statusError(source.owner);
             return (
-              <section key={source.id} className="flex flex-col gap-1">
+              <section key={source.id} className="settings-card settings-source flex flex-col gap-1">
                 <GroupHeader
                   icon={source.file === "carbon" ? <CarbonIcon className="size-4" /> : <AgentIcon harness={source.owner} className="size-4" />}
                   title={title}
@@ -499,7 +500,7 @@ function ServerForm({
 
   return (
     <form
-      className="@container flex flex-col gap-3 rounded-xl border border-border/60 p-3"
+      className="settings-card @container flex flex-col gap-3 p-4"
       onSubmit={(e) => {
         e.preventDefault();
         if (!ready || saving) return;
