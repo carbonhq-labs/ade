@@ -21,6 +21,7 @@ import Chat from "@/components/Chat";
 import ChatInput from "@/components/ChatInput";
 import DiffWorkerPool from "@/components/DiffWorkerPool";
 import NoticeStack from "@/components/NoticeStack";
+import WorkspaceDialog from "@/components/cloud/WorkspaceDialog";
 import LinkDialog from "@/components/chat/LinkDialog";
 import QuitDialog from "@/components/QuitDialog";
 import type { SettingsTab } from "@/components/SettingsPage";
@@ -4892,6 +4893,7 @@ function App() {
     <DragGhost />
     <QuitDialog />
     <LinkDialog />
+    <WorkspaceDialog />
     {profileOpen && (
       <ProfilePage profile={userProfile} onSave={saveProfile} onClose={closeSettings} rail={rail}
         navigation={navigation} activity={activityCards} fullscreen={fullscreen}

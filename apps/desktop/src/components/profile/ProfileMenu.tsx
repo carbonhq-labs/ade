@@ -1,4 +1,4 @@
-import { ChevronRight, CircleUserRound, Settings } from "lucide-react";
+import { ChevronRight, CircleUserRound, Cloud, Settings } from "lucide-react";
 
 import ProfileAvatar from "@/components/profile/ProfileAvatar";
 import ShortcutKeys from "@/components/ShortcutKeys";
@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { UserProfile } from "@/lib/userProfile";
+import { cloudDialog, managedCloud } from "@/lib/workspaceCloud";
 import { cn } from "@/lib/utils";
 
 export function UserAvatar({ profile, className }: { profile: UserProfile; className?: string }) {
@@ -55,6 +56,10 @@ export default function ProfileMenu({ profile, current, onOpen, onProfile, onSet
           <CircleUserRound strokeWidth={1.6} />
           Profile
         </DropdownMenuItem>
+        {managedCloud && <DropdownMenuItem onSelect={() => cloudDialog.emit({})} className="gap-2.5 px-2 py-1.5">
+          <Cloud strokeWidth={1.6} />
+          Carbon Cloud
+        </DropdownMenuItem>}
         <DropdownMenuItem onSelect={onSettings} aria-current={current === "settings" ? "page" : undefined}
           className="gap-2.5 px-2 py-1.5">
           <Settings strokeWidth={1.6} />

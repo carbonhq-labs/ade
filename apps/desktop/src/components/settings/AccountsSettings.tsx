@@ -1,7 +1,8 @@
+import { cloudDialog, managedCloud } from "@/lib/workspaceCloud";
 import { supportsAgent } from "@/lib/agentPlatform";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke, LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
-import { serverName, useServers } from "@/lib/servers";
+import { serverName } from "@/lib/servers";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ArrowLeftOutline18, CheckOutline18, CopyOutline18, DotsOutline18, ExternalLinkOutline18, PlusOutline18, RefreshClockwiseOutline18, SquareTerminalOutline18 } from "@/components/icons/nucleo";
 
@@ -592,10 +593,7 @@ export default function AccountsSettings({
   // which is the gate. Four child processes on every settings open, whichever
   // tab the reader wanted, is the cost the external-app scan next door is
   // deliberately not paying either.
-  // Which machine's accounts are drawn: the selected session's by default. A
-  // server other than the session's is asked in its own home directory.
-  const servers = useServers();
-  const [server, setServer] = useState<ServerId>(() => only ?? serverOfPath(cwd));
+  const server = only ?? LOCAL;
   const askIn = serverOfPath(cwd) === server ? cwd : "";
   const { agents, busy: agentsBusy, error, refresh: refreshAgents, addAccount, signOut } = useAgentAccounts(askIn, server);
   const github = useGithub(server);
@@ -690,32 +688,16 @@ export default function AccountsSettings({
         )}
       </SettingsHeaderAction>
 
-      {/* Above the server picker: it writes to every server, not the picked one. */}
-      {!signingIn && !only && <AgentRecordsRow />}
-
-      {servers.length > 0 && !signingIn && !only && (
-        <ServerPicker
-          value={server}
-          options={[LOCAL, ...servers.map((s) => s.id)]}
-          onPick={(next) => {
-            setConfirming(null);
-            setServer(next);
-          }}
-        />
+      {managedCloud && !signingIn && !only && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-border p-4 text-ui">
+          <div><h3 className="font-medium">Your connections</h3>
+            <p className="text-muted-foreground">Connect once for this Mac and Carbon Cloud. Other servers stay separate.</p></div>
+          <Button className="rounded-full transition-colors active:not-aria-[haspopup]:translate-y-0" size="sm" variant="outline" onClick={() => cloudDialog.emit({ connections: true })}>Manage connections</Button>
+        </div>
       )}
-
-      {!signingIn && !only && IS_MAC && "__TAURI_INTERNALS__" in window &&
-        (server === LOCAL || servers.some((s) => s.id === server && s.url.startsWith("cloud://") && s.status === "connected")) && (
-          <CloudConnections key={server} server={server} agents={agents} github={github.account}
-            onVerified={(target) => {
-              if (target === server) void refresh();
-              else {
-                setConfirming(null);
-                setServer(target);
-              }
-            }} />
-        )}
-
+      {!signingIn && !only && <AgentRecordsRow />}
+      {!managedCloud && !signingIn && !only && IS_MAC && "__TAURI_INTERNALS__" in window &&
+        <CloudConnections server={LOCAL} agents={agents} github={github.account} onVerified={() => void refresh()} />}
       {error && <p className="text-ui text-destructive">{error}</p>}
 
       {agents === null ? (
@@ -957,12 +939,12 @@ function useGithub(server: ServerId) {
 
 /// Which machine the tab is about, drawn only once a remote server exists.
 export function ServerPicker({
-  label = "Accounts on",
+  label,
   value,
   options,
   onPick,
 }: {
-  label?: string;
+  label: string;
   value: ServerId;
   options: ServerId[];
   onPick: (server: ServerId) => void;

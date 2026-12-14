@@ -1,0 +1,50 @@
+import { getSessionCookie } from "better-auth/cookies";
+import { hash, now, secret } from "./store.mjs";
+import { requireThat } from "./plans.mjs";
+
+export function providers(env) {
+  const entries = {};
+  for (const id of ["github", "google"]) {
+    const clientId = env[id.toUpperCase() + "_CLIENT_ID"];
+    const clientSecret = env[id.toUpperCase() + "_CLIENT_SECRET"];
+    if (clientId && clientSecret) entries[id] = { clientId, clientSecret };
+  }
+  return entries;
+}
+
+export function desktopLogin(auth, social, url) {
+  const codes = new Map();
+  return async (req, res, path) => {
+    for (const [k, item] of codes) if (item.expires <= now()) codes.delete(k);
+    const [, , provider, challenge] = path.split("/");
+    if (provider === "exchange") {
+      const verifier = req.headers.authorization?.slice(7) ?? "";
+      const item = codes.get(challenge);
+      requireThat(item && hash(verifier) === item.challenge, "Sign-in code expired or invalid.", 401);
+      codes.delete(challenge);
+      res.setHeader("Content-Type", "application/json");
+      return res.end(JSON.stringify({ token: item.token }));
+    }
+    requireThat(/^[a-f0-9]{64}$/.test(challenge), "Check the sign-in link.");
+    if (provider === "complete") {
+      const headers = new Headers({ cookie: req.headers.cookie ?? "" });
+      const session = await auth.api.getSession({ headers });
+      const token = getSessionCookie(headers);
+      requireThat(session && token, "Sign in again.", 401);
+      const code = secret().slice(0, 12);
+      codes.set(code, { token, challenge, expires: now() + 120 });
+      res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      return res.end(`<!doctype html><title>Carbon</title><h1>Finish signing in to Carbon</h1>
+        <p>Enter this code in the Carbon app where you started sign-in. Never send it to anyone.</p><h2>${code}</h2>`);
+    }
+    requireThat(Object.hasOwn(social, provider), "This provider is not configured.", 404);
+    const result = await auth.api.signInSocial({ asResponse: true, body: {
+      provider, callbackURL: url + "/login/complete/" + challenge, disableRedirect: true,
+    } });
+    const data = await result.json();
+    requireThat(result.ok && data.url, "Couldn’t open sign-in.", 502);
+    res.writeHead(302, { Location: data.url, "Set-Cookie": result.headers.getSetCookie() });
+    res.end();
+  };
+}

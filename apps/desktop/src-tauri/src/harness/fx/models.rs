@@ -443,9 +443,11 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// `None` on a long list (gateway), which carries no rows.
 async fn probe() -> Result<(Option<String>, Vec<Model>)> {
     let bin = crate::binpath::fx().await;
+    let mut command = crate::binpath::command(&bin);
+    crate::provider_connections::configure(&mut command, Some(crate::harness::Harness::Fx)).await;
     let output = tokio::time::timeout(
         PROBE_TIMEOUT,
-        crate::binpath::command(&bin)
+        command
             .args(["models", "--json"])
             .env("PATH", crate::harness::agent_path(&bin))
             // Killed if the timeout drops the future, or the hung `fx models`

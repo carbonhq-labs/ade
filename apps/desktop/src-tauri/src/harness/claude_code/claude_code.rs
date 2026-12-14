@@ -176,6 +176,7 @@ pub async fn init(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    crate::provider_connections::configure(&mut command, Some(crate::harness::Harness::ClaudeCode)).await;
     let (mut child, _process_tree) = crate::local_servers::ProcessTree::spawn_agent(&mut command)
         .map_err(|error| anyhow::anyhow!("couldn't start claude: {error}"))?;
 

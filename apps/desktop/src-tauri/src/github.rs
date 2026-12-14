@@ -806,7 +806,9 @@ pub(crate) async fn gh(cwd: &str, args: &[&str]) -> Result<String, String> {
         return Err(format!("{cwd} no longer exists."));
     }
 
-    let out = binpath::command(bin)
+    let mut command = binpath::command(bin);
+    crate::provider_connections::configure(&mut command, None).await;
+    let out = command
         .kill_on_drop(true)
         .args(args)
         .current_dir(cwd)

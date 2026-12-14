@@ -162,6 +162,8 @@ export const APP_COMMANDS = new Set([
   "local_server",
   "prepare_cloud",
   "discard_cloud",
+  "mac_provider_connection",
+  "github_device_login",
   "cloud_login_settings",
   "set_cloud_login_enabled",
   "cloud_claude_label",
