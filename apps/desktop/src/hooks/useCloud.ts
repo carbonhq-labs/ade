@@ -1,9 +1,17 @@
 import { useEffect, useRef, useState } from "react";
+import { AGENT_NAMES, HARNESS_ORDER } from "@/lib/model";
+import { cloudAccountState } from "@/lib/cloudAccounts";
 import { invoke, listen, LOCAL, qualify, serverOfPath } from "@/lib/transport";
-import type { Project } from "@/types/events";
+import type { AgentAccounts, Harness, Project } from "@/types/events";
 
 type Ready = { server: string; path: string; branch: string };
-type Setup = { project: string; progress?: string; ready?: Ready; error?: string };
+type Setup = {
+  project: string;
+  progress?: string;
+  ready?: Ready;
+  error?: string;
+  login?: { server: string; harness: Harness; canLogin: boolean; recheck: () => void };
+};
 export type CloudPicker = {
   state: Setup | null;
   start: (path: string) => void;
@@ -14,25 +22,62 @@ export function discardCloud(server: string) {
   void invoke("discard_cloud", { server }, LOCAL).catch(console.error);
 }
 
-export function useCloud(path: string | null, base: string | null, projects: Project[],
+export function useCloud(path: string | null, base: string | null, projects: Project[], harness: Harness,
   attached: (server: string, list: Project[]) => void) {
-  const [state, setState] = useState<Setup | null>(null);
+  const [setup, setSetup] = useState<Setup | null>(null);
   const active = useRef<string | null>(null);
+
+  const ready = setup?.ready;
+  const [check, setCheck] = useState<{ machine: Ready; accounts: AgentAccounts[] } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const needsAccount = HARNESS_ORDER.includes(harness);
+
+  useEffect(() => {
+    if (!ready) return;
+    let live = true;
+    invoke<AgentAccounts[]>("agent_accounts", { cwd: ready.path }, ready.server)
+      .then((accounts) => { if (live) setCheck({ machine: ready, accounts }); })
+      .catch(() => { if (live) setCheck({ machine: ready, accounts: [] }); });
+    return () => { live = false; };
+  }, [ready, attempt]);
+
+  function recheck() {
+    setCheck(null);
+    setAttempt((n) => n + 1);
+  }
+
+  // A different agent can be picked while setup is running or after it finishes.
+  let state = setup;
+  if (setup && ready && needsAccount) {
+    const agent = check?.machine === ready ? check.accounts.find((a) => a.harness === harness) : null;
+    const status = cloudAccountState(agent);
+    if (check?.machine !== ready) {
+      state = { project: setup.project, progress: "Checking Cloud sign-in…" };
+    } else if (status !== "connected") {
+      const label = agent?.label ?? AGENT_NAMES[harness];
+      state = {
+        project: setup.project,
+        progress: status === "missing" ? `${label} isn’t installed on Cloud`
+          : status === "signed_out" ? `Sign in to ${label} on Cloud` : `Couldn’t verify ${label} sign-in on Cloud`,
+        login: { server: ready.server, harness, canLogin: status === "signed_out", recheck },
+      };
+    }
+  }
 
   function cancel() {
     if (active.current) discardCloud(active.current);
     active.current = null;
-    setState(null);
+    setSetup(null);
   }
 
   useEffect(() => {
-    if (state && state.project !== path) cancel();
-  }, [state, path]);
+    if (setup && setup.project !== path) cancel();
+  }, [setup, path]);
 
   useEffect(() => {
     const off = listen<{ server: string; message: string }>("cloud_progress", ({ payload, server }) => {
       if (server !== LOCAL || active.current !== payload.server) return;
-      setState((old) => old && !old.ready && !old.error ? { ...old, progress: payload.message } : old);
+      setSetup((old) => old && !old.ready && !old.error ? { ...old, progress: payload.message } : old);
     });
     return () => {
       void off.then((remove) => remove());
@@ -47,7 +92,7 @@ export function useCloud(path: string | null, base: string | null, projects: Pro
     const requestId = crypto.randomUUID();
     const id = `cloud-${requestId}`;
     active.current = id;
-    setState({ project: cwd });
+    setSetup({ project: cwd });
     try {
       const ready = await invoke<Ready>("prepare_cloud", { requestId, cwd, base: path === cwd ? base : null }, LOCAL);
       if (active.current !== id) return discardCloud(ready.server);
@@ -58,12 +103,12 @@ export function useCloud(path: string | null, base: string | null, projects: Pro
       if (project.space) list = await invoke<Project[]>("set_project_space", { path: folder, space: project.space });
       if (active.current !== id) return;
       attached(ready.server, list);
-      setState({ project: cwd, ready: { ...ready, path: folder } });
+      setSetup({ project: cwd, ready: { ...ready, path: folder } });
     } catch (e) {
       discardCloud(id);
       if (active.current !== id) return;
       active.current = null;
-      setState({ project: cwd, error: String(e) });
+      setSetup({ project: cwd, error: String(e) });
     }
   }
 
@@ -71,7 +116,7 @@ export function useCloud(path: string | null, base: string | null, projects: Pro
   function take() {
     if (!state?.ready || state.project !== path || state.ready.server !== active.current) return null;
     active.current = null;
-    setState(null);
+    setSetup(null);
     return state.ready;
   }
 

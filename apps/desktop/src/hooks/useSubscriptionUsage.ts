@@ -3,11 +3,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useEnabledNativeAgents } from "@/hooks/useEnabledAgents";
 import { isWindowFocused, onFocusChange } from "@/lib/focus";
 import { reportedSubscriptions } from "@/lib/subscriptionUsage";
-import { invoke, LOCAL } from "@/lib/transport";
+import { invoke, LOCAL, type ServerId } from "@/lib/transport";
 import type { SubscriptionUsage } from "@/types/events";
 
 /// Polls account usage while visible and coalesces refreshes without touching any session state.
-export function useSubscriptionUsage() {
+export function useSubscriptionUsage(server: ServerId = LOCAL) {
   const enabledAgents = useEnabledNativeAgents();
   const [reportedRows, setReportedRows] = useState<ReturnType<typeof reportedSubscriptions>>([]);
   const [loading, setLoading] = useState(true);
@@ -23,7 +23,7 @@ export function useSubscriptionUsage() {
     busy.current = true;
     setLoading(true);
     try {
-      const next = await invoke<SubscriptionUsage[]>("subscription_usage", { refresh: force }, LOCAL);
+      const next = await invoke<SubscriptionUsage[]>("subscription_usage", { refresh: force }, server);
       if (mounted.current) {
         setReportedRows(reportedSubscriptions(next));
         setError(false);
@@ -38,7 +38,7 @@ export function useSubscriptionUsage() {
         setNow(Date.now());
       }
     }
-  }, []);
+  }, [server]);
 
   useEffect(() => {
     mounted.current = true;

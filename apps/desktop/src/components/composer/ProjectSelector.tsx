@@ -12,7 +12,7 @@ import { projectAppearance } from "@/lib/projectAppearance";
 import { byMachineName, canLinkTo, machinesOf, preferredPath, type MachineProject } from "@/lib/projectMachines";
 import { serverName, useServers } from "@/lib/servers";
 import { LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
-import { LOCAL_MACHINE } from "@/lib/platform";
+import { IS_MAC, LOCAL_MACHINE } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import type { Project } from "@/types/events";
 
@@ -128,8 +128,8 @@ export default function ProjectSelector({
                 }}>
                 <Cloud />Cloud
                 <span className="text-muted-foreground/80">
-                  {!current ? "Choose a project first" : !local ? "Choose this computer first" : !cloud.state ? "Pushed branch · Uses credits"
-                    : cloud.state.error ? "Retry setup" : cloud.state.ready ? "Ready" : "Setting up…"}
+                  {!current ? "Choose a project first" : !local ? "Choose this computer first" : !cloud.state ? (IS_MAC ? "Shares Mac logins · Uses credits" : "Pushed branch · Uses credits")
+                    : cloud.state.error ? "Retry setup" : cloud.state.login ? "Check sign-in" : cloud.state.ready ? "Ready" : "Setting up…"}
                 </span>
                 {cloud.state && <Check className="ml-auto" />}
               </button>}

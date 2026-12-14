@@ -12,21 +12,14 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { AGENT_NAMES } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/types/events";
 
+export { AGENT_NAMES };
+
 /// Shared by the MCP and Skills tabs, which both list what an agent loads
 /// grouped by the file or folder it lives in.
-
-/// The agents' names as Rust's `Harness::label` gives them.
-export const AGENT_NAMES: Record<Harness, string> = {
-  claude_code: "Claude Code",
-  codex: "Codex",
-  pi: "pi",
-  fx: "fx",
-  vibe: "Mistral Vibe",
-  grok: "Grok Build",
-};
 
 /// The order groups are drawn in: the agents the most readers run first.
 export const AGENT_ORDER: Harness[] = ["claude_code", "codex", "vibe", "grok", "fx", "pi"];

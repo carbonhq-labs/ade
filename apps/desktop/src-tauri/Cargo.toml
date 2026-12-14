@@ -186,6 +186,7 @@ rustix = { version = "1", features = ["fs"] }
 # so it cannot be switched per model or per machine. Split across two tables
 # rather than one entry, since the `metal` feature does not compile elsewhere.
 [target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { version = "3", optional = true }
 # macOS hands a *silent* stream to a process without microphone permission
 # rather than refusing it, so nothing downstream can tell "denied" from "quiet
 # room". This is what actually raises the system prompt. See transcription/.
@@ -221,6 +222,8 @@ desktop = [
   "dep:tauri-plugin-dialog",
   "dep:tauri-plugin-updater",
   "dep:tauri-plugin-macos-permissions",
+  "dep:security-framework",
+  "dep:tempfile",
   "dep:tauri-plugin-window-state",
   "dep:notify-rust",
   "dep:cpal",
@@ -240,7 +243,7 @@ desktop = [
   "dep:zip",
   "dep:flate2",
 ]
-cef = ["desktop", "dep:cef", "dep:tempfile", "dep:raw-window-handle"]
+cef = ["desktop", "dep:cef", "dep:raw-window-handle"]
 # `connect` and TLS: a server reaches other machines too (machines.rs).
 serve = [
   "dep:tokio-tungstenite",
