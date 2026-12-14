@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select-field";
-import { cloudDialog, external, request, type Workspace, type Overview } from "@/lib/workspaceCloud";
+import { openCloudSettings, external, request, type Workspace, type Overview } from "@/lib/workspaceCloud";
 
 type Settings = {
   enabled?: boolean; base?: string; authors?: string; ignore?: string; paths?: string; labels?: string;
@@ -18,7 +18,7 @@ export function Reviews({ w, overview }: { w: Workspace; overview: Overview }) {
     <h2>Automatic reviews</h2>
     <div className="settings-card settings-rows">
       {!project ? <div className="flex items-center justify-between gap-2"><p>Add a GitHub project to start reviewing pull requests.</p>
-        <Button size="sm" onClick={() => cloudDialog.emit({ projects: true })}>Add project</Button></div> : <>
+        <Button size="sm" onClick={() => openCloudSettings.emit("workspaceProjects")}>Add project</Button></div> : <>
         <div className="flex items-center justify-between gap-2">Repository
           <SelectField label="Repository" roundedMenu value={project.id} onChange={select}
             options={projects.map(p => ({ value: p.id, label: p.repo }))} /></div>
@@ -78,7 +78,7 @@ function ReviewForm({ workspace, project, overview }: { workspace: string; proje
             </div>
           </details>
           {overview.compute === false ? <p>Publishing requires a connected Cloud worker. This preview cannot post to GitHub.</p>
-            : !connected ? <Button variant="outline" size="sm" type="button" onClick={() => cloudDialog.emit({ connections: true })}>Connect GitHub and a model</Button> : <>
+            : !connected ? <Button variant="outline" size="sm" type="button" onClick={() => openCloudSettings.emit("accounts")}>Connect GitHub and a model</Button> : <>
               <label className="flex items-start gap-2"><input className="mt-1" type="checkbox" name="publish" required />
                 {overview.local ? "Run a simulated review on a sample PR. No GitHub post or model charge." : "Use my model, GitHub account and workspace minutes to publish review comments automatically. Carbon won’t approve or block merges."}</label>
               <Button className="justify-self-end" size="sm">{settings.enabled ? "Save changes" : "Turn on reviews"}</Button>

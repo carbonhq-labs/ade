@@ -1,8 +1,10 @@
+import SignIn from "@/components/cloud/SignIn";
+import WorkspaceSetup from "@/components/cloud/WorkspaceSetup";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select-field";
-import { loadOverview, request, signOut, useCloudAccount, type Workspace } from "@/lib/workspaceCloud";
+import { loadOverview, managedCloud, request, signOut, useCloudAccount, type Workspace } from "@/lib/workspaceCloud";
 
 type Account = { providers: string[]; sessions: { id: string; current: boolean; created: string; expires: string; device?: string }[] };
 type Event = { id: string; action: string; actor: string; created: number };
@@ -12,6 +14,7 @@ const date = (seconds: number) => new Date(seconds * 1000).toLocaleString();
 
 export function AccountSettings() {
   const { overview } = useCloudAccount();
+  const [showPlans, setShowPlans] = useState(false);
   const [account, setAccount] = useState<Account>();
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
@@ -23,7 +26,7 @@ export function AccountSettings() {
     }).catch(e => { if (current) setStatus(e.message); });
     return () => { current = false; };
   }, [user?.id]);
-  if (!user) return null;
+  if (!user) return managedCloud ? <div data-setting="Sign in"><SignIn /></div> : null;
   async function update(path: string, form?: HTMLFormElement, revoke?: string) {
     setBusy(true);
     setStatus("");
@@ -37,7 +40,7 @@ export function AccountSettings() {
     } catch (e) { setStatus(String(e)); }
     finally { setBusy(false); }
   }
-  return <fieldset disabled={busy} className="settings-section text-ui">
+  return <fieldset disabled={busy} className="settings-section min-w-0 text-ui">
     <h2>Profile</h2>
     <div className="settings-card settings-rows">
       <form className="flex items-center gap-2" data-setting="Display name" onSubmit={e => { e.preventDefault(); void update("update-user", e.currentTarget); }}>
@@ -48,6 +51,12 @@ export function AccountSettings() {
       <div className="flex flex-wrap items-center gap-2"><span className="mr-auto">{user.email}</span>
         {account?.providers.map(p => <span className="capitalize text-muted-foreground" key={p}>{p === "credential" ? "Email" : p}</span>)}
         <Button variant="outline" size="sm" onClick={() => update("logout")}>Log out</Button></div>
+    </div>
+    <div data-setting="Plans and workspaces" className="mt-5">
+      <Button variant="outline" size="sm" aria-expanded={showPlans} onClick={() => setShowPlans(!showPlans)}>
+        Plans and workspaces
+      </Button>
+      {showPlans && <div className="mt-4"><WorkspaceSetup /></div>}
     </div>
     {status && <p role="status" className="px-4">{status}</p>}
     {account?.providers.includes("credential") && <>

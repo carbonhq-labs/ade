@@ -21,7 +21,7 @@ export type TaskOptions = {
 
 export type Destination = { projectName?: string; pick?: (id: string) => void; active: boolean; select: (active: boolean) => void };
 
-export function sizeAllowed(w: Workspace, size: Overview["sizes"][number]) {
+export function sizeAllowed(w: Pick<Workspace, "plan">, size: Overview["sizes"][number]) {
   const ranks = ["plus", "pro", "max"];
   return size.available !== false && ranks.indexOf(w.plan ?? "") >= ranks.indexOf(size.plan ?? "plus");
 }

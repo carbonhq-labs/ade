@@ -1,16 +1,16 @@
 import { readLocalStorage } from "./useLocalStorage";
 import { useRef, useState } from "react";
 import { groupFor, remoteOf, type MachineProject } from "@/lib/projectMachines";
-import { cloudDialog, loadOverview, request, useCloudAccount } from "@/lib/workspaceCloud";
+import { cloudDialog, openCloudSettings, loadOverview, request, useCloudAccount } from "@/lib/workspaceCloud";
 import { cloudBranches, organize, publishTask, sharedLabels, sizeAllowed, useTranscriptSync, type TaskOptions } from "@/lib/taskOptions";
 import type { BranchList } from "@/types/events";
 import type { Draft } from "./useDrafts";
 
-export function useComposerTask({ projects, path, branches, draft, update, local, error, onStarted }: {
-  onStarted?: (id: string) => void; projects: MachineProject[]; path: string | null; branches: BranchList | null; draft?: Draft;
+export function useComposerTask({ projects, path, branches, draft, update, local, error, onStarted, harness }: {
+  harness?: string; onStarted?: (id: string) => void; projects: MachineProject[]; path: string | null; branches: BranchList | null; draft?: Draft;
   update: (id: string, value: Partial<Draft>) => void; local: boolean; error: (message: string) => void;
 }) {
-  const { w, overview, plan } = useCloudAccount();
+  const { w, overview, plan, ready } = useCloudAccount();
   useTranscriptSync(overview);
   const [fresh, setFresh] = useState<TaskOptions>({});
   const options = draft ? draft.taskOptions ?? {} : fresh;
@@ -27,7 +27,7 @@ export function useComposerTask({ projects, path, branches, draft, update, local
   const mismatch = !!options.workspace && (options.workspace !== team?.id || options.user !== overview?.user.id);
   function change(patch: Partial<TaskOptions>) {
     const next = { ...options, ...patch };
-    if (mismatch && patch.audience && options.cloud) return error("Reset the Cloud destination before choosing access.");
+    if (mismatch && patch.audience && options.cloud && patch.cloud !== false) return error("Reset the Cloud destination before choosing access.");
     if (patch.audience || patch.cloud !== undefined) {
       const scoped = next.cloud || (next.audience && next.audience !== "private");
       next.workspace = scoped ? w?.id : undefined;
@@ -37,10 +37,13 @@ export function useComposerTask({ projects, path, branches, draft, update, local
     else setFresh(next);
   }
   function select(active: boolean) {
-    if (active && (!plan || !w || !overview || (path && !project))) {
-      if (path && local && plan) return cloudDialog.emit({ projects: true, name: group?.name, localPath: path, repo });
-      cloudDialog.emit({ repo });
-      return;
+    if (active && !plan) return;
+    const providers = harness && overview?.agents[harness];
+    if (active && (!ready || (providers && !providers.some(id => overview?.connections.includes(id))))) {
+      return openCloudSettings.emit("accounts");
+    }
+    if (active && path && !project) {
+      return openCloudSettings.emit(local ? { projects: true, name: group?.name, localPath: path, repo } : "workspaceProjects");
     }
     if (active && w && project?.audience === "private") {
       change({ cloud: true, project: project.id, branch: undefined, size: undefined, audience: "private", users: [] });
@@ -49,7 +52,8 @@ export function useComposerTask({ projects, path, branches, draft, update, local
     const audience = active && w && (w.mySharing === "workspace" || w.mySharing === "inherit" && w.defaultSharing === "workspace") ? "workspace" : "private";
     change({ cloud: active, project: active ? project?.id : undefined, branch: undefined, size: undefined, audience, users: [] });
   }
-  const problem = mismatch ? "Switch back to this task’s workspace or reset its destination." :
+  const problem = options.cloud && !ready ? "This destination is unavailable. Choose a local machine to continue." :
+    mismatch ? "Switch back to this task’s workspace or reset its destination." :
     options.audience === "specific" && !options.users?.length ? "Choose members under Access." :
     options.cloud && (!team || !overview || overview.compute === false) ? "Cloud compute is unavailable. Choose a local machine." :
     options.cloud && (path || options.project) && !project ? "Choose a workspace project." : null;
@@ -65,11 +69,11 @@ export function useComposerTask({ projects, path, branches, draft, update, local
   }
 
   async function sendCloud(name: string, harness: string, settings: object) {
-    if (sending.current || !team || !overview || problem) return false;
+    if (sending.current || !ready || !team || !overview || problem) return false;
     const providers = overview.agents[harness];
     if (!providers) { error("Choose an agent supported by this Cloud workspace."); return false; }
     const modelProvider = providers.find(p => overview.connections.includes(p));
-    if (!modelProvider) { cloudDialog.emit({ connections: true }); return false; }
+    if (!modelProvider) { openCloudSettings.emit("accounts"); return false; }
     const available = overview.sizes.filter(s => sizeAllowed(team, s));
     const size = options.size ?? project?.size ?? available.find(s => s.id === "large")?.id ?? available[0]?.id;
     if (!available.some(s => s.id === size)) { error("Choose an available machine size."); return false; }
@@ -90,7 +94,7 @@ export function useComposerTask({ projects, path, branches, draft, update, local
     finally { sending.current = false; setPending(false); }
   }
   return { options, overview, team, project, pushed, change, sentLocal, sendCloud, reset: () => setFresh({}),
-    held: pending ? "Starting Cloud task…" : problem, destination: { active: !!options.cloud, select,
-      projectName: options.cloud ? project?.name || project?.repo : undefined,
+    held: pending ? "Starting Cloud task…" : problem, destination: { active: ready && !!options.cloud, select,
+      projectName: ready && options.cloud ? project?.name || project?.repo : undefined,
       pick: (id: string) => change({ cloud: true, project: id, branch: undefined, size: undefined, audience: "private", users: [] }) } };
 }

@@ -25,9 +25,9 @@ const cadence = [
 ];
 
 export function SharedAutomations({ copy }: { copy?: Copy }) {
-  const { w, overview } = useCloudAccount();
+  const { w, overview, ready } = useCloudAccount();
   const [open, setOpen] = useState("");
-  if (!w?.plan || !overview || overview.compute === false) return null;
+  if (!ready || !w || !overview) return null;
   const key = overview.user.id + "/" + w.id;
   return <>
     <Button size="sm" variant="outline" className="rounded-full transition-colors active:scale-none! active:translate-none!"

@@ -5,7 +5,7 @@ import GitHubIcon from "@/components/GitHubIcon";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { checkDevice, external, githubApp, githubDevice, type DeviceLogin, macConnection, nativeMac, request, type Overview, type Provider } from "@/lib/workspaceCloud";
-import type { Run } from "./WorkspaceDialog";
+import { useCloud, type Run } from "./useCloud";
 
 export const providers = {
   anthropic: { label: "Anthropic", agents: "Claude Code and pi", icon: "claude_code" },
@@ -16,11 +16,19 @@ export const providers = {
   github: { label: "GitHub", agents: "Repository access", icon: "github" },
 } as const;
 
-export default function Connections({ overview, run, refresh, initial, done }: {
-  initial?: Provider; done?: () => void;
+export function ProviderSettings() {
+  const { overview, busy, run, refresh, error } = useCloud();
+  if (!overview || !overview.workspaces.some(w => w.plan)) return null;
+  return <fieldset disabled={busy} data-setting="Your connections" className="min-w-0 text-ui">
+    <Connections overview={overview} run={run} refresh={refresh} />
+    {error && <p role="alert" className="text-destructive">{error}</p>}
+  </fieldset>;
+}
+
+export default function Connections({ overview, run, refresh }: {
   overview: Overview; run: Run; refresh: () => Promise<void>;
 }) {
-  const [editing, setEditing] = useState<Provider | undefined>(initial);
+  const [editing, setEditing] = useState<Provider>();
   const [removing, setRemoving] = useState(false);
   const [device, setDevice] = useState<DeviceLogin>();
   const [failure, setFailure] = useState("");
@@ -54,10 +62,9 @@ export default function Connections({ overview, run, refresh, initial, done }: {
         setEditing(undefined);
         setRemoving(false);
       } finally { await refresh(); }
-      if (key && initial === provider) done?.();
     });
   }
-  if (overview.compute === false) return <p className="py-4 text-muted-foreground">This preview keeps provider connections on your Mac. Continue to set up your workspace.</p>;
+  if (overview.compute === false) return <p className="py-4 text-muted-foreground">This preview keeps provider connections on your Mac. Cloud machines are unavailable.</p>;
   return <section className="mx-auto max-w-xl py-2">
     <h2 className="text-lg font-medium">Your connections</h2>
     <p className="mt-1 mb-4 text-muted-foreground">{overview.local ? "Local test. Connect Anthropic to try the sample agent. No credentials needed." :

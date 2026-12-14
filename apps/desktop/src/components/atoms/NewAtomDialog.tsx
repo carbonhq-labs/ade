@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { useAgentAvailability } from "@/hooks/useAgentAvailability";
 import { useBoardOverview } from "@/hooks/useBoard";
 import { acpLabel } from "@/lib/acpAgents";
-import { cloudDialog, managedCloud } from "@/lib/workspaceCloud";
+import { cloudDialog, openCloudSettings, useCloudAccount } from "@/lib/workspaceCloud";
 import { LOCAL } from "@/lib/transport";
 import type { Harness } from "@/types/events";
 import AtomAppearance from "./AtomAppearance";
@@ -25,6 +25,7 @@ export default function NewAtomDialog({ act, harness, agents, onClose, onCreated
   onClose: () => void;
   onCreated: (id: string) => void;
 }) {
+  const { plan, ready: cloudReady } = useCloudAccount();
   const availability = useAgentAvailability(LOCAL);
   const missing = (h: Harness) => availability?.some((a) => a.harness === h && !a.available) ?? false;
   const [name, setName] = useState("");
@@ -112,8 +113,9 @@ export default function NewAtomDialog({ act, harness, agents, onClose, onCreated
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
-              {managedCloud && <Button type="button" variant="outline" onClick={() => {
+              {plan && <Button type="button" variant="outline" onClick={() => {
                 onClose();
+                if (!cloudReady) return openCloudSettings.emit("accounts");
                 cloudDialog.emit({ kind: "atom", name: name.trim() });
               }}>Create in Carbon Cloud</Button>}
               {notice && <p role="note" className="text-ui text-muted-foreground">{notice}</p>}

@@ -1,4 +1,5 @@
-import { cloudDialog, useCloudPlan } from "@/lib/workspaceCloud";
+import { useCloudPlan } from "@/lib/workspaceCloud";
+import { ProviderSettings } from "@/components/cloud/Connections";
 import { supportsAgent } from "@/lib/agentPlatform";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke, LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
@@ -689,13 +690,7 @@ export default function AccountsSettings({
         )}
       </SettingsHeaderAction>
 
-      {hasPlan && !signingIn && !only && (
-        <div data-setting="Your connections" className="settings-card flex items-center justify-between gap-3 p-4 text-ui">
-          <div><h3 className="font-medium">Your connections</h3>
-            <p className="text-muted-foreground">Connect once for this Mac and Carbon Cloud. Other servers stay separate.</p></div>
-          <Button className="rounded-full transition-colors! active:scale-none!" size="sm" variant="outline" onClick={() => cloudDialog.emit({ connections: true })}>Manage connections</Button>
-        </div>
-      )}
+      {hasPlan && !signingIn && !only && <ProviderSettings />}
       {!signingIn && !only && <div className="settings-card settings-rows"><AgentRecordsRow /></div>}
       {error && <p className="text-ui text-destructive">{error}</p>}
 

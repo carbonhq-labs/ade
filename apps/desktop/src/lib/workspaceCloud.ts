@@ -5,8 +5,10 @@ import { IS_MAC } from "@/lib/platform";
 import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { channel } from "@/lib/channel";
 
+export type ProjectSetup = { projects: true; localPath: string; name?: string; repo?: string };
+export const openCloudSettings = channel<"accounts" | "workspaceProjects" | "cloudAccount" | ProjectSetup>();
 export const openCloudTask = channel<string>();
-export type Launch = { onboarding?: boolean; projects?: boolean; localPath?: string; machine?: string; connections?: boolean; page?: "join" | "create"; kind?: "task" | "atom"; name?: string; repo?: string };
+export type Launch = { onboarding?: boolean; projects?: boolean; localPath?: string; machine?: string; kind?: "task" | "atom"; name?: string; repo?: string };
 export const cloudDialog = channel<Launch>();
 const endpoint = import.meta.env.VITE_CARBON_CLOUD_URL?.replace(/\/$/, "");
 export const managedCloud = !!endpoint;
@@ -41,14 +43,24 @@ let token = "";
 export const signedIn = () => !!token;
 
 const changed = channel<void>();
-let account: { overview?: Overview; selected: string; hasSession: boolean } = { selected: "", hasSession: false };
+type SignupStep = "plans" | "setup" | null;
+let account: { overview?: Overview; selected: string; hasSession: boolean; signup: SignupStep } = {
+  selected: "", hasSession: false, signup: null,
+};
 let revision = 0;
 let active = "";
 let expiry: ReturnType<typeof setTimeout> | undefined;
 const preference = (user: string) => "carbon.workspace." + endpoint + "." + user;
+const signupKey = (user: string) => "carbon.signup." + endpoint + "." + user;
 
-function publish(overview?: Overview, selected = "") {
-  account = { overview, selected, hasSession: signedIn() };
+function publish(overview?: Overview, selected = "", signup = account.signup) {
+  if (overview) {
+    const key = signupKey(overview.user.id);
+    if (!account.overview && !signup) signup = readLocalStorage<SignupStep>(key, null);
+    if (signup === "plans" && overview.workspaces.some(w => w.plan)) signup = "setup";
+    if (signup && (!account.overview || signup !== account.signup)) writeLocalStorage(key, signup);
+  }
+  account = { overview, selected, hasSession: signedIn(), signup };
   changed.emit();
   clearTimeout(expiry);
   if (!overview) return;
@@ -66,6 +78,13 @@ function publish(overview?: Overview, selected = "") {
       void macConnection(null).catch(() => {});
     }
   }, Math.max(0, Math.min(delay, 2147483647)));
+}
+
+export function advanceSignup(step: "setup" | null) {
+  if (!account.overview || !account.signup) return;
+  writeLocalStorage(signupKey(account.overview.user.id), step);
+  account = { ...account, signup: step };
+  changed.emit();
 }
 
 export function selectWorkspace(id: string) {
@@ -91,11 +110,17 @@ export function requireCanvasAccess(user: string, workspace: string) {
   }
 }
 
+export function hasModelConnection(overview: Overview) {
+  return Object.values(overview.agents).some(ids => ids.some(id => overview.connections.includes(id)));
+}
+
 export function useCloudAccount() {
   const snapshot = useSyncExternalStore(changed.subscribe, () => account);
   const { overview } = snapshot;
   const w = currentWorkspace(snapshot);
-  return { overview, w, hasSession: snapshot.hasSession, plan: overview?.plans.find(item => item.id === w?.plan) };
+  const plan = overview?.plans.find(item => item.id === w?.plan);
+  const ready = !!plan && !!overview && overview.compute !== false && hasModelConnection(overview);
+  return { overview, w, hasSession: snapshot.hasSession, signup: overview ? snapshot.signup : null, plan, ready };
 }
 
 export function useCloudPlan() {
@@ -116,12 +141,12 @@ export function useCloudSync() {
   }, []);
 }
 
-async function setSession(value: string, persist = true) {
+async function setSession(value: string, source: "login" | "restore" | "signup" = "login") {
   token = value;
   revision++;
   active = "";
-  publish();
-  if (persist && nativeMac && endpoint) {
+  publish(undefined, "", value && source === "signup" ? "plans" : null);
+  if (source !== "restore" && nativeMac && endpoint) {
     await invoke("mac_cloud_session", { endpoint, write: true, token: value || null }, LOCAL).catch(() => {
       if (!value) throw new Error("Couldn’t remove the saved login from Keychain.");
     });
@@ -132,7 +157,7 @@ export async function restoreCloudSession() {
   if (!nativeMac || !endpoint || token) return;
   const previous = revision;
   const saved = await invoke<string | null>("mac_cloud_session", { endpoint, write: false, token: null }, LOCAL).catch(() => null);
-  if (saved && previous === revision) await setSession(saved, false);
+  if (saved && previous === revision) await setSession(saved, "restore");
 }
 
 export async function loadOverview() {
@@ -140,6 +165,7 @@ export async function loadOverview() {
   const n = ++revision;
   const overview = await request<Overview>("overview", {});
   if (!session || session !== token) throw new Error("Sign in again.");
+  if (!overview.user?.id) throw new Error("Couldn’t verify your account.");
   if (n !== revision) return overview;
   if (!overview.local && overview.compute !== false && nativeMac) {
     const owner = overview.workspaces.some(w => w.plan) ? overview.user.id : null;
@@ -163,13 +189,15 @@ export async function request<T>(path: string, data?: object, bearer = token, pr
     headers: { ...(previewCode && { "X-Carbon-Preview": previewCode }), ...(data && { "Content-Type": "application/json" }), ...(bearer && { Authorization: "Bearer " + bearer }) },
     body: data ? JSON.stringify(data) : undefined,
   });
+  if (response.status === 401 && bearer && bearer === token) {
+    await Promise.all([setSession(""), macConnection(null)]);
+  }
   const result = await response.json();
   if (!response.ok) {
-    if (response.status === 401 && bearer && bearer === token) { await setSession(""); await macConnection(null); }
     throw new Error(result.message || "Couldn’t reach Carbon Cloud.");
   }
   if (path === "api/auth/sign-up/email" || path === "api/auth/sign-in/email") {
-    await setSession(response.headers.get("set-auth-token") ?? "");
+    await setSession(response.headers.get("set-auth-token") ?? "", path === "api/auth/sign-up/email" ? "signup" : "login");
     if (!token) throw new Error("No sign-in token returned.");
   }
   return result;
@@ -216,7 +244,7 @@ export async function socialLogin(provider: string) {
   const challenge = [...new Uint8Array(bytes)].map(byte => byte.toString(16).padStart(2, "0")).join("");
   await external(endpoint + "/login/" + provider + "/" + challenge);
   return async (code: string) => {
-    const result = await request<{ token: string }>("login/exchange/" + encodeURIComponent(code.trim()), {}, verifier);
-    await setSession(result.token);
+    const result = await request<{ token: string; newAccount?: boolean }>("login/exchange/" + encodeURIComponent(code.trim()), {}, verifier);
+    await setSession(result.token, result.newAccount ? "signup" : "login");
   };
 }
