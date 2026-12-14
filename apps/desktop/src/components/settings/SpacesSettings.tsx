@@ -90,15 +90,16 @@ export default function SpacesSettings({
   };
 
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-2">
-        <div className="flex items-center justify-between gap-4">
-          <h2 className="text-ui font-medium text-foreground">Profiles</h2>
+    <div className="settings-stack">
+      <div className="settings-section" data-setting="Project profiles">
+        <header className="flex items-center justify-between gap-4">
+          <h2 className="text-ui font-medium text-foreground">Project profiles</h2>
           {/* On the heading's own row: it acts on the list under it, and a
               button at the bottom of a list that grows moves every time one is
               added. */}
           <Button
-            variant="ghost"
+            data-setting="New profile"
+            variant="secondary"
             size="sm"
             onClick={() => {
               setConfirming(null);
@@ -110,12 +111,9 @@ export default function SpacesSettings({
             <PlusOutline18 className="size-3.5" />
             New profile
           </Button>
-        </div>
-
-        <p className="text-ui text-muted-foreground">
-          Switching profile in the sidebar shows that set of projects alone.
-          Everything else keeps running, out of sight and quiet. Drag to
-          reorder. Click an icon to change its icon and color.
+        </header>
+        <p className="px-4 text-ui text-muted-foreground">
+          Profiles filter your projects in the sidebar. Drag to reorder or click an icon to change its color and shape.
         </p>
 
         {naming === "" && (
@@ -130,10 +128,10 @@ export default function SpacesSettings({
         )}
 
         {spaces.length === 0 && naming === null && (
-          <p className="text-ui text-muted-foreground">No profiles yet.</p>
+          <p className="settings-card p-4 text-ui text-muted-foreground">No profiles yet.</p>
         )}
 
-        <div ref={spaceDrag.list} className="flex flex-col gap-1">
+        <div ref={spaceDrag.list} className="settings-card settings-list">
         {spaceDrag.shown.map((name, i) =>
           naming === name ? (
             // Still a child of the list, and still moved aside by a drag
@@ -206,23 +204,23 @@ export default function SpacesSettings({
         </div>
       </div>
 
-      <div className="flex flex-col gap-3">
-        <h2 className="text-ui font-medium text-foreground">Projects</h2>
+      <div className="settings-section" data-setting="Projects">
+        <h2>Projects</h2>
 
         {projects.length > 1 && (
-          <p className="text-ui text-muted-foreground">
+          <p className="px-4 text-ui text-muted-foreground">
             Drag to reorder. The composer and the sidebar filter list projects
             in this order.
           </p>
         )}
 
         {projects.length === 0 ? (
-          <p className="text-ui text-muted-foreground">
+          <p className="settings-card p-4 text-ui text-muted-foreground">
             No projects attached yet. Attach one from the composer, then file it
             into a profile here.
           </p>
         ) : (
-          <div ref={projectDrag.list} className="flex flex-col gap-1">
+          <div ref={projectDrag.list} className="settings-card settings-list">
           {projectDrag.shown.map((project, i) => (
             <div key={project.path} {...projectDrag.row(i, "gap-4 py-2 pr-2 pl-1.5")}>
               <div className="flex min-w-0 items-center gap-1.5">

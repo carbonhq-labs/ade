@@ -54,9 +54,9 @@ export default function SettingRow({
 
   if (stacked) {
     return (
-      <div className="flex flex-col gap-2.5">
+      <div data-setting={label} className="flex flex-col gap-3">
         <div className="flex flex-col gap-0.5">
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             {labelEl}
             {trailing}
           </div>
@@ -68,12 +68,12 @@ export default function SettingRow({
   }
 
   return (
-    <div className="flex items-center justify-between gap-4">
+    <div data-setting={label} className="setting-row flex items-center justify-between gap-4">
       <div className="flex min-w-0 flex-col gap-0.5">
         {labelEl}
         {descriptionEl}
       </div>
-      <div className="flex shrink-0 items-center gap-4">
+      <div className="setting-control flex shrink-0 items-center gap-3">
         {trailing}
         {children}
       </div>

@@ -73,7 +73,7 @@ export default function MainFontRow() {
           <Popover.Content
             align="start"
             sideOffset={6}
-            className="z-50 flex w-(--radix-popover-trigger-width) max-h-(--radix-popover-content-available-height) flex-col overflow-hidden rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-lg backdrop-blur-xl"
+            className="z-50 flex w-64 max-w-(--radix-popover-content-available-width) max-h-(--radix-popover-content-available-height) flex-col overflow-hidden rounded-2xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg backdrop-blur-xl"
           >
             <Input
               role="combobox"
@@ -99,7 +99,7 @@ export default function MainFontRow() {
                   pick(choices[activeIndex]);
                 }
               }}
-              className="mb-1.5 shrink-0 text-ui"
+              className="mb-1.5 shrink-0 rounded-full px-3 text-ui"
             />
             <div ref={list} id={`${id}-list`} role="listbox" aria-label="Main font" className="min-h-0 max-h-64 overflow-y-auto overscroll-contain">
               {choices.map((font, index) => (
@@ -117,7 +117,7 @@ export default function MainFontRow() {
                   }}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => pick(font)}
-                  className={cn("flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-ui", activeIndex === index && "bg-accent text-accent-foreground")}
+                  className={cn("flex min-h-[27px] cursor-pointer items-center gap-[7px] rounded-full px-[9px] py-1 text-ui", activeIndex === index && "bg-foreground/7")}
                 >
                   <span className="min-w-0 flex-1 truncate" style={{ fontFamily: font ? fontStack(font) : DEFAULT_FONT_STACK }}>
                     {font ?? DEFAULT_FONT_LABEL}

@@ -17,7 +17,7 @@ export function useRowReorder<T>(
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => start(e, i),
     style: { transform: offset(i) },
     className: cn(
-      "flex cursor-grab touch-none items-center justify-between rounded-lg border bg-linear-to-b hover:from-card/15 hover:to-card/30",
+      "flex cursor-grab touch-none items-center justify-between rounded-xl hover:bg-muted/40",
       layout,
       // Only the rows making room glide; the one in hand tracks the pointer
       // exactly. No transition outside a drag, or the drop would animate rows
@@ -25,7 +25,7 @@ export function useRowReorder<T>(
       drag && drag.from !== i && "transition-transform duration-150 ease-out",
       // Filled most while held, or it draws its text over the rows it passes.
       drag?.from === i &&
-        "relative z-10 from-card/40 to-card/70 shadow-(--shadow-button) hover:from-card/40 hover:to-card/70",
+        "relative z-10 bg-card shadow-(--shadow-button) hover:bg-card",
     ),
   });
 

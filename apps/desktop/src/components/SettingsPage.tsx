@@ -1,19 +1,21 @@
 import type { ProfileAppearance, ProfileAppearances } from "@/lib/profileAppearance";
 import type { SettingsFocus } from "@/lib/board/context";
-import { Fragment, useCallback, useEffect, useId, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import AppIcon from "@/components/AppIcon";
 import LinearIcon from "@/components/LinearIcon";
 import type { PanelSide } from "@/components/RightPanel";
 import ShortcutKeys from "@/components/ShortcutKeys";
-import TabButton from "@/components/TabButton";
+import SettingsNavigation, { SETTINGS_TABS, type SettingsTab } from "@/components/settings/SettingsNavigation";
+import "@/components/composer/workspace.css";
 import ThemeSwatches, { useRovingGroup } from "@/components/ThemeSwatches";
 import ChangelogSettings from "@/components/settings/ChangelogSettings";
 import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
+  DropdownMenuClass,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuRadioGroup,
@@ -49,20 +51,6 @@ import {
   ArrowRotateAnticlockwiseOutline18,
   CheckOutline18,
   ChevronDownOutline18,
-  CircleInfoGlyph18,
-  CubesGlyph18,
-  KeyboardGlyph18,
-  KeyGlyph18,
-  LayersGlyph18,
-  MessageContentGlyph18,
-  MicrochipGlyph18,
-  MicrophoneGlyph18,
-  MonitorGlyph18,
-  NewspaperGlyph18,
-  PaintbrushGlyph18,
-  Plug2Glyph18,
-  PuzzlePieceGlyph18,
-  ServerGlyph18,
   StarOutline18,
   XmarkOutline18,
 } from "@/components/icons/nucleo";
@@ -92,6 +80,8 @@ import type {
   UpdateChannel,
   UpdateStatus,
 } from "@/types/events";
+
+export type { SettingsTab } from "@/components/settings/SettingsNavigation";
 
 const REPO_URL = "https://github.com/carbonhq-labs/ade";
 const ISSUES_URL = `${REPO_URL}/issues/new`;
@@ -201,36 +191,34 @@ export default function SettingsPage({
   if (!open) return null;
 
   return (
-    <SettingsTabs tab={tab} onTabChange={onTabChange} onClose={onClose} rail={rail} collapsed={collapsed} navigation={navigation} fullscreen={fullscreen}>
-      {(goTo) => ({
+    <SettingsTabs tab={tab} onTabChange={onTabChange} onClose={onClose} hasTracker={integrations.connected.linear} rail={rail} collapsed={collapsed} navigation={navigation} fullscreen={fullscreen}>
+      {(goTo, target) => ({
         appearance: (
           <>
-            <Section>
+            <Section title="Appearance">
               <ThemeRow />
               <ModeRow />
             </Section>
-            <Section>
+            <Section title="Typography">
               <MainFontRow />
               {FONT_SLOTS.map((slot) => (
                 <FontSizeRow key={slot.id} slot={slot} />
               ))}
               <ZoomRow />
             </Section>
-            <Section>
+            <Section title="Workspace">
               <AutoHideRow
                 label="Auto-hide side tabs outside Chat"
                 checked={autoHidePanel}
                 onChange={onAutoHidePanelChange}
               />
               <PanelSideRow value={panelSide} onChange={onPanelSideChange} />
-            </Section>
-            <Section>
               <SoundsRow />
             </Section>
           </>
         ),
         composer: <HandoffSettings />,
-        shortcuts: <ShortcutsSettings onOpenIsland={() => goTo("island")} />,
+        shortcuts: <ShortcutsSettings reveal={target} onOpenIsland={() => goTo("island")} />,
         island: <IslandSettings />,
         spaces: (
           <SpacesSettings
@@ -248,7 +236,7 @@ export default function SettingsPage({
             onMoveProject={onMoveProject}
           />
         ),
-        servers: <ServersSettings />,
+        servers: <ServersSettings reveal={target} />,
         accounts: <AccountsSettings cwd={cwd} />,
         agents: <AgentsSettings cwd={cwd} />,
         mcp: <McpSettings projects={projects} focus={focus?.tab === "mcp" ? focus : undefined} onFocused={onFocused} />,
@@ -266,20 +254,20 @@ export default function SettingsPage({
           />
         ),
         integrations: (
-          <Section>
-            <OpenFilesRow />
-            <BrowserRow />
-            {/* Draws nothing until something is connected, which is why it
-                carries no heading of its own — a heading left standing over
-                nothing names a group the reader cannot reach. Connecting
-                happens on the issues page. */}
-            <IssueTrackerRow {...integrations} />
-            <BoardRow onOpenChannel={onOpenBoardChannel} />
-          </Section>
+          <>
+            <Section title="Applications">
+              <OpenFilesRow />
+              <BrowserRow />
+            </Section>
+            <Section title="Connections">
+              <IssueTrackerRow {...integrations} />
+              <BoardRow onOpenChannel={onOpenBoardChannel} />
+            </Section>
+          </>
         ),
         about: (
           <>
-            <Section>
+            <Section title="Software">
               <UpdatesRow
                 status={updateStatus}
                 manual={updateManual}
@@ -308,8 +296,6 @@ export default function SettingsPage({
                 </Button>
               </SettingRow>
             </Section>
-            {/* The two blocks here with no label of their own, so they are the
-                ones that still want a heading over them. */}
             <Section title="Support">
               <SupportBlock />
             </Section>
@@ -343,7 +329,7 @@ function ZoomRow() {
       label="Zoom"
       description="Makes text and everything else larger or smaller."
     >
-      <span className="flex items-center gap-3 text-ui text-muted-foreground">
+      <span className="flex flex-wrap items-center gap-3 text-ui text-muted-foreground">
         {hints.map(([word, chord]) => (
           <span key={chord} className="flex items-center gap-1.5">
             {word} <ShortcutKeys ids={[chord]} />
@@ -570,7 +556,7 @@ function SegmentedRadio<T extends string>({
       role="radiogroup"
       aria-labelledby={labelledBy}
       onKeyDown={onKeyDown}
-      className="inline-flex w-fit gap-0.5 rounded-lg bg-muted p-0.5"
+      className="inline-flex w-fit gap-0.5 rounded-full bg-muted p-0.5"
     >
       {options.map(({ id, label }, i) => (
         <button
@@ -584,7 +570,7 @@ function SegmentedRadio<T extends string>({
           tabIndex={value === id ? 0 : -1}
           onClick={() => onPick(id)}
           className={cn(
-            "rounded-[calc(var(--radius)-4px)] px-3 py-1 text-ui transition-colors",
+            "rounded-full px-3 py-1 text-ui",
             "focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
             "cursor-pointer",
             value === id
@@ -1005,7 +991,7 @@ function IslandSettings() {
           />
         </SettingRow>
       </Section>
-      <Section>
+      <Section title="Activation">
         {waylandScript ? (
           <SettingRow id={keyId} label="Wayland shortcuts" stacked description="Use your desktop’s shortcut settings to bind these commands if it doesn’t offer a shortcut picker.">
             <div className="space-y-2 break-all text-ui">
@@ -1063,7 +1049,7 @@ function IslandSettings() {
         />
         </>}
       </Section>
-      <Section>
+      <Section title="Display">
         <SettingRow id={placeId} asGroup stacked label="Position">
           <PictureRadio
             options={ISLAND_PLACEMENTS}
@@ -1291,36 +1277,12 @@ function CaptureKeyRow({
 
 function Section({ title, children }: { title?: string; children: ReactNode }) {
   return (
-    <section className="flex flex-col gap-4">
-      {title && <h2 className="text-ui font-medium text-foreground">{title}</h2>}
-      {children}
+    <section className="settings-section" data-setting={title}>
+      {title && <h2>{title}</h2>}
+      <div className="settings-card settings-rows">{children}</div>
     </section>
   );
 }
-
-/// Set *and* order, so a group added later is one entry plus one body. Icons
-/// are Nucleo's filled UI glyphs at the sidebar rows' own 14px.
-const ALL_TABS = [
-  // The id stays "appearance" so recorded navigation history still resolves.
-  { id: "appearance", label: "Personalization", Icon: PaintbrushGlyph18 },
-  { id: "spaces", label: "Profiles", Icon: LayersGlyph18 },
-  { id: "servers", label: "Servers", Icon: ServerGlyph18 },
-  { id: "accounts", label: "Accounts", Icon: KeyGlyph18 },
-  { id: "agents", label: "Agents", Icon: MicrochipGlyph18 },
-  { id: "mcp", label: "MCP", Icon: Plug2Glyph18 },
-  { id: "skills", label: "Skills", Icon: CubesGlyph18 },
-  { id: "transcription", label: "Transcription", Icon: MicrophoneGlyph18 },
-  { id: "integrations", label: "Integrations", Icon: PuzzlePieceGlyph18 },
-  { id: "shortcuts", label: "Shortcuts", Icon: KeyboardGlyph18 },
-  { id: "island", label: "Island", Icon: MonitorGlyph18 },
-  { id: "composer", label: "Composer", Icon: MessageContentGlyph18 },
-  { id: "changelog", label: "Changelog", Icon: NewspaperGlyph18 },
-  { id: "about", label: "About", Icon: CircleInfoGlyph18 },
-] as const;
-
-export type SettingsTab = (typeof ALL_TABS)[number]["id"];
-
-const SETTINGS_TABS = ALL_TABS.filter((t) => HAS_ISLAND || t.id !== "island");
 
 /// A line under a tab's title saying what the tab is for. Accounts has one
 /// because its harness switches change what the composer's picker offers,
@@ -1335,19 +1297,13 @@ const TAB_SUBTITLES: Partial<Record<SettingsTab, string>> = {
   island: IS_MAC ? "Right-click the island to change these from the island itself." : undefined,
 };
 
-/// The page's groups share the task sidebar's inset strip beside the content.
-///
-/// **About holds privacy and feedback**, which is the one grouping worth
-/// arguing about. Both answer what the app does with you rather than what it
-/// does for you: what is collected, and how to reach the person who wrote it.
-/// Privacy alone was too thin to be a tab and reads oddly next to Personalization.
-///
 /// Bodies are switched, not hidden, unlike the right panel's. There is no
 /// scroll position or expensive render to preserve here, and mounting them all
 /// would have the external-app scan run on every open whichever tab the reader
 /// wanted. App owns the pick so section visits also belong to navigation history.
 function SettingsTabs({
   tab,
+  hasTracker,
   onTabChange: setTab,
   onClose,
   rail,
@@ -1363,15 +1319,64 @@ function SettingsTabs({
   navigation: ReactNode;
   collapsed?: boolean;
   fullscreen: boolean;
-  /// Handed a way to switch tab, which About's link to the changelog needs.
-  children: (goTo: (tab: SettingsTab) => void) => Record<SettingsTab, ReactNode>;
+  hasTracker: boolean;
+  children: (goTo: (tab: SettingsTab) => void, target?: string) => Record<SettingsTab, ReactNode>;
 }) {
   const id = useId();
   // State rather than a ref, since a portal needs the node during render and a
   // ref holds nothing on the first one.
   const [slot, setSlot] = useState<HTMLElement | null>(null);
 
-  const index = SETTINGS_TABS.findIndex((t) => t.id === tab);
+  const current = SETTINGS_TABS.find(t => t.id === tab)!;
+  const scroll = useRef<HTMLDivElement>(null);
+  const [jump, setJump] = useState<{ tab: SettingsTab; row?: string } | null>(null);
+  useLayoutEffect(() => {
+    if (scroll.current) scroll.current.scrollTop = 0;
+  }, [tab]);
+  useLayoutEffect(() => {
+    if (!jump) return;
+    if (jump.tab !== tab) {
+      setJump(null);
+      return;
+    }
+    const root = scroll.current!;
+    const heading = root.querySelector("h1")!;
+    const done = () => setJump(null);
+    const reveal = () => {
+      const row = Array.from(root.querySelectorAll<HTMLElement>("[data-setting]"))
+        .find(node => node.dataset.setting === jump.row && !node.matches(":disabled"));
+      if (!row) return false;
+      const needsTabIndex = !row.matches("button, input, [tabindex]");
+      if (needsTabIndex) row.tabIndex = -1;
+      row.dataset.revealed = "";
+      row.addEventListener("blur", () => {
+        delete row.dataset.revealed;
+        if (needsTabIndex) row.removeAttribute("tabindex");
+      }, { once: true });
+      row.focus({ preventScroll: true });
+      row.scrollIntoView({ block: row.offsetHeight > root.clientHeight ? "start" : "center" });
+      done();
+      return true;
+    };
+    // A destination can load after the page. Stop following it if the reader moves on.
+    let pending: MutationObserver | undefined;
+    const frame = requestAnimationFrame(() => {
+      if (jump.row && reveal()) return;
+      root.scrollTop = 0;
+      heading.focus({ preventScroll: true });
+      if (!jump.row) return done();
+      heading.addEventListener("blur", done, { once: true });
+      pending = new MutationObserver(() => {
+        if (document.activeElement === heading) reveal();
+      });
+      pending.observe(root, { subtree: true, childList: true, attributeFilter: ["disabled"] });
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      pending?.disconnect();
+      heading.removeEventListener("blur", done);
+    };
+  }, [jump, tab]);
   // On the document, so Escape leaves from wherever focus is, body included.
   // Anything inside that answers Escape itself — a menu, the chord recorder,
   // the space name field — marks the event handled first, and keeps it.
@@ -1416,92 +1421,32 @@ function SettingsTabs({
         </WindowToolbar>
       }
       sidebar={
-        <SettingsNavigation tab={tab} onTabChange={setTab} panelId={id} focusOnMount={!collapsed} />
+        <SettingsNavigation tab={tab} onTabChange={setTab} panelId={id} focusOnMount={!collapsed}
+          hasTracker={hasTracker} onResult={(tab, row) => { setTab(tab); setJump({ tab, row }); }} />
       }
       footer={null}
     >
-      {/* The scroll box spans the sheet so the bar sits at its edge; the text
-          inside is capped, since a row stretched across a wide window leaves
-          its label and its switch a screen apart. `shrink-0` on the sections,
-          since a column flex item shrinks toward its content before the
-          container agrees to scroll. */}
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="flex w-full max-w-160 flex-col gap-7 px-8 pt-5 pb-16 [&>*]:shrink-0">
-          {/* A tab hangs a header action here through a portal. The slot is
-              `contents`, so what lands in it lays out in this row — an action
-              takes `ml-auto` to the far end, a back arrow `-order-1` to lead
-              the title. */}
-          {/* One block with its subtitle, so the line reads as the title's
-              rather than taking the column's gap like a section of its own. */}
-          <div className="flex flex-col gap-1">
-            <div className="flex h-7 items-center gap-2">
-              <h1 className="text-base font-medium">{SETTINGS_TABS[index].label}</h1>
-              <div ref={setSlot} className="contents" />
+      <DropdownMenuClass.Provider value="workspace-menu">
+        <div ref={scroll} className="settings-scroll">
+          <div className="settings-page">
+            <header className="settings-heading">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 tabIndex={-1}>{current.label}</h1>
+                <div ref={setSlot} className="contents" />
+              </div>
+              {TAB_SUBTITLES[tab] && <p className="text-ui text-muted-foreground">{TAB_SUBTITLES[tab]}</p>}
+            </header>
+            <div role="tabpanel" id={`${id}-panel`}
+              aria-label={collapsed ? current.label : undefined}
+              aria-labelledby={collapsed ? undefined : `${id}-${tab}`}
+              className="settings-body">
+              <SettingsHeaderSlot.Provider value={slot}>
+                {children(setTab, jump?.tab === tab ? jump.row : undefined)[tab]}
+              </SettingsHeaderSlot.Provider>
             </div>
-            {TAB_SUBTITLES[tab] && (
-              <p className="text-ui text-muted-foreground">{TAB_SUBTITLES[tab]}</p>
-            )}
-          </div>
-          <div
-            role="tabpanel"
-            id={`${id}-panel`}
-            aria-label={collapsed ? SETTINGS_TABS[index].label : undefined}
-            aria-labelledby={collapsed ? undefined : `${id}-${tab}`}
-            className="flex flex-col gap-7 [&>*]:shrink-0"
-          >
-            <SettingsHeaderSlot.Provider value={slot}>{children(setTab)[tab]}</SettingsHeaderSlot.Provider>
           </div>
         </div>
-      </div>
+      </DropdownMenuClass.Provider>
     </AppShell>
-  );
-}
-
-export function SettingsNavigation({ tab, onTabChange: setTab, panelId, focusOnMount = false }: {
-  tab: SettingsTab;
-  onTabChange: (tab: SettingsTab) => void;
-  panelId?: string;
-  focusOnMount?: boolean;
-}) {
-  const index = SETTINGS_TABS.findIndex(t => t.id === tab);
-  const { refs, onKeyDown } = useRovingGroup(SETTINGS_TABS.length, index, (next) =>
-    setTab(SETTINGS_TABS[next].id),
-  );
-
-  // Focus lands on the picked group, so the arrows work at once and nothing
-  // behind the page keeps it.
-  useEffect(() => { if (focusOnMount) refs.current[index]?.focus(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  return (
-    <aside className="flex min-h-0 w-60 shrink-0 flex-col overflow-y-auto px-2 py-2" aria-label="Settings navigation">
-      <div
-        role={panelId ? "tablist" : "navigation"}
-        aria-label="Settings"
-        aria-orientation={panelId ? "vertical" : undefined}
-        onKeyDown={panelId ? onKeyDown : undefined}
-        className="flex flex-col gap-px"
-      >
-        {SETTINGS_TABS.map(({ id: value, label, Icon }, i) => (
-          <TabButton
-            key={value}
-            ref={(el) => {
-              refs.current[i] = el;
-            }}
-            role={panelId ? "tab" : undefined}
-            id={panelId ? `${panelId}-${value}` : undefined}
-            aria-selected={panelId ? tab === value : undefined}
-            aria-current={!panelId && tab === value ? "page" : undefined}
-            aria-controls={panelId ? `${panelId}-panel` : undefined}
-            tabIndex={!panelId || tab === value ? 0 : -1}
-            active={tab === value}
-            onClick={() => setTab(value)}
-            className={cn("flex h-7 shrink-0 cursor-pointer items-center gap-1.5 px-1.5 text-left", tab !== value && "hover:bg-sidebar-accent/50")}
-          >
-            <Icon className="size-3.5 shrink-0" />
-            {label}
-          </TabButton>
-        ))}
-      </div>
-    </aside>
   );
 }

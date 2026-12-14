@@ -61,7 +61,7 @@ export default function FontSizeRow({ slot }: { slot: (typeof FONT_SLOTS)[number
           htmlFor={id}
           className={cn(
             inputClassName,
-            "flex h-7 w-fit cursor-text items-center gap-1 px-2.5 text-ui focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50",
+            "flex h-7 w-fit cursor-text rounded-full items-center gap-1 px-2.5 text-ui focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50",
           )}
         >
           <input

@@ -52,8 +52,8 @@ export default function AgentsSettings({ cwd }: { cwd: string }) {
       </SettingsHeaderAction>
       {servers.length > 0 && <ServerPicker label="Agents on" value={server} options={[LOCAL, ...servers.map((s) => s.id)]} onPick={(next) => { setServer(next); setAdding(false); setError(null); }} />}
       <div className="flex items-center gap-2">
-        <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter agents" aria-label="Filter agents" className="h-8" />
-        {!adding && <Button variant="outline" size="sm" onClick={() => setAdding(true)}><PlusOutline12 className="size-3.5" />Add agent</Button>}
+        <Input data-setting="Filter agents" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter agents" aria-label="Filter agents" className="h-8 rounded-full px-4" />
+        {!adding && <Button data-setting="Add agent" variant="outline" size="sm" onClick={() => setAdding(true)}><PlusOutline12 className="size-3.5" />Add agent</Button>}
       </div>
       {(error || status.error) && (
         <div role="alert" className="flex items-start gap-2 text-ui">
@@ -62,7 +62,7 @@ export default function AgentsSettings({ cwd }: { cwd: string }) {
         </div>
       )}
       {adding && <CustomAgentForm key={server} agents={agents} onCancel={() => setAdding(false)} onSave={async (agent) => { await saveCustomAcpAgent(agent, server); setAdding(false); }} />}
-      <div className="flex flex-col">
+      <div className="settings-card settings-rows">
         {shown.map((agent) => <AgentRow key={`${server}:${agent.harness}`} agent={agent} server={server} onToggle={(on) => run(() => setAcpAgentEnabled(agent.harness, on, server))} onRemove={() => run(() => removeCustomAcpAgent(agent.id, server))} />)}
         {!shown.length && <p className="py-2 text-ui text-muted-foreground">{status.loading && !agents.length ? "Loading agents…" : agents.length ? "No agents match your search." : "No ACP agents are available on this server."}</p>}
       </div>
@@ -87,7 +87,7 @@ function AgentRow({ agent, server, onToggle, onRemove }: { agent: AcpAgent; serv
   const status = !agent.supported ? "Not available for this platform" : agent.package ? agent.ready ? "Ready to download" : `${agent.runner} is missing` : agent.installed ? "Installed" : "Executable not found";
 
   return (
-    <div className="flex flex-col border-b border-border py-2.5 last:border-b-0">
+    <div className="flex flex-col">
       <div className="flex items-start gap-3">
         <AgentIcon harness={agent.harness} server={server} className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -139,7 +139,7 @@ function CustomAgentForm({ agents, onSave, onCancel }: { agents: AcpAgent[]; onS
   }
   const valid = name.trim() && command.trim() && validId && !collision && !envError;
   return (
-    <form className="flex flex-col gap-3 rounded-xl border border-border p-3" onSubmit={async (event) => {
+    <form className="settings-card flex flex-col gap-3 p-4" onSubmit={async (event) => {
       event.preventDefault();
       if (!valid || saving) return;
       setSaving(true); setError(null);
