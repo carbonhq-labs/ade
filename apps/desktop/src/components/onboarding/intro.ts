@@ -107,7 +107,7 @@ export function paintIntro(canvas: HTMLCanvasElement, image: HTMLImageElement, t
 
     if (brand > 0) {
       ctx.globalAlpha = brand;
-      ctx.filter = "invert(1)";
+      ctx.filter = document.documentElement.dataset.mode === "light" ? "none" : "invert(1)";
       ctx.drawImage(image, cx - span / 2, cy - 120 * scale, span, 240 * scale);
       ctx.filter = "none";
     }

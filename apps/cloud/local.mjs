@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, copyFile, chmod, readFile, rm, symlink } from "node:fs/promises";
+import { writeFile, mkdir, mkdtemp, copyFile, chmod, readFile, rm, symlink } from "node:fs/promises";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { initialize, chat } from "./carbon.mjs";
@@ -20,10 +20,24 @@ export async function local() {
   }
   return {
     simulated: true, requiresModel: true,
+    async github(url, options) {
+      const sample = { number: 1, title: "Test change", user: { login: "demo" }, labels: [], state: "open",
+        head: { sha: "a1b2c3d" }, base: { ref: "main" } };
+      if (options.method === "POST") return Response.json({ html_url: null });
+      if (url.includes("/files?")) return Response.json([{ filename: "demo.js", patch: "+const greeting = 'Hello'" }]);
+      if (url.includes("/pulls?")) return Response.json([sample]);
+      if (url.endsWith("/pulls/1")) return Response.json(sample);
+      return Response.json({ permissions: { push: true } });
+    },
     async start(m, repo, deadline, key, save) {
       const home = root + "/" + m.id;
       const path = home + "/project";
       await mkdir(path, { recursive: true });
+      for (const file of m.config?.files ?? []) {
+        const target = path + "/" + file.path;
+        await mkdir(target.slice(0, target.lastIndexOf("/")), { recursive: true });
+        await writeFile(target, Buffer.from(file.content, "base64"), { flag: "wx" });
+      }
       const state = home + "/.carbon";
       await rm(state + "/serve-port", { force: true });
       const proc = spawn(binary, ["--port", "0"], {
@@ -32,13 +46,13 @@ export async function local() {
       });
       await once(proc, "spawn");
       live.set(m.id, { proc });
-      save(m.id);
+      await save(m.id);
       for (let i = 0; i < 150; i++) {
         const marker = await readFile(state + "/serve-port", "utf8").catch(() => "");
         if (marker && proc.exitCode === null) {
           const conn = { proc, home, port: Number(marker.split("\n")[0]), token: (await readFile(state + "/serve-token", "utf8")).trim() };
           live.set(m.id, conn);
-          return initialize(conn, m, repo ? path : null);
+          return initialize(conn, m, m.project ? path : null);
         }
         await wait(50);
       }

@@ -1,10 +1,10 @@
-import { useCallback, useLayoutEffect, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useState } from "react";
 import { ArrowLeft, ArrowRight, Check, ChevronDown, Folder, FolderOpen, GitBranch, Palette, RotateCcw, Server } from "lucide-react";
 
 import AgentIcon from "@/components/AgentIcon";
 import CarbonIcon from "@/components/CarbonIcon";
 import ChatInput from "@/components/ChatInput";
-import ProfileAvatar from "@/components/profile/ProfileAvatar";
+import { Heading, Choice, Profile } from "@/components/onboarding/SetupFields";
 import { AGENT_NAMES, AGENT_ORDER } from "@/components/settings/agentConfig";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,71 +12,16 @@ import DemoThemeBar from "@/demo/ThemeBar";
 import { focusComposerOnMount } from "@/lib/composerFocus";
 import { pathBasename } from "@/lib/paths";
 import { LOCAL_MACHINE } from "@/lib/platform";
-import { PROJECT_IMAGE_TYPES, readSquareImage } from "@/lib/projectAppearance";
-import { MAX_PROFILE_NAME_LENGTH, type UserProfile } from "@/lib/userProfile";
+import type { UserProfile } from "@/lib/userProfile";
 import type { Harness, Project } from "@/types/events";
-import LandingMorph from "./LandingMorph";
+import LandingMorph from "@/components/onboarding/LandingMorph";
 import TaskLanding from "./TaskLanding";
-import Tour, { tour, type Stop } from "./Tour";
-import Welcome from "./Welcome";
+import Tour, { tour, type Stop } from "@/components/onboarding/Tour";
+import Welcome from "@/components/onboarding/Welcome";
 
 const steps = ["Welcome", "Profile", ...tour.map(stop => stop.name), "Setup", "Choose", "Project", "Server", "New Task"] as const;
 type Step = typeof steps[number];
 const repositories = ["atlas", "studio", "handbook"];
-
-function Heading({ title, children }: { title: string; children: ReactNode }) {
-  return <header className="mb-9">
-    <h1 className="text-[clamp(32px,5vw,46px)] leading-tight font-medium tracking-[-.045em]">{title}</h1>
-    <p className="mx-auto mt-3 max-w-[410px] text-base leading-6 text-balance text-muted-foreground">{children}</p>
-  </header>;
-}
-
-function Choice({ selected, pick, children }: { selected: boolean; pick: () => void; children: ReactNode }) {
-  return <Button type="button" variant="outline" aria-pressed={selected} onClick={pick}
-    className="h-9 justify-center gap-2 px-4 font-normal aria-pressed:border-foreground/50 aria-pressed:bg-foreground/10">
-    {children}
-    {selected && <Check className="size-3.5" />}
-  </Button>;
-}
-
-function Profile({ profile, change, loading, setLoading }: {
-  profile: UserProfile; change: (next: UserProfile) => void; loading: boolean; setLoading: (loading: boolean) => void;
-}) {
-  const [error, setError] = useState("");
-  async function photo(file: File) {
-    setLoading(true);
-    setError("");
-    try {
-      change({ ...profile, avatar: await readSquareImage(file, 256) });
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not open this photo.");
-    } finally {
-      setLoading(false);
-    }
-  }
-  return <>
-    <Heading title="Set up your profile">This is how you’ll appear on Board.</Heading>
-    <ProfileAvatar {...profile} size={100} className="mx-auto ring-1 ring-border ring-offset-8 ring-offset-background" />
-    <div className="mt-5 mb-6 flex items-center justify-center gap-2">
-      <label className="cursor-pointer rounded-full px-3 py-1 text-[13px] hover:bg-muted focus-within:ring-2">
-        {loading ? "Opening photo…" : profile.avatar ? "Change photo" : "Choose photo"}
-        <input type="file" className="sr-only" accept={PROJECT_IMAGE_TYPES} disabled={loading} onChange={event => {
-          const file = event.target.files?.[0];
-          if (file) void photo(file);
-          event.target.value = "";
-        }} />
-      </label>
-      {profile.avatar && <Button type="button" variant="ghost" size="sm" disabled={loading}
-        onClick={() => { change({ ...profile, avatar: null }); setError(""); }}>Remove</Button>}
-    </div>
-    {error && <p role="alert" className="mb-3 text-sm text-destructive">{error}</p>}
-    <label className="mx-auto block max-w-xs text-left text-sm">Display name
-      <Input autoFocus required autoComplete="name" disabled={loading} maxLength={MAX_PROFILE_NAME_LENGTH}
-        className="mt-2 h-10 rounded-xl" placeholder="Your name" value={profile.name}
-        onChange={event => change({ ...profile, name: event.target.value })} />
-    </label>
-  </>;
-}
 
 export default function Onboarding() {
   const [step, setStep] = useState<Step>("Welcome");

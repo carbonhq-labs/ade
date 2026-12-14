@@ -22,7 +22,8 @@ try {
     console.log(`POLAR_${plan.id.toUpperCase()}_PRODUCT=${product.id}`);
   }
   store.db.exec("CREATE TABLE user(id TEXT PRIMARY KEY); INSERT INTO user VALUES('test')");
-  const { id } = store.create("Test", "test");
+  await store.initialize();
+  const { id } = await store.create("Test", "test");
   const client = billing(store, { api, products, secret: secret() }, url);
   let link;
   for (const plan of [...plans].reverse()) {
@@ -40,7 +41,7 @@ try {
     for (let i = 0; i < 80; i++) {
       await wait(3000);
       await client.sync(id);
-      const w = store.access(id, "test");
+      const w = await store.access(id, "test");
       if (store.active(w)) {
         console.log("Verified active subscription", w.plan);
         await client.portal(w);
@@ -48,12 +49,12 @@ try {
         break;
       }
     }
-    store.paid(store.access(id, "test"));
+    store.paid(await store.access(id, "test"));
   }
 } catch (error) {
   console.error("Polar sandbox check failed", error.name, error.statusCode ?? "");
   process.exitCode = 1;
 } finally {
   redirect?.close();
-  store.close();
+  await store.close();
 }

@@ -1118,6 +1118,9 @@ pub fn run() {
             // the two lists together.
             servers::list_servers,
             servers::local_server,
+            cloud::cloud_onboarding_complete,
+            #[cfg(target_os = "macos")]
+            provider_connections::mac_cloud_session,
             cloud::prepare_cloud,
             cloud::discard_cloud,
             #[cfg(target_os = "macos")]

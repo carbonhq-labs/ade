@@ -50,7 +50,7 @@ export function MachineAction({ machine }: { machine: Machine }) {
           catch (e) { setError(String(e)); }
           finally { setBusy(false); }
         }}
-        className="h-[26px] min-w-14 rounded-full bg-card transition-[background-color,scale] duration-150 ease-out active:not-aria-[haspopup]:translate-y-0 motion-safe:active:scale-[0.96]">
+        className="h-[26px] min-w-14 rounded-full bg-card transition-colors duration-150 ease-out active:not-aria-[haspopup]:translate-y-0">
         {waking ? "Waking…" : "Wake"}
       </Button>
       {error && !machine.reason && <span role="alert" className="basis-full px-2 text-xs break-words text-destructive">{error}</span>}

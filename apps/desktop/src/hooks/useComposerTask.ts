@@ -1,0 +1,96 @@
+import { readLocalStorage } from "./useLocalStorage";
+import { useRef, useState } from "react";
+import { groupFor, remoteOf, type MachineProject } from "@/lib/projectMachines";
+import { cloudDialog, loadOverview, request, useCloudAccount } from "@/lib/workspaceCloud";
+import { cloudBranches, organize, publishTask, sharedLabels, sizeAllowed, useTranscriptSync, type TaskOptions } from "@/lib/taskOptions";
+import type { BranchList } from "@/types/events";
+import type { Draft } from "./useDrafts";
+
+export function useComposerTask({ projects, path, branches, draft, update, local, error, onStarted }: {
+  onStarted?: (id: string) => void; projects: MachineProject[]; path: string | null; branches: BranchList | null; draft?: Draft;
+  update: (id: string, value: Partial<Draft>) => void; local: boolean; error: (message: string) => void;
+}) {
+  const { w, overview, plan } = useCloudAccount();
+  useTranscriptSync(overview);
+  const [fresh, setFresh] = useState<TaskOptions>({});
+  const options = draft ? draft.taskOptions ?? {} : fresh;
+  const sending = useRef(false);
+  const [pending, setPending] = useState(false);
+  const team = plan && (options.cloud || local) ? w : undefined;
+  const group = groupFor(projects, path);
+  const remote = group && remoteOf(group);
+  const repo = remote?.startsWith("github.com/") ? remote.slice(11) : undefined;
+  const linked = local && path && w && overview ? readLocalStorage("cloud.project." + overview.user.id + "." + w.id + "." + path, "") : "";
+  const project = w?.projects.find(p => !p.archived && (options.project ? p.id === options.project :
+    linked ? p.id === linked : p.repo.toLowerCase() === repo?.toLowerCase()));
+  const pushed = path && project?.repo ? cloudBranches(branches) : null;
+  const mismatch = !!options.workspace && (options.workspace !== team?.id || options.user !== overview?.user.id);
+  function change(patch: Partial<TaskOptions>) {
+    const next = { ...options, ...patch };
+    if (mismatch && patch.audience && options.cloud) return error("Reset the Cloud destination before choosing access.");
+    if (patch.audience || patch.cloud !== undefined) {
+      const scoped = next.cloud || (next.audience && next.audience !== "private");
+      next.workspace = scoped ? w?.id : undefined;
+      next.user = scoped ? overview?.user.id : undefined;
+    }
+    if (draft) update(draft.id, { taskOptions: next });
+    else setFresh(next);
+  }
+  function select(active: boolean) {
+    if (active && (!plan || !w || !overview || (path && !project))) {
+      if (path && local && plan) return cloudDialog.emit({ projects: true, name: group?.name, localPath: path, repo });
+      cloudDialog.emit({ repo });
+      return;
+    }
+    if (active && w && project?.audience === "private") {
+      change({ cloud: true, project: project.id, branch: undefined, size: undefined, audience: "private", users: [] });
+      return;
+    }
+    const audience = active && w && (w.mySharing === "workspace" || w.mySharing === "inherit" && w.defaultSharing === "workspace") ? "workspace" : "private";
+    change({ cloud: active, project: active ? project?.id : undefined, branch: undefined, size: undefined, audience, users: [] });
+  }
+  const problem = mismatch ? "Switch back to this task’s workspace or reset its destination." :
+    options.audience === "specific" && !options.users?.length ? "Choose members under Access." :
+    options.cloud && (!team || !overview || overview.compute === false) ? "Cloud compute is unavailable. Choose a local machine." :
+    options.cloud && (path || options.project) && !project ? "Choose a workspace project." : null;
+
+  async function sentLocal(sessionId: string, message: string) {
+    organize(sessionId, options);
+    if (!draft) setFresh(current => current === options ? {} : current);
+    if (!local || !options.workspace || options.audience === "private") return;
+    try {
+      await publishTask(sessionId, message, options);
+      await loadOverview();
+    } catch (e) { error("Couldn’t sync this local task. " + (e as Error).message); }
+  }
+
+  async function sendCloud(name: string, harness: string, settings: object) {
+    if (sending.current || !team || !overview || problem) return false;
+    const providers = overview.agents[harness];
+    if (!providers) { error("Choose an agent supported by this Cloud workspace."); return false; }
+    const modelProvider = providers.find(p => overview.connections.includes(p));
+    if (!modelProvider) { cloudDialog.emit({ connections: true }); return false; }
+    const available = overview.sizes.filter(s => sizeAllowed(team, s));
+    const size = options.size ?? project?.size ?? available.find(s => s.id === "large")?.id ?? available[0]?.id;
+    if (!available.some(s => s.id === size)) { error("Choose an available machine size."); return false; }
+    sending.current = true;
+    setPending(true);
+    try {
+      const { id } = await request<{ id: string }>("create", {
+        workspace: team.id, kind: "task", name, harness, modelProvider, size, project: project?.id,
+        branch: project?.repo ? options.branch ?? project.branch ?? pushed?.defaultBase : undefined, audience: options.audience, users: options.users ?? [],
+        labels: sharedLabels(options), ...settings,
+      });
+      organize(id, options);
+      if (!draft) setFresh(current => current === options ? {} : current);
+      await loadOverview().catch(() => error("Task started. Refresh Cloud machines to open it."));
+      if (onStarted) onStarted(id); else cloudDialog.emit({ machine: id });
+      return true;
+    } catch (e) { error((e as Error).message); return false; }
+    finally { sending.current = false; setPending(false); }
+  }
+  return { options, overview, team, project, pushed, change, sentLocal, sendCloud, reset: () => setFresh({}),
+    held: pending ? "Starting Cloud task…" : problem, destination: { active: !!options.cloud, select,
+      projectName: options.cloud ? project?.name || project?.repo : undefined,
+      pick: (id: string) => change({ cloud: true, project: id, branch: undefined, size: undefined, audience: "private", users: [] }) } };
+}

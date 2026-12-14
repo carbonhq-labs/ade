@@ -138,3 +138,9 @@
     }
   }
 }
+
+[role="menu"].task-menu {
+  & [role^="menuitem"] { min-height: 28px; padding-block: 4px; }
+  & [role^="menuitem"] > svg { color: var(--muted-foreground); }
+  & [role="separator"] { margin: 4px -6px; }
+}

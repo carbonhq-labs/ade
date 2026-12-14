@@ -18,10 +18,19 @@ const seconds = date => Math.floor(Date.parse(date) / 1000);
 export function billing(store, { api, products, secret }, url) {
   const requests = new Map();
   async function serialized(id, action) {
+    if (store.postgres) {
+      return store.atomic(async () => {
+        const w = await store.one("SELECT * FROM workspaces WHERE id=? FOR UPDATE", id);
+        requireThat(w, "Workspace no longer exists.", 404);
+        return action(w);
+      });
+    }
     const prev = requests.get(id);
     const work = (async () => {
       await prev?.catch(() => {});
-      return action(store.one("SELECT * FROM workspaces WHERE id=?", id));
+      const w = await store.one("SELECT * FROM workspaces WHERE id=?", id);
+      requireThat(w, "Workspace no longer exists.", 404);
+      return action(w);
     })();
     requests.set(id, work);
     try { return await work; }
@@ -48,7 +57,7 @@ export function billing(store, { api, products, secret }, url) {
         success_url: url + "/return", return_url: url + "/return", currency: "usd",
       });
       requireThat(result.product_id === products[index] && result.amount === plans[index].dollars * 100 && result.currency === "usd", "Polar price mismatch.", 502);
-      store.run("UPDATE workspaces SET checkout=? WHERE id=?",
+      await store.run("UPDATE workspaces SET checkout=? WHERE id=?",
         result.id, id);
       return { url: result.url };
     });
@@ -64,7 +73,7 @@ export function billing(store, { api, products, secret }, url) {
     });
     if (event.type !== "customer.state_changed" || !event.data?.external_id) return;
     const id = event.data.external_id;
-    await serialized(id, w => w && reconcile(w, event.data.id));
+    if (await store.one("SELECT id FROM workspaces WHERE id=?", id)) await serialized(id, w => reconcile(w, event.data.id));
   }
   function sync(id) {
     return serialized(id, async w => {
@@ -89,12 +98,27 @@ export function billing(store, { api, products, secret }, url) {
       s.amount === plans[products.indexOf(s.product_id)].dollars * 100 && seconds(s.current_period_end) > now() &&
       seconds(s.current_period_start) <= now());
     if (!sub) {
-      store.run("UPDATE workspaces SET plan=NULL,subscription=NULL,expires=NULL WHERE id=?", id);
+      await store.run("UPDATE workspaces SET plan=NULL,subscription=NULL,expires=NULL WHERE id=?", id);
       return;
     }
-    store.run(`UPDATE workspaces SET customer=?,subscription=?,plan=?,period=?,expires=?,
+    await store.run(`UPDATE workspaces SET customer=?,subscription=?,plan=?,period=?,expires=?,
       checkout=NULL WHERE id=?`, customer.id, sub.id,
       plans[products.indexOf(sub.product_id)].id, seconds(sub.current_period_start), seconds(sub.current_period_end), id);
   }
-  return { checkout, portal, webhook, sync };
+  function remove(id, cleanup) {
+    return serialized(id, async w => {
+      requireThat(!w.subscription && !store.active(w), "Cancel billing and wait for your plan to end first.", 409);
+      if (w.checkout) {
+        const checkout = await api.checkouts.get(w.checkout);
+        requireThat(["failed", "expired"].includes(checkout.status), "Wait for the open checkout to expire or finish.", 409);
+      }
+      if (w.customer) {
+        const customer = await api.customers.getStateExternal(id);
+        requireThat(customer.id === w.customer && customer.external_id === id && !customer.active_subscriptions.length,
+          "Check your subscription before deleting this workspace.", 409);
+      }
+      await cleanup();
+    });
+  }
+  return { checkout, portal, webhook, sync, remove };
 }

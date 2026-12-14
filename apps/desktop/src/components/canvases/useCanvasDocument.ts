@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { watchDocs } from "@/lib/servers";
 import { canvasKey, canvasPath, type CanvasFile } from "@/lib/canvasFile";
 import { listen, qualify, serverOfPath } from "@/lib/transport";
-import { readCanvas, readCanvasWithPreview } from "./canvasWire";
+import { readCanvas, readCanvasWithPreview, sharedCanvas } from "./canvasWire";
 import { checkCanvasImportSize } from "./canvasSave";
 import { CanvasSaveClient } from "./canvasSaveClient";
 import { duplicateLayer, readDocument, type Document, type Layer } from "./document";
@@ -135,6 +135,12 @@ export class CanvasSession {
    * caller reads after it, so no save can land unseen between its read and the watch.
    */
   watchFile() {
+    if (sharedCanvas(this.file.project)) {
+      const timer = setInterval(() => {
+        if (document.visibilityState === "visible" && !this.reading && !this.writing) void this.load(true);
+      }, 1500);
+      return { armed: Promise.resolve(), stop: () => clearInterval(timer) };
+    }
     const owner = Symbol();
     const path = canvasPath(this.file);
     let active = true;

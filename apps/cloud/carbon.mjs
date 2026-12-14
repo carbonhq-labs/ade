@@ -28,10 +28,10 @@ export function rpc({ port, token }, cmd, args = {}) {
     };
   });
 }
-async function send(conn, id, cwd, prompt, fresh, harness, model) {
+async function send(conn, id, cwd, prompt, fresh, harness, model, options = {}) {
   await rpc(conn, "send_msg", {
     sessionId: id, cwd, prompt, harness, model, attachmentPaths: [],
-    permissionMode: "auto", fast: false, useWorktree: false, isNewSession: fresh,
+    permissionMode: options.permissionMode ?? "auto", effort: options.effort, fast: options.fast ?? false, useWorktree: false, isNewSession: fresh,
   });
 }
 export async function initialize(conn, machine, path) {
@@ -43,9 +43,12 @@ export async function initialize(conn, machine, path) {
     const { atoms } = await rpc(conn, "atom_list");
     return atoms.find(a => a.id === id).sessionId;
   }
+  for (const server of machine.config?.servers ?? []) {
+    await rpc(conn, "save_mcp_server", { target: { file: "carbon" }, original: null, server: { ...server, transport: "http" } });
+  }
   const id = randomUUID();
   const defaults = { claude_code: "opus", codex: "gpt-6.1-sol", grok: "grok-4.7" };
-  await send(conn, id, path ?? conn.home, machine.prompt ?? machine.name, true, harness, defaults[harness] ?? "");
+  await send(conn, id, path ?? conn.home, machine.prompt ?? machine.name, true, harness, machine.model ?? defaults[harness] ?? "", machine);
   return id;
 }
 export async function chat(conn, machine, prompt, task) {
@@ -58,13 +61,17 @@ export async function chat(conn, machine, prompt, task) {
   requireThat(target, "Session unavailable.", 409);
   if (prompt) {
     requireThat(target.harness === (machine.harness ?? "claude_code"), "This task uses another model connection.", 409);
-    await send(conn, id, target.cwd, prompt, false, target.harness, target.model);
+    await send(conn, id, target.cwd, prompt, false, target.harness, target.model, target);
   }
   const snapshot = await rpc(conn, "get_session_by_id", { sessionId: id, turns: 30 });
   const messages = snapshot.events.flatMap(({ payload }) => {
     if (machine.kind === "atom" && payload.type === "user_message" &&
         payload.text.startsWith("Read ATOM.md and AGENTS.md in your folder.")) return [];
     if (payload.type === "user_message") return [{ role: "user", text: payload.text }];
+    if (payload.type === "tool_call_started" || payload.type === "tool_call_updated") {
+      return [{ role: "tool", text: (payload.name ?? "Input") + " " + JSON.stringify(payload.input) }];
+    }
+    if (payload.type === "tool_call_completed") return [{ role: "output", text: payload.result?.text ?? "" }];
     if (payload.type === "assistant_text") return [{ role: "assistant", text: payload.text }];
     if (payload.type === "turn_completed" && payload.authFailed) return [{ role: "system", text: "Check the model connection." }];
     if (payload.type === "turn_completed" && payload.status === "error") {
@@ -72,5 +79,15 @@ export async function chat(conn, machine, prompt, task) {
     }
     return [];
   });
-  return { tasks, messages, working: target.status === "in_progress" };
+  const outcomes = {};
+  let run;
+  for (const { payload } of snapshot.events) {
+    if (payload.type === "user_message") run = payload.text.match(/\[Automation run ([a-f0-9-]{36})\]$/)?.[1];
+    if (run && payload.type === "turn_completed") {
+      outcomes[run] = payload.authFailed ? "error" : payload.status;
+      run = undefined;
+    }
+  }
+  const last = snapshot.events.findLast(e => e.payload.type === "turn_completed")?.payload;
+  return { tasks, messages, outcomes, lastTurn: last?.authFailed ? "error" : last?.status, working: target.status === "in_progress" };
 }

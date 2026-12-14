@@ -1,3 +1,5 @@
+import { cloudDialog, useCloudAccount } from "@/lib/workspaceCloud";
+import { remoteOf } from "@/lib/projectMachines";
 import { LOCAL_MACHINE_LOWER } from "@/lib/platform";
 import { homeDir } from "@tauri-apps/api/path";
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
@@ -49,6 +51,7 @@ export default function AttachProjectDialog({
   open,
   onClose,
   initialServer,
+  localOnly = false,
   linkTo,
   projects,
   onAttached,
@@ -58,16 +61,19 @@ export default function AttachProjectDialog({
   /// The server the picker is showing, which is where the reader most likely
   /// means to attach.
   initialServer: ServerId;
+  localOnly?: boolean;
   linkTo?: MachineProject | null;
   projects: Project[];
   /// Every route ends in the list `add_project` answers for `server`.
   onAttached: (server: ServerId, list: Project[]) => void;
 }) {
-  const remotes = useServers().filter((s) => s.status === "connected" && !s.id.startsWith("cloud-"));
+  const remotes = useServers().filter((s) => !localOnly && s.status === "connected" && !s.id.startsWith("cloud-"));
   const choices = [LOCAL, ...remotes.map((s) => s.id)].filter((id) =>
     !linkTo || !machinesOf(linkTo).some((p) => serverOfPath(p.path) === id),
   );
   const [server, setServer] = useState<ServerId>(LOCAL);
+  const { plan } = useCloudAccount();
+  const [share, setShare] = useState(false);
   const [busy, setBusy] = useState(false);
   const [repos, setRepos] = useState<GithubRepo[] | null>(null);
   const [unavailable, setUnavailable] = useState<PrUnavailable | null>(null);
@@ -153,6 +159,12 @@ export default function AttachProjectDialog({
       const list = linkTo ? await linkProjectMachine(linkTo, server, run, projects) : await run();
       onAttached(server, list);
       onClose();
+      const p = list.find(project => !attached.has(project.path));
+      if (share && plan && p && server === LOCAL && !linkTo) {
+        const remote = remoteOf(p);
+        cloudDialog.emit({ projects: true, name: p.name, localPath: p.path, repo: remote?.startsWith("github.com/") ? remote.slice(11) : undefined });
+      }
+      setShare(false);
     } catch (e) {
       setFailure(String(e));
     } finally {
@@ -176,6 +188,11 @@ export default function AttachProjectDialog({
     e?.stopPropagation();
     if (typing && path.trim().startsWith("carbon://")) return setFailure("Enter a folder path on the selected machine.");
     if (cloning || !ready) return;
+    if (typing && /^https:\/\/github\.com\//i.test(path.trim())) {
+      const slug = path.trim().slice(19).replace(/\.git$/, "");
+      if (!/^[\w-]+\/[\w.-]+$/.test(slug)) return setFailure("Use a GitHub repository URL.");
+      return attach(() => invoke<Project[]>("clone_github_repo", { slug }, server));
+    }
     if (typing) return attach(() => invoke<Project[]>("add_project", { path: path.trim() }, server));
     if (!repo) return;
     if (repo.path) return attach(() => invoke<Project[]>("add_project", { path: repo.path }));
@@ -236,7 +253,7 @@ export default function AttachProjectDialog({
             )}
           </div>
           <DialogDescription>
-            Pick a GitHub repository to clone into <code>~/carbon</code>, or a folder already on {where}.
+            Choose a repository or folder on {where}. Enter a path or a GitHub URL to add it directly.
             {linkTo && " The same relative source folders must exist on this machine."}
           </DialogDescription>
         </DialogHeader>
@@ -300,6 +317,10 @@ export default function AttachProjectDialog({
           )}
         </div>
 
+        {plan && !linkTo && server === LOCAL && <div className="flex items-center justify-between gap-2 text-ui">
+          <label className="flex items-center gap-2"><input type="checkbox" checked={share} onChange={e => setShare(e.target.checked)} />Choose workspace access after attaching</label>
+          <Button size="sm" variant="outline" type="button" onClick={() => { onClose(); cloudDialog.emit({ projects: true }); }}>Empty Cloud project</Button>
+        </div>}
         {failure && <p className="text-ui whitespace-pre-wrap text-destructive">{failure}</p>}
 
         {/* One row either way: the path field takes the place of the two
@@ -309,7 +330,7 @@ export default function AttachProjectDialog({
             <Input
               value={path}
               onChange={(e) => setPath(e.target.value)}
-              placeholder={server === LOCAL ? "~/code/project" : `A folder on ${where}, like ~/code/project`}
+              placeholder={server === LOCAL ? "~/code/project or GitHub URL" : `A folder on ${where}, like ~/code/project`}
               aria-label={`Folder on ${where}`}
               disabled={busy || !!cloning}
               className="mr-1 flex-1 text-ui md:text-ui"

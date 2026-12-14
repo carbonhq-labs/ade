@@ -12,7 +12,7 @@ import ProjectSelector from "./ProjectSelector";
 import "./workspace.css";
 
 export type DestinationProps = Pick<ComposerToolbarProps,
-  "projects" | "projectPath" | "onSelectProject" | "onAttachProject" | "cloud" |
+  "projects" | "projectPath" | "onSelectProject" | "onAttachProject" | "cloud" | "managed" |
   "branches" | "branch" | "onSelectBranch" | "onOpenBranches" | "pendingBranch" |
   "onConfirmBranchSwitch" | "onCancelBranchSwitch" | "useWorktree">;
 
@@ -74,7 +74,7 @@ function CheckoutChoices({ project, selected, useWorktree, onChoose, onExisting 
 }
 
 export default function WorkspaceBar({
-  projects, projectPath, onSelectProject, onAttachProject, cloud, branches, branch, useWorktree,
+  projects, projectPath, onSelectProject, onAttachProject, cloud, managed, branches, branch, useWorktree,
   pendingBranch, onConfirmBranchSwitch, onCancelBranchSwitch, onOpenBranches, onSelectBranch,
   existingWorktree, selectExistingWorktree, setUseWorktree, draftKey,
 }: DestinationProps & {
@@ -84,22 +84,22 @@ export default function WorkspaceBar({
   draftKey: string | null;
 }) {
   const checkout = existingWorktree ? "Existing worktree" : useWorktree ? "New worktree" : "Current checkout";
-  const fixed = cloud?.state ? cloud.state.ready?.branch : existingWorktree
+  const fixed = managed?.active ? null : cloud?.state ? cloud.state.ready?.branch : existingWorktree
     ? existingWorktree.branch ?? pathBasename(readablePath(existingWorktree.path)) : null;
 
   return (
     <div className="workspace-bar">
       <ProjectSelector projects={projects} value={projectPath} onSelect={onSelectProject} onAttached={onAttachProject}
-        cloud={cloud} workspace={{ checkout, controls: close => projectPath && (
+        cloud={cloud} managed={managed} workspace={{ checkout, controls: close => projectPath && (
           <CheckoutChoices key={projectPath} project={projectPath} selected={existingWorktree} useWorktree={useWorktree}
             onChoose={create => { setUseWorktree(create); close(); }}
             onExisting={tree => { selectExistingWorktree(tree); close(); }} />
         ) }} />
       {projectPath && <>
-        <button type="button" className="project-setup" onClick={() => {
+        {!managed?.active && <button type="button" className="project-setup" onClick={() => {
           appendToDraft(draftKey, "Configure worktree setup in carbon.json at the project root. Inspect the project’s scripts and package manager, preserve existing settings, and set worktree.setup to the command a fresh worktree needs. Test it and explain what runs.");
           focusComposerEnd();
-        }}><Database />Ask Carbon to set up</button>
+        }}><Database />Ask Carbon to set up</button>}
         <div className="workspace-branch">
           {fixed ? <span className="flex min-w-0 items-center gap-1"><GitBranch /><span className="truncate">{fixed}</span></span>
             : !cloud?.state && branches && (

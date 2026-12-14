@@ -12,16 +12,13 @@ export function providers(env) {
   return entries;
 }
 
-export function desktopLogin(auth, social, url) {
-  const codes = new Map();
+export function desktopLogin(auth, social, url, store) {
   return async (req, res, path) => {
-    for (const [k, item] of codes) if (item.expires <= now()) codes.delete(k);
     const [, , provider, challenge] = path.split("/");
     if (provider === "exchange") {
       const verifier = req.headers.authorization?.slice(7) ?? "";
-      const item = codes.get(challenge);
-      requireThat(item && hash(verifier) === item.challenge, "Sign-in code expired or invalid.", 401);
-      codes.delete(challenge);
+      const item = await store.one("DELETE FROM login_codes WHERE id=? AND challenge=? AND expires>? RETURNING token", hash(challenge), hash(verifier), now());
+      requireThat(item, "Sign-in code expired or invalid.", 401);
       res.setHeader("Content-Type", "application/json");
       return res.end(JSON.stringify({ token: item.token }));
     }
@@ -32,7 +29,8 @@ export function desktopLogin(auth, social, url) {
       const token = getSessionCookie(headers);
       requireThat(session && token, "Sign in again.", 401);
       const code = secret().slice(0, 12);
-      codes.set(code, { token, challenge, expires: now() + 120 });
+      await store.run("DELETE FROM login_codes WHERE expires<=?", now());
+      await store.run("INSERT INTO login_codes VALUES(?,?,?,?)", hash(code), challenge, token, now() + 120);
       res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       return res.end(`<!doctype html><title>Carbon</title><h1>Finish signing in to Carbon</h1>

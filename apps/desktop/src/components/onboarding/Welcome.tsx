@@ -27,7 +27,7 @@ export default function Welcome({ intro, settle, start }: { intro: boolean; sett
     });
     resize.observe(surface);
     const animations: Animation[] = [];
-    Promise.all([wordmark.decode(), document.fonts.load('500 56px "Carbon Sans Variable"')]).then(() => {
+    Promise.all([wordmark.decode(), document.fonts?.load('500 56px "Carbon Sans Variable"')]).then(() => {
       if (disposed) return;
       draw = paintIntro(surface, wordmark, heading);
       const fade = heading.animate([{ opacity: 0 }, { opacity: 1 }], { delay: 3050, duration: 490, fill: "both" });
@@ -57,7 +57,7 @@ export default function Welcome({ intro, settle, start }: { intro: boolean; sett
       <h1 ref={title} className="relative text-[clamp(28px,8.2vw,64px)] leading-[1.14] font-medium tracking-[-.055em] whitespace-nowrap">Welcome to Carbon</h1>
       <div ref={controls} className="relative">
         <p className="mt-4 text-[clamp(15px,2vw,19px)] tracking-tight text-muted-foreground">One workspace for you and your agents.</p>
-        <Button className="mt-8 h-8 gap-2 rounded-full px-4 text-[13px]" onFocus={settle} onClick={start}>Get started <ArrowRight /></Button>
+        <Button className="mt-8 h-8 gap-2 rounded-full px-4 text-[13px]" disabled={intro} onClick={start}>Get started <ArrowRight /></Button>
       </div>
     </section>
   );

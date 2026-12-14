@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { SharedAutomations } from "@/components/cloud/SharedAutomations";
 import { useEnabledAgents } from "@/hooks/useEnabledAgents";
 import { ArrowUpRight, CalendarClock, ChevronDown, ChevronRight, MessagesSquare, Pencil, Play, Plus } from "lucide-react";
 import { QuickTimerOutline18 } from "@/components/icons/nucleo";
@@ -197,6 +198,7 @@ function AutomationList({
         <header className="mb-6 flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-xl font-semibold tracking-tight">Automations</h1>
           <div className="flex items-center gap-2">
+            <SharedAutomations />
             {remotes.length > 0 && (
               <SelectField
                 label="Machine"
@@ -310,6 +312,7 @@ function AutomationList({
                       )}
                     </div>
                     <div className="flex flex-wrap gap-1.5">
+                      {!board && server === LOCAL && <SharedAutomations copy={spec} />}
                       {!board && (
                         <Button
                           size="sm"

@@ -151,13 +151,9 @@ body.session-drag.atom-drag-refused * { cursor: not-allowed !important; }
 /* Every control in the row is 28px and sits 8px inside a 22px card, so a circle is the concentric shape. */
 .atom-composer .composer-input-row button {
   border-radius: 999px;
-  transition-property: color, background-color, border-color, box-shadow, scale;
+  transition-property: color, background-color, border-color, box-shadow;
   transition-duration: 150ms;
   transition-timing-function: ease-out;
-}
-.atom-composer .composer-input-row button:active:not(:disabled) { translate: none; scale: 0.96; }
-@media (prefers-reduced-motion: reduce) {
-  .atom-composer .composer-input-row button:active:not(:disabled) { scale: none; }
 }
 /* Below 420px the + and mic/send left the text a strip on every line, so the text
    takes the full row and the buttons drop under it. Keyed on the card's width,

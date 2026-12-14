@@ -67,7 +67,7 @@ export async function proxy(credential, deadline, forward = fetch, provider = "a
       if (git) {
         if (!clone || now() >= deadline) return res.writeHead(403).end();
         url = "https://github.com/" + clone.repo + ".git" + req.url.slice("/repo.git".length);
-        const key = clone.credential();
+        const key = await clone.credential();
         if (key) headers.authorization = "Basic " + Buffer.from("x-access-token:" + key).toString("base64");
         if (body) headers["content-type"] = "application/x-git-upload-pack-request";
       } else {
@@ -78,7 +78,7 @@ export async function proxy(credential, deadline, forward = fetch, provider = "a
         if (payload?.background || payload?.prompt?.id || referencesAccountData(payload)) return res.writeHead(403).end();
         if (path === "/v1/responses") body = Buffer.from(JSON.stringify({ ...payload, store: false }));
         if (typeof model !== "string" || !/^[a-zA-Z0-9._:/-]{1,140}$/.test(model)) return res.writeHead(400).end();
-        const key = credential();
+        const key = await credential();
         if (!key || now() >= deadline) return res.writeHead(403).end();
         headers["content-type"] = "application/json";
         if (provider === "anthropic") {

@@ -11,6 +11,7 @@ export type ExistingWorktree = { path: string; branch: string | null };
 ///
 /// An existing worktree records its branch for validation. Restoring never checks it out.
 export type Draft = {
+  taskOptions?: import("@/lib/taskOptions").TaskOptions;
   id: string;
   prompt: string;
   projectPath: string;
@@ -145,6 +146,7 @@ export function useDrafts(onError: (e: unknown) => void) {
       );
       if (!changed) return;
       ref.current = ref.current.map((d) => (d.id === id ? { ...current, ...patch } : d));
+      if ("taskOptions" in patch) setDrafts(ref.current);
       cancelPending(id);
       pending.current.set(
         id,

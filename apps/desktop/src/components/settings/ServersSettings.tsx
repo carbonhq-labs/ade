@@ -370,19 +370,7 @@ export default function ServersSettings({ reveal }: { reveal?: string }) {
         </div>
       </div>
 
-      <AddServerDialog
-        open={adding}
-        onClose={() => setAdding(false)}
-        onInstall={(line, name, wake) => {
-          setAdding(false);
-          setInstalling({
-            line,
-            name: name || line.replace(/^ssh\s+/, ""),
-            connect: async () =>
-              (await invoke<ServerInfo>("add_ssh_server", { line, name: name || null, wake }, LOCAL)).id,
-          });
-        }}
-      />
+      {adding && <AddServer onClose={() => setAdding(false)} />}
       {installing && <ServerSetupDialog {...installing} onClose={() => setInstalling(null)} />}
       {trusting?.server.ssh && (
         <HostKeyDialog
@@ -901,7 +889,7 @@ function RemoteStrip({ address }: { address: string }) {
 // 4px: the strip's 8px less its 3px inset and 1px border, so the end button's
 // hover hugs the strip's corner.
 const STRIP_ICON =
-  "mx-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[4px] text-muted-foreground outline-none transition-[scale,background-color,color] duration-150 ease-out hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 motion-safe:active:scale-[0.96]";
+  "mx-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[4px] text-muted-foreground outline-none transition-colors duration-150 ease-out hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50";
 
 function CopyIcon({ label, done, onClick }: { label: string; done: boolean; onClick: () => void }) {
   return (
@@ -1138,16 +1126,8 @@ function asFailure(err: unknown): Failure {
 /// Two ways in. The SSH line is the one a reader already has: the app logs in
 /// with it, forwards the server's port, reads its token and starts it if it is
 /// stopped. Address and token is for a server reached some other way.
-function AddServerDialog({
-  open,
-  onClose,
-  onInstall,
-}: {
-  open: boolean;
-  onClose: () => void;
-  /// Reached Carbon's absence over a working login: set it up there.
-  onInstall: (line: string, name: string, wake: string | null) => void;
-}) {
+export function AddServer({ onClose }: { onClose: () => void }) {
+  const [installing, setInstalling] = useState<{ line: string; name: string; connect: () => Promise<string> } | null>(null);
   const [viaSsh, setViaSsh] = useState(true);
   const [line, setLine] = useState("");
   const [url, setUrl] = useState("");
@@ -1213,8 +1193,12 @@ function AddServerDialog({
       const failed = asFailure(err);
       if (failed.fix?.kind === "install") {
         const [l, n] = [line.trim(), name.trim()];
-        close();
-        onInstall(l, n, checked.wake);
+        setInstalling({
+          line: l,
+          name: n || l.replace(/^ssh\s+/, ""),
+          connect: async () =>
+            (await invoke<ServerInfo>("add_ssh_server", { line: l, name: n || null, wake: checked.wake }, LOCAL)).id,
+        });
         return;
       }
       setFailure(failed);
@@ -1232,8 +1216,9 @@ function AddServerDialog({
 
   const ready = viaSsh ? line.trim() : url.trim() && token.trim();
 
+  if (installing) return <ServerSetupDialog {...installing} onClose={onClose} />;
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && close()}>
+    <Dialog open onOpenChange={(next) => !next && close()}>
       <DialogContent className="grid-cols-[minmax(0,1fr)]" showClose={false} dismissible={!started}>
         <DialogHeader>
           <DialogTitle>Add server</DialogTitle>

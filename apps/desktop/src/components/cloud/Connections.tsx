@@ -17,7 +17,7 @@ export const providers = {
 } as const;
 
 export default function Connections({ overview, run, refresh, initial, done }: {
-  initial?: Provider; done: () => void;
+  initial?: Provider; done?: () => void;
   overview: Overview; run: Run; refresh: () => Promise<void>;
 }) {
   const [editing, setEditing] = useState<Provider | undefined>(initial);
@@ -54,9 +54,10 @@ export default function Connections({ overview, run, refresh, initial, done }: {
         setEditing(undefined);
         setRemoving(false);
       } finally { await refresh(); }
-      if (key && initial === provider) done();
+      if (key && initial === provider) done?.();
     });
   }
+  if (overview.compute === false) return <p className="py-4 text-muted-foreground">This preview keeps provider connections on your Mac. Continue to set up your workspace.</p>;
   return <section className="mx-auto max-w-xl py-2">
     <h2 className="text-lg font-medium">Your connections</h2>
     <p className="mt-1 mb-4 text-muted-foreground">{overview.local ? "Local test. Connect Anthropic to try the sample agent. No credentials needed." :
@@ -103,6 +104,7 @@ export default function Connections({ overview, run, refresh, initial, done }: {
                 setDevice(await githubDevice());
               })}>Sign in with GitHub</Button>
             </>}
+            {!overview.local && id === "github" && <p className="text-xs text-muted-foreground">For automatic reviews, grant write access to pull requests on the selected repositories.</p>}
             {!overview.local && id !== "github" && <p className="text-xs text-muted-foreground">Use a provider API key. Device-bound subscriptions stay on this Mac.</p>}
             {!overview.local && <Input autoFocus required autoComplete="new-password" spellCheck={false} type="password" name="key"
               aria-label={label + " key"} placeholder={id === "github" ? "Fine-grained token with read access to selected repositories" : label + " API key"} />}

@@ -1,0 +1,141 @@
+import { randomUUID } from "node:crypto";
+import { field, requireThat, sizes, canRun } from "./plans.mjs";
+import { now } from "./store.mjs";
+import { agents } from "./connections.mjs";
+
+export async function automations(store, fleet, catalog) {
+  const { exec, all, one, run } = store;
+  if (store.initializeSchema) await exec(`CREATE TABLE IF NOT EXISTS schedules(
+    id TEXT PRIMARY KEY, workspace TEXT REFERENCES workspaces ON DELETE CASCADE,
+    creator TEXT NOT NULL, runner TEXT NOT NULL, name TEXT NOT NULL, prompt TEXT NOT NULL,
+    atom TEXT, size TEXT, harness TEXT, provider TEXT, interval INTEGER NOT NULL,
+    cap INTEGER NOT NULL, state TEXT NOT NULL, due INTEGER NOT NULL${store.postgres ? ", rowid BIGSERIAL" : ""}
+  );
+  CREATE TABLE IF NOT EXISTS schedule_runs(
+    id TEXT PRIMARY KEY, schedule TEXT REFERENCES schedules ON DELETE CASCADE,
+    started INTEGER NOT NULL, finished INTEGER, machine TEXT, state TEXT NOT NULL${store.postgres ? ", rowid BIGSERIAL" : ""}
+  );
+  CREATE INDEX IF NOT EXISTS schedule_history ON schedule_runs(schedule,started);
+  UPDATE schedule_runs SET state='Interrupted',finished=${now()} WHERE finished IS NULL;`);
+  const finish = (id, state) => run("UPDATE schedule_runs SET state=?,finished=? WHERE id=? AND finished IS NULL", state, now(), id);
+  async function participants(job) {
+    const w = await store.access(job.workspace, job.creator);
+    store.paid(w);
+    await store.access(w.id, job.runner);
+    const user = await one(`SELECT id,name FROM "user" WHERE id=?`, job.runner);
+    const atom = job.atom && await one("SELECT * FROM machines WHERE workspace=? AND id=? AND kind='atom' AND state!='deleted'", w.id, job.atom);
+    if (job.atom) {
+      requireThat(atom && atom.creator === job.runner && await store.allowed(atom, job.creator), "Choose an Atom owned by the runner and shared with you.", 403);
+      if (atom.project) {
+        const project = await one("SELECT * FROM projects WHERE workspace=? AND id=?", w.id, atom.project);
+        requireThat(project && await store.allowed(project, job.creator) && await store.allowed(project, job.runner), "Project access changed.", 403);
+      }
+    }
+    return { w, user, atom };
+  }
+  async function launch(job, scheduled = false) {
+    const at = now();
+    requireThat(job.state === "Active", "This automation is not active.", 409);
+    const claimed = await store.atomic(async () => {
+      const current = await one("SELECT state FROM schedules WHERE id=?" + store.lock, job.id);
+      requireThat(current?.state === "Active", "Automation paused.", 409);
+      if (scheduled) {
+        const result = await run("UPDATE schedules SET due=? WHERE id=? AND due=? AND state='Active'", at + job.interval, job.id, job.due);
+        if (!result.changes) return;
+      }
+      const { w, user, atom } = await participants(job);
+      const day = at - at % 86400;
+      requireThat((await one("SELECT count(*) n FROM schedule_runs WHERE schedule=? AND started>=?", job.id, day)).n < job.cap,
+        "Daily run limit reached.", 409);
+      requireThat(!await one("SELECT id FROM schedule_runs WHERE schedule=? AND finished IS NULL", job.id), "Already running.", 409);
+      if (atom) requireThat(!await one("SELECT id FROM schedule_runs WHERE machine=? AND finished IS NULL", atom.id), "Atom busy.", 409);
+      const id = randomUUID();
+      await run("INSERT INTO schedule_runs VALUES(?,?,?,NULL,?,'Starting')", id, job.id, at, job.atom);
+      return { w, user, atom, id };
+    });
+    if (!claimed) return;
+    const { w, user, atom, id } = claimed;
+    const prompt = job.prompt + "\n[Automation run " + id + "]";
+    try {
+      let machine = job.atom;
+      if (atom) {
+        if (atom.state === "stopped") await fleet.act(w, user, "resume", { id: machine });
+        const chat = await fleet.act(w, user, "read", { id: machine });
+        requireThat(!chat.working, "The Atom is already working.", 409);
+        await participants(job);
+        requireThat((await one("SELECT state FROM schedules WHERE id=?", job.id))?.state === "Active", "Automation paused.", 409);
+        await fleet.act(w, user, "send", { id: machine, prompt });
+      } else {
+        const result = await fleet.act(w, user, "create", {
+          name: prompt, kind: "task", size: job.size, harness: job.harness, modelProvider: job.provider,
+        });
+        machine = result.id;
+      }
+      await run("UPDATE schedule_runs SET machine=?,state='Running' WHERE id=? AND finished IS NULL", machine, id);
+      return { id };
+    } catch (e) {
+      await finish(id, "Failed");
+      throw e;
+    }
+  }
+  async function tick() {
+    const running = await all(`SELECT s.*,r.machine,r.id AS "runId" FROM schedules s JOIN schedule_runs r ON r.schedule=s.id
+      WHERE r.finished IS NULL AND r.state='Running'`);
+    await Promise.all(running.map(async job => {
+      try {
+        const { w, user } = await participants(job);
+        const chat = await fleet.act(w, user, "read", { id: job.machine });
+        const outcome = chat.outcomes?.[job.runId];
+        if (!outcome) return;
+        await finish(job.runId, outcome === "success" ? "Completed" : "Failed");
+        if (!job.atom && !chat.working) await fleet.act(w, user, "stop", { id: job.machine });
+      } catch {
+        if (!await one("SELECT 1 FROM machines WHERE id=? AND state='running' AND deadline>?", job.machine, now())) await finish(job.runId, "Interrupted");
+      }
+    }));
+    for (const job of await all("SELECT * FROM schedules WHERE state='Active' AND due<=?", now())) {
+      await launch(job, true).catch(() => {});
+    }
+  }
+  async function dispatch(action, w, user, data) {
+    const uid = user.id;
+    if (action === "scheduleList") return Promise.all((await all("SELECT * FROM schedules WHERE workspace=? AND state!='Deleted' ORDER BY rowid DESC", w.id))
+      .map(async job => ({ ...job, history: await all("SELECT started,finished,state FROM schedule_runs WHERE schedule=? ORDER BY started DESC,rowid DESC LIMIT 20", job.id) })));
+    if (action === "scheduleCreate") {
+      const id = randomUUID();
+      const runner = field(data.runner ?? uid, "runner");
+      const atom = data.atom ? field(data.atom, "Atom") : null;
+      const interval = data.interval;
+      const cap = data.cap;
+      requireThat(Number.isInteger(interval) && interval >= 900 && interval <= 604800, "Choose an interval of 15 minutes to 7 days.");
+      requireThat(Number.isInteger(cap) && cap >= 1 && cap <= 96, "Choose a daily run limit of 1 to 96.");
+      if (!atom) {
+        requireThat((catalog.sizes ?? sizes).some(s => s.id === data.size && canRun(w.plan, s)), "Choose a machine size.");
+        requireThat(typeof data.harness === "string" && Object.hasOwn(catalog.agents, data.harness) &&
+          agents[data.harness].includes(data.provider), "Choose a supported connection.");
+      }
+      await participants({ workspace: w.id, creator: uid, runner, atom });
+      await run("INSERT INTO schedules VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", id, w.id, uid, runner,
+        field(data.name, "name"), field(data.prompt, "instructions", 12000), atom,
+        atom ? null : data.size, atom ? null : data.harness, atom ? null : data.provider,
+        interval, cap, runner === uid ? "Active" : "Pending", now() + interval);
+      return { id };
+    }
+    const job = await one("SELECT * FROM schedules WHERE workspace=? AND id=? AND state!='Deleted'", w.id, field(data.id, "automation"));
+    requireThat(job, "Automation unavailable.", 404);
+    if (action === "scheduleRun") {
+      requireThat(job.runner === uid, "Only the runner can spend their connection.", 403);
+      return launch(job);
+    }
+    if (action === "scheduleEnable") {
+      requireThat(job.runner === uid, "Only the runner can accept or resume.", 403);
+      await participants(job);
+      await run("UPDATE schedules SET state='Active',due=? WHERE id=?", now() + job.interval, job.id);
+      return;
+    }
+    requireThat(["schedulePause", "scheduleDelete"].includes(action), "Unknown schedule action.");
+    requireThat([job.creator, job.runner, w.owner].includes(uid), "No permission to change this automation.", 403);
+    await run("UPDATE schedules SET state=? WHERE id=?", action === "schedulePause" ? "Paused" : "Deleted", job.id);
+  }
+  return { tick, dispatch };
+}

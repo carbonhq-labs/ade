@@ -1,51 +1,175 @@
+import { useEffect, useSyncExternalStore } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke, LOCAL } from "@/lib/transport";
 import { IS_MAC } from "@/lib/platform";
+import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { channel } from "@/lib/channel";
 
-export type Launch = { connections?: boolean; kind?: "task" | "atom"; name?: string; repo?: string };
+export const openCloudTask = channel<string>();
+export type Launch = { onboarding?: boolean; projects?: boolean; localPath?: string; machine?: string; connections?: boolean; page?: "join" | "create"; kind?: "task" | "atom"; name?: string; repo?: string };
 export const cloudDialog = channel<Launch>();
 const endpoint = import.meta.env.VITE_CARBON_CLOUD_URL?.replace(/\/$/, "");
 export const managedCloud = !!endpoint;
-export type Person = { id: string; name: string };
-export type Resource = { id: string; creator: string; audience: "private" | "specific" | "workspace"; users: string[] };
-export type Project = Resource & { repo: string };
+export type Person = { email?: string; id: string; name: string };
+export type TaskLabels = { folders: string[]; tags: string[] };
+export type Transcript = Resource & { name: string; updated: number };
+export type Resource = { labels?: TaskLabels; id: string; creator: string; audience: "private" | "specific" | "workspace"; users: string[] };
+export type Project = Resource & { repo: string; name?: string; branch?: string; size?: string; instructions?: string; archived?: number; updated?: number; fileCount?: number };
 export type Machine = Resource & {
   harness: string; modelProvider: Provider; needsKey: boolean; name: string; kind: "task" | "atom"; state: string; size: string; deadline: number | null; project: string | null;
 };
 export type Provider = "anthropic" | "openai" | "xai" | "mistral" | "vercel" | "github";
 export type Catalog = {
+  preview?: boolean; compute?: boolean;
   agents: Record<string, Provider[]>;
   plans: { id: string; name: string; minutes: number; dollars: number }[];
-  sizes: { id: string; ram: number; cpu: number; weight: number }[];
+  sizes: { id: string; ram: number; cpu: number; weight: number; plan?: string; available?: boolean }[];
   providers: string[]; local: boolean; demo: boolean;
 };
 export type Workspace = {
+  admin?: boolean; workflow?: { prefix: string; states: string[]; labels: string[] };
   id: string; name: string; owner: boolean; plan: string | null; billing: boolean;
-  expires: number | null; used: number; reserved: number; members: (Person & { email: string })[]; projects: Project[]; machines: Machine[];
+  transcripts?: Transcript[];
+  sources: { id: string; name: string; tracker: "linear" | "github" }[];
+  defaultSharing: "private" | "workspace"; mySharing: "private" | "workspace" | "inherit";
+  invites: { email?: string; id: string; expires: number }[];
+  expires: number | null; used: number; reserved: number; members: (Person & { role?: string; joined?: number; email: string; owner: boolean })[]; projects: Project[]; machines: Machine[];
 };
 export type Overview = Catalog & { versions: Partial<Record<Provider, string>>; mac?: Provider[]; connections: Provider[]; user: Person; workspaces: Workspace[] };
 export type Chat = { working: boolean; messages: { role: string; text: string }[]; tasks: { id: string; title: string }[] };
 let token = "";
 export const signedIn = () => !!token;
 
-export async function request<T>(path: string, data?: object, bearer = token): Promise<T> {
+const changed = channel<void>();
+let account: { overview?: Overview; selected: string; hasSession: boolean } = { selected: "", hasSession: false };
+let revision = 0;
+let active = "";
+let expiry: ReturnType<typeof setTimeout> | undefined;
+const preference = (user: string) => "carbon.workspace." + endpoint + "." + user;
+
+function publish(overview?: Overview, selected = "") {
+  account = { overview, selected, hasSession: signedIn() };
+  changed.emit();
+  clearTimeout(expiry);
+  if (!overview) return;
+  const deadlines = overview.workspaces.flatMap(w => w.plan && w.expires ? [w.expires * 1000] : []);
+  if (!deadlines.length) return;
+  const delay = Math.min(...deadlines) - Date.now();
+  expiry = setTimeout(() => {
+    const current = account.overview;
+    if (!current) return;
+    const workspaces = current.workspaces.map(w => w.plan && w.expires && w.expires * 1000 <= Date.now()
+      ? { ...w, plan: null, members: [], projects: [], machines: [], transcripts: [], invites: [], sources: [] } : w);
+    publish({ ...current, workspaces }, account.selected);
+    if (!workspaces.some(w => w.plan) && !current.local) {
+      active = "";
+      void macConnection(null).catch(() => {});
+    }
+  }, Math.max(0, Math.min(delay, 2147483647)));
+}
+
+export function selectWorkspace(id: string) {
+  const overview = account.overview;
+  if (overview && id) writeLocalStorage(preference(overview.user.id), id);
+  account = { ...account, selected: id };
+  changed.emit();
+}
+
+function currentWorkspace({ overview, selected }: typeof account) {
+  return overview?.workspaces.find(item => item.id === selected)
+    ?? overview?.workspaces.find(item => item.plan) ?? overview?.workspaces[0];
+}
+
+export function hasWorkspace(user: string, workspace: string) {
+  return account.overview?.user.id === user && account.overview.workspaces.some(w => w.id === workspace && !!w.plan);
+}
+
+export function requireCanvasAccess(user: string, workspace: string) {
+  const active = currentWorkspace(account);
+  if (account.overview?.user.id !== user || active?.id !== workspace || !active.plan) {
+    throw new Error("Return to the original workspace to sync this canvas.");
+  }
+}
+
+export function useCloudAccount() {
+  const snapshot = useSyncExternalStore(changed.subscribe, () => account);
+  const { overview } = snapshot;
+  const w = currentWorkspace(snapshot);
+  return { overview, w, hasSession: snapshot.hasSession, plan: overview?.plans.find(item => item.id === w?.plan) };
+}
+
+export function useCloudPlan() {
+  const { overview } = useCloudAccount();
+  return !!overview?.workspaces.some(w => w.plan);
+}
+
+export function useCloudSync() {
+  useEffect(() => {
+    if (!managedCloud) return;
+    function refresh() {
+      if (signedIn()) void loadOverview().catch(() => {});
+    }
+    refresh();
+    const timer = setInterval(refresh, 30000);
+    window.addEventListener("focus", refresh);
+    return () => { clearInterval(timer); window.removeEventListener("focus", refresh); };
+  }, []);
+}
+
+async function setSession(value: string, persist = true) {
+  token = value;
+  revision++;
+  active = "";
+  publish();
+  if (persist && nativeMac && endpoint) {
+    await invoke("mac_cloud_session", { endpoint, write: true, token: value || null }, LOCAL).catch(() => {
+      if (!value) throw new Error("Couldn’t remove the saved login from Keychain.");
+    });
+  }
+}
+
+export async function restoreCloudSession() {
+  if (!nativeMac || !endpoint || token) return;
+  const previous = revision;
+  const saved = await invoke<string | null>("mac_cloud_session", { endpoint, write: false, token: null }, LOCAL).catch(() => null);
+  if (saved && previous === revision) await setSession(saved, false);
+}
+
+export async function loadOverview() {
+  const session = token;
+  const n = ++revision;
+  const overview = await request<Overview>("overview", {});
+  if (!session || session !== token) throw new Error("Sign in again.");
+  if (n !== revision) return overview;
+  if (!overview.local && overview.compute !== false && nativeMac) {
+    const owner = overview.workspaces.some(w => w.plan) ? overview.user.id : null;
+    const version = JSON.stringify([owner, overview.versions]);
+    overview.mac = active === version ? account.overview?.mac : await macConnection(owner, overview.versions);
+    if (n !== revision) return overview;
+    active = version;
+  }
+  const id = account.selected || readLocalStorage(preference(overview.user.id), "");
+  publish(overview, overview.workspaces.some(w => w.id === id) ? id : "");
+  return overview;
+}
+
+export async function request<T>(path: string, data?: object, bearer = token, previewCode?: string): Promise<T> {
   if (!endpoint || !/^(https:\/\/[^/]+|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$/.test(endpoint)) {
     throw new Error("Use an HTTPS or local Carbon Cloud address.");
   }
   const response = await fetch(endpoint + "/" + path, {
     method: data ? "POST" : "GET",
     credentials: "omit", redirect: "error",
-    headers: { ...(data && { "Content-Type": "application/json" }), ...(bearer && { Authorization: "Bearer " + bearer }) },
+    headers: { ...(previewCode && { "X-Carbon-Preview": previewCode }), ...(data && { "Content-Type": "application/json" }), ...(bearer && { Authorization: "Bearer " + bearer }) },
     body: data ? JSON.stringify(data) : undefined,
   });
   const result = await response.json();
   if (!response.ok) {
-    if (response.status === 401 && bearer && bearer === token) { token = ""; await macConnection(null); }
+    if (response.status === 401 && bearer && bearer === token) { await setSession(""); await macConnection(null); }
     throw new Error(result.message || "Couldn’t reach Carbon Cloud.");
   }
   if (path === "api/auth/sign-up/email" || path === "api/auth/sign-in/email") {
-    token = response.headers.get("set-auth-token") ?? "";
+    await setSession(response.headers.get("set-auth-token") ?? "");
     if (!token) throw new Error("No sign-in token returned.");
   }
   return result;
@@ -70,8 +194,15 @@ export function checkDevice(device: string) {
 }
 
 export async function signOut() {
-  try { await request("api/auth/sign-out", {}); }
-  finally { token = ""; await macConnection(null); }
+  const previous = token;
+  if (!previous) return;
+  await Promise.all([
+    setSession(""),
+    macConnection(null),
+    request("api/auth/sign-out", {}, previous).catch(() => {
+      throw new Error("You’re logged out on this device. Carbon couldn’t confirm that the Cloud session ended.");
+    }),
+  ]);
 }
 
 export function external(url: string) {
@@ -86,6 +217,6 @@ export async function socialLogin(provider: string) {
   await external(endpoint + "/login/" + provider + "/" + challenge);
   return async (code: string) => {
     const result = await request<{ token: string }>("login/exchange/" + encodeURIComponent(code.trim()), {}, verifier);
-    token = result.token;
+    await setSession(result.token);
   };
 }

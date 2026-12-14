@@ -1,7 +1,8 @@
+import { cloudDialog, useCloudAccount } from "@/lib/workspaceCloud";
 import { FILE_MANAGER } from "@/lib/platform";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
-import { FolderOpen, Plus, Search, Star, X } from "lucide-react";
+import { Cloud, FolderOpen, Plus, Search, Star, X } from "lucide-react";
 
 import { HeaderIconButton } from "@/components/layout/IssueTabs";
 import "./atoms-workspace.css";
@@ -166,6 +167,8 @@ export function AtomList({ active = true, ...props }: AtomsPageProps & {
   const nav = useRef<HTMLElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const filter = query.trim().toLocaleLowerCase();
+  const { w } = useCloudAccount();
+  const cloudAtoms = w?.machines.filter(m => m.kind === "atom" && m.name.toLocaleLowerCase().includes(filter)) ?? [];
   const matches = roster.filter(({ atom }) => (atom.name + " " + atom.role).toLocaleLowerCase().includes(filter));
   const closeSearch = () => {
     setSearching(false);
@@ -303,6 +306,15 @@ export function AtomList({ active = true, ...props }: AtomsPageProps & {
       <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
         {folderError && <p role="alert" className="px-2 py-2 text-ui text-destructive">{folderError}</p>}
         {props.boardSections}
+        {w?.plan && cloudAtoms.length > 0 && <section className="mb-3 grid gap-0.5">
+          <h2 className="truncate px-2 py-1 text-xs font-medium text-muted-foreground">{w.name}</h2>
+          {cloudAtoms.map(atom => <Button key={atom.id} variant="ghost" size="sm"
+            className="min-w-0 justify-start rounded-full transition-colors active:translate-none!"
+            onClick={() => cloudDialog.emit({ machine: atom.id })}>
+            <Cloud /><span className="min-w-0 truncate">{atom.name}</span>
+            <span className="ml-auto text-xs font-normal text-muted-foreground">{atom.state}</span>
+          </Button>)}
+        </section>}
         {(pinned.length > 0 || (drag && !drag.atom.favorite)) && (
           <ul aria-label="Favorite Atoms" className={cn("atom-favorites", !pinned.length && "atom-zone-empty")} {...zone(true)}>
             {pinned.map(row => entry(row, true))}
@@ -316,7 +328,7 @@ export function AtomList({ active = true, ...props }: AtomsPageProps & {
             {!others.length && <li className="atom-zone-hint">Drop here to remove from favorites</li>}
           </ul>
         )}
-        {filter && !matches.length && <p role="status" className="px-2 py-2 text-ui text-muted-foreground">No matching Atoms</p>}
+        {filter && !matches.length && !cloudAtoms.length && <p role="status" className="px-2 py-2 text-ui text-muted-foreground">No matching Atoms</p>}
         {!inventory && !error && <p className="px-2 py-2 text-ui text-muted-foreground">Loading…</p>}
       </div>
       <p className="sr-only" aria-live="polite" aria-atomic="true">{said}</p>

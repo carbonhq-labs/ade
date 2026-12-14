@@ -11,11 +11,11 @@ export const agents = {
   fx: ["vercel"],
 };
 
-export function connections(store, secret) {
+export async function connections(store, secret) {
   const encryptionKey = hkdfSync("sha256", secret, "", "carbon/provider/v1", 32);
-  store.db.exec(`CREATE TABLE IF NOT EXISTS provider_connections(
-    owner TEXT REFERENCES user(id) ON DELETE CASCADE, provider TEXT NOT NULL,
-    nonce BLOB NOT NULL, ciphertext BLOB NOT NULL, tag BLOB NOT NULL, PRIMARY KEY(owner,provider)
+  if (store.initializeSchema) await store.exec(`CREATE TABLE IF NOT EXISTS provider_connections(
+    owner TEXT REFERENCES "user"(id) ON DELETE CASCADE, provider TEXT NOT NULL,
+    nonce ${store.postgres ? "BYTEA" : "BLOB"} NOT NULL, ciphertext ${store.postgres ? "BYTEA" : "BLOB"} NOT NULL, tag ${store.postgres ? "BYTEA" : "BLOB"} NOT NULL, PRIMARY KEY(owner,provider)
   )`);
   async function save(owner, provider, value, verify) {
     requireThat(providers.includes(provider), "Unknown provider.");
@@ -26,11 +26,15 @@ export function connections(store, secret) {
     const cipher = createCipheriv("aes-256-gcm", encryptionKey, nonce);
     cipher.setAAD(Buffer.from(JSON.stringify([owner, provider])));
     const data = Buffer.concat([cipher.update(value), cipher.final()]);
-    store.run("INSERT OR REPLACE INTO provider_connections VALUES(?,?,?,?,?)", owner, provider, nonce, data, cipher.getAuthTag());
+    await store.run(`INSERT INTO provider_connections VALUES(?,?,?,?,?) ON CONFLICT(owner,provider)
+      DO UPDATE SET nonce=excluded.nonce, ciphertext=excluded.ciphertext, tag=excluded.tag`, owner, provider, nonce, data, cipher.getAuthTag());
     return nonce.toString("hex");
   }
-  function read(owner, provider) {
-    const row = store.one("SELECT * FROM provider_connections WHERE owner=? AND provider=?", owner, provider);
+  async function read(owner, provider) {
+    const row = await store.one("SELECT * FROM provider_connections WHERE owner=? AND provider=?", owner, provider);
+    return decode(owner, provider, row);
+  }
+  function decode(owner, provider, row) {
     if (!row) return null;
     try {
       const decipher = createDecipheriv("aes-256-gcm", encryptionKey, row.nonce);
@@ -43,8 +47,8 @@ export function connections(store, secret) {
   }
   return {
     save, read,
-    versions: owner => Object.fromEntries(store.all("SELECT provider, nonce FROM provider_connections WHERE owner=?", owner)
-      .filter(row => read(owner, row.provider)).map(row => [row.provider, Buffer.from(row.nonce).toString("hex")])),
+    versions: async owner => Object.fromEntries((await store.all("SELECT * FROM provider_connections WHERE owner=?", owner))
+      .filter(row => decode(owner, row.provider, row)).map(row => [row.provider, Buffer.from(row.nonce).toString("hex")])),
     remove: (owner, provider) => store.run("DELETE FROM provider_connections WHERE owner=? AND provider=?", owner, provider),
   };
 }

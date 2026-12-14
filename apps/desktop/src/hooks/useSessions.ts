@@ -1,3 +1,4 @@
+import { taskPreferences } from "@/lib/taskPreferences";
 import { discardCloud, useCloud } from "@/hooks/useCloud";
 import { supportsAgent } from "@/lib/agentPlatform";
 import { groupProjects, groupFor, lastSelected, preferredPath, rootsAfterSave } from "@/lib/projectMachines";
@@ -3289,15 +3290,18 @@ const announce = (sessionId: string, kind: NoticeKind, label: string, inIsland =
   // Both channels name the session out loud, and naming a personal one over a
   // shared screen is the thing spaces exist to stop.
   if (!canAnnounce(sessionId)) return false;
-  const quiet = kind === "completed" && quietRef.current.has(sessionId);
+  const prefs = taskPreferences();
+  const quiet = (kind === "completed" && (!prefs.completed || quietRef.current.has(sessionId))) ||
+    (kind === "asking" && !prefs.asking) || !(serverOfSession(sessionId) === LOCAL ? prefs.local : prefs.remote);
+  const title = prefs.preview ? item?.title ?? "" : "";
 
   if (!isWindowFocused()) {
-    if (quiet) return false;
+    if (quiet || !prefs.desktop) return false;
     // A card is the island's to raise while it runs: its pill counts what waits
     // and answers it in place, so a banner beside it says the same thing twice.
     // The island watches This Mac alone, so a remote session keeps its banner.
     if (kind === "asking" && serverOfSession(sessionId) === LOCAL && inIsland) {
-      void islandOn().then((on) => on || notifyOS(sessionId, kind, label, item?.title ?? ""));
+      void islandOn().then((on) => on || notifyOS(sessionId, kind, label, title));
       return false;
     }
     // A finished turn is the island's done pill, which names the session and
@@ -3306,8 +3310,8 @@ const announce = (sessionId: string, kind: NoticeKind, label: string, inIsland =
     if (kind === "completed" && serverOfSession(sessionId) === LOCAL) {
       void islandOn().then((on) =>
         on
-          ? invoke("island_done", { sessionId }).catch(() => notifyOS(sessionId, kind, label, item?.title ?? ""))
-          : notifyOS(sessionId, kind, label, item?.title ?? ""),
+          ? invoke("island_done", { sessionId }).catch(() => notifyOS(sessionId, kind, label, title))
+          : notifyOS(sessionId, kind, label, title),
       );
       return false;
     }
@@ -3315,16 +3319,16 @@ const announce = (sessionId: string, kind: NoticeKind, label: string, inIsland =
     // one thing not on screen anywhere else. The session title follows as the
     // body — a banner lands in a stack beside every other app's, so it has to
     // say which session, where the card can lean on the sidebar rail for that.
-    notifyOS(sessionId, kind, label, item?.title ?? "");
+    notifyOS(sessionId, kind, label, title);
     return false;
   }
   if (onScreen(sessionId)) return true;
-  if (quiet) return false;
+  if (quiet || !prefs.inApp) return false;
 
   // The sound is the signal; the card is a thing to click. Fired side by side
   // rather than one from the other, so dropping either leaves the other
   // working.
-  playNotification();
+  if (prefs.sound) playNotification();
 
   // A crew strip draws its own card, so an ask raised for a session the crew is
   // showing is already in front of the reader and gets the sound alone — and

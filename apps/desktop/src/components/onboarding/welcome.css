@@ -17,6 +17,14 @@
   to { opacity: 1; }
 }
 
-.first-run :is(form, .demo-tools) button {
+.first-run button,
+body:has(.first-run) [data-slot="dialog-content"] button {
   border-radius: 999px;
+  transition-property: color, background-color, border-color, box-shadow;
+}
+
+.first-run button:active,
+body:has(.first-run) [data-slot="dialog-content"] button:active {
+  scale: none !important;
+  translate: none !important;
 }

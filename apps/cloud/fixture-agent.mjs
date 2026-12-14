@@ -10,7 +10,10 @@ const session_id = process.argv[process.argv.findIndex(a => a === "--session-id"
 for await (const line of createInterface({ input: process.stdin })) {
   const msg = JSON.parse(line);
   if (msg.type !== "user") continue;
-  const text = "Test agent received the message. No model was billed.";
+  const input = JSON.stringify(msg.message.content);
+  const job = input.match(/Carbon canvas job ([a-f0-9-]{36})/i)?.[1];
+  const text = job ? JSON.stringify({ job, add: [{ kind: "Text", x: 80, y: parseInt(job.slice(0, 3), 16) % 400,
+    text: "Test edit " + job.slice(0, 6) }], update: [], remove: [] }) : "Test agent received the message. No model was billed.";
   console.log(JSON.stringify({ type: "assistant", session_id, message: {
     model: "fixture", role: "assistant", id: randomUUID(), content: [{ type: "text", text }],
   } }));

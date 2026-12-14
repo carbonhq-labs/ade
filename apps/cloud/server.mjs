@@ -11,7 +11,7 @@ const url = env.BETTER_AUTH_URL ?? `http://127.0.0.1:${port}`;
 const origins = ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"];
 if (env.DESKTOP_ORIGIN) origins.push(env.DESKTOP_ORIGIN);
 const app = await service({
-  url, origins, authSecret: env.BETTER_AUTH_SECRET, file: "cloud.sqlite",
+  url, origins, authSecret: env.BETTER_AUTH_SECRET, file: "cloud.sqlite", databaseUrl: env.DATABASE_URL,
   social: providers(env), polar: sandbox(env), driver: { ...boatDriver(), sizes: await availableSizes() },
 });
-await listen(app, port);
+await listen(app, port, env.HOST);

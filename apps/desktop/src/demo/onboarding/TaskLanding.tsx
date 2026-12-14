@@ -14,7 +14,7 @@ import { useHotkey } from "@/hooks/useHotkey";
 import { focusComposerOnMount } from "@/lib/composerFocus";
 import type { UserProfile } from "@/lib/userProfile";
 import type { Project } from "@/types/events";
-import Tour, { type Stop } from "./Tour";
+import Tour, { type Stop } from "@/components/onboarding/Tour";
 
 const places = {
   Tasks: "home", Atoms: "atoms", Spaces: "spaces", Automations: "automations", Design: "design", Issues: "issues",
