@@ -1,0 +1,152 @@
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { open, hash, now } from "./store.mjs";
+import { requireThat } from "./plans.mjs";
+import { connections } from "./connections.mjs";
+import { deleteWorkspaceData, migrateCore } from "./service.mjs";
+import { setupBuilds } from "./setupBuilds.mjs";
+import { splitBillingSchema, splitBilling } from "./splitBilling.mjs";
+import { dispatchSchema, dispatchQueue } from "./dispatchQueue.mjs";
+
+const version = 1;
+const mode = "split-rehearsal";
+const schema = `
+  CREATE TABLE IF NOT EXISTS split_manifest(
+    id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, binding TEXT NOT NULL,
+    identity TEXT NOT NULL, worker TEXT NOT NULL, encryption TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS split_runtime(
+    id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT, heartbeat INTEGER, expires INTEGER NOT NULL
+  );
+  INSERT INTO split_runtime(id,expires) VALUES(1,0) ON CONFLICT DO NOTHING;`;
+
+function binding(config) {
+  const { profile, deployment, url, polar, dispatchSecret, proofSecret, role, workerSecret, identitySecret, encryptionSecret } = config;
+  requireThat(profile === "rehearsal", "Production activation is disabled.", 503);
+  requireThat(["migrate","api","worker","status","erase"].includes(role), "Unknown split role.");
+  requireThat(/^[a-z0-9][a-z0-9-]{2,62}$/.test(deployment ?? "") &&
+    /^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/.test(url) && new URL(url).origin === url, "Use a named loopback rehearsal.");
+  requireThat(polar?.products?.length === 3 && new Set(polar.products).size === 3 &&
+    polar.products.every(id => /^test-[a-z]+$/.test(id)), "Use isolated test products.");
+  const secrets = [dispatchSecret, proofSecret];
+  if (["migrate","erase","api"].includes(role)) secrets.push(identitySecret);
+  if (["migrate","erase","worker"].includes(role)) secrets.push(workerSecret, encryptionSecret);
+  requireThat(secrets.every(v => typeof v === "string" && v.trim().length >= 32) &&
+    new Set(secrets).size === secrets.length, "Use distinct deployment secrets.");
+  return createHmac("sha256", dispatchSecret)
+    .update(JSON.stringify([mode, deployment, url, polar.products, hash(proofSecret)])).digest("hex");
+}
+
+const matches = (a, b) => typeof a === "string" && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
+export function signInConfig(store, { url, identitySecret }) {
+  return { database: store.db, baseURL: url, secret: identitySecret, telemetry: { enabled: false },
+    emailAndPassword: { enabled: true, disableSignUp: true, requireEmailVerification: true } };
+}
+
+async function initialize(store, config, fingerprint) {
+  const tables = await store.all(store.postgres
+    ? "SELECT tablename AS name FROM pg_tables WHERE schemaname=current_schema()"
+    : "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");
+  if (tables.length === 0) {
+    await store.atomic(async () => {
+      await store.run("CREATE TABLE cloud_mode(id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL)");
+      await store.run("INSERT INTO cloud_mode VALUES(1,?)", mode);
+    });
+  }
+  requireThat((!tables.length || tables.some(t => t.name === "cloud_mode")) &&
+    (await store.one("SELECT mode FROM cloud_mode WHERE id=1"))?.mode === mode, "Use a fresh, dedicated split database.", 503);
+  await store.exec(schema);
+  const identity = hash(config.identitySecret), worker = hash(config.workerSecret), encryption = hash(config.encryptionSecret);
+  await store.run(`INSERT INTO split_manifest VALUES(1,0,?,?,?,?) ON CONFLICT DO NOTHING`,
+    fingerprint, identity, worker, encryption);
+}
+
+async function verifyManifest(store, config, fingerprint) {
+  const manifest = await store.one("SELECT * FROM split_manifest WHERE id=1");
+  const { role } = config;
+  requireThat(manifest && matches(manifest.binding, fingerprint) &&
+    (manifest.version === version || (role === "migrate" && manifest.version === 0)) &&
+    (role === "status" || role === "worker" || matches(manifest.identity, hash(config.identitySecret))) &&
+    (role === "status" || role === "api" || (matches(manifest.worker, hash(config.workerSecret)) &&
+      matches(manifest.encryption, hash(config.encryptionSecret)))), "Deployment configuration mismatch.", 503);
+  return manifest.version;
+}
+
+export async function deployment(config) {
+  const fingerprint = binding(config);
+  requireThat(!!config.databaseUrl !== !!config.file, "Choose a dedicated database.");
+  const store = open(config.file, config.databaseUrl);
+  try {
+    if (!store.postgres) await store.exec("PRAGMA busy_timeout=3000");
+    store.initializeSchema = config.role === "migrate";
+    if (store.initializeSchema) await initialize(store, config, fingerprint);
+    requireThat((await store.one("SELECT mode FROM cloud_mode WHERE id=1"))?.mode === mode, "Wrong database profile.", 503);
+    const installed = await verifyManifest(store, config, fingerprint);
+    if (store.initializeSchema && installed !== version) {
+      await migrateCore(store, signInConfig(store, config));
+      await connections(store, config.encryptionSecret);
+      await store.exec(splitBillingSchema + "\n" + dispatchSchema);
+      await store.run("UPDATE split_manifest SET version=? WHERE id=1", version);
+    }
+    const queue = dispatchQueue(store, config.dispatchSecret, now, async row => {
+      const write = await store.one(`SELECT machine FROM api_writes WHERE workspace=? AND member=? AND request=?
+        AND issuer=? AND accepted=1`, row.workspace, row.member, row.request, row.issuer);
+      return write?.machine;
+    });
+    const billing = splitBilling(store, config.polar, config.proofSecret);
+    async function verified(member) {
+      const user = await store.one(`SELECT "emailVerified" AS verified FROM "user" WHERE id=?`, member);
+      requireThat(user?.verified === true || user?.verified === 1, "Verify your email first.", 403);
+    }
+    async function verify(w, member) {
+      await verified(member);
+      await billing.verify(w);
+    }
+    async function stats() {
+      const { heartbeat, expires } = await store.one("SELECT heartbeat,expires FROM split_runtime WHERE id=1");
+      const { count } = await store.one("SELECT COUNT(*) AS count FROM machines WHERE state NOT IN ('stopped','deleted')");
+      return { version, workerOnline: expires > now(), heartbeat, activeMachines: Number(count), queue: await queue.stats() };
+    }
+    async function erase(workspace, confirm) {
+      requireThat(config.role === "erase" && workspace && confirm, "Use the offline erase command.", 403);
+      await store.atomic(async () => {
+        const runtime = await store.one("SELECT expires FROM split_runtime WHERE id=1" + store.lock);
+        requireThat(runtime?.expires === 0, "Shut the worker down cleanly first.", 409);
+        const w = await store.one("SELECT name FROM workspaces WHERE id=?" + store.lock, workspace);
+        requireThat(w?.name === confirm, "Confirm the exact workspace name.", 409);
+        requireThat(!await store.one("SELECT 1 FROM machines WHERE workspace=? AND state NOT IN ('stopped','deleted')", workspace),
+          "Wait for the fleet to stop.", 409);
+        await deleteWorkspaceData(store, setupBuilds(store, {}, null, false), workspace);
+      });
+    }
+    return { store, queue, billing, verify, verified, stats, erase, close: store.close };
+  } catch (error) {
+    await store.close();
+    throw error;
+  }
+}
+
+export async function acquireWorker(store) {
+  const id = randomUUID();
+  const at = now();
+  const result = await store.run(`UPDATE split_runtime SET owner=?,heartbeat=?,expires=? WHERE id=1 AND expires<=?`,
+    id, at, at + 45, at);
+  requireThat(result.changes, "Another worker owns this fleet.", 409);
+  async function renew() {
+    const at = now();
+    const result = await store.run("UPDATE split_runtime SET heartbeat=?,expires=? WHERE id=1 AND owner=? AND expires>?",
+      at, at + 45, id, at);
+    requireThat(result.changes, "Worker lease lost.", 503);
+  }
+  const held = () => store.one("SELECT 1 FROM split_runtime WHERE id=1 AND owner=? AND expires>?", id, now());
+  async function guard() {
+    requireThat(await held(), "Worker lease lost.", 503);
+  }
+  async function capacity(workspace) {
+    await renew();
+    const rows = await store.all(`SELECT workspace FROM machines WHERE state NOT IN ('stopped','deleted')`);
+    requireThat(rows.length < 8 && rows.filter(row => row.workspace === workspace).length < 2, "Fleet capacity reached.", 429);
+  }
+  const release = () => store.run("UPDATE split_runtime SET owner=NULL,expires=0 WHERE id=1 AND owner=?", id);
+  return { id, renew, guard, held, capacity, release };
+}

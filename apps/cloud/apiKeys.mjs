@@ -37,7 +37,7 @@ function describe({ id, name, project, scopes, created, expires, lastUsed, polic
   return { id, name, project, scopes: JSON.parse(scopes), created, expires, lastUsed, harness, modelProvider, size, dailyLimit };
 }
 
-export function apiKeys(store, models, catalog) {
+export function apiKeys(store, models, catalog, verify) {
   const { one, all, run, access, paid, atomic } = store;
 
   async function projectFor(workspace, member, id) {
@@ -78,6 +78,7 @@ export function apiKeys(store, models, catalog) {
         return;
       }
       paid(w);
+      await verify?.(w, member);
       const name = field(data.name, "key name", 60);
       requireThat(!credential.test(name) && !/[\p{Cc}\p{Cf}]/u.test(name), "Choose a name without credentials or control characters.");
       const selected = data.scopes;
@@ -112,14 +113,19 @@ export function apiKeys(store, models, catalog) {
   function authenticate(header, scope) {
     const match = /^Bearer (sk-carbon-[\w-]{43})$/i.exec(header ?? "");
     requireThat(match, unauthorized, 401);
-    const hash = digest(match[1]);
+    return authorize("digest", digest(match[1]), scope);
+  }
+  function authorize(column, value, scope) {
     return async (lock = false) => {
-      const key = await one("SELECT * FROM api_keys WHERE digest=? AND expires>?", hash, now());
+      const key = await one(`SELECT * FROM api_keys WHERE ${column}=? AND expires>?`, value, now());
       requireThat(key, unauthorized, 401);
       const { workspace, member } = key;
-      requireThat(JSON.parse(key.scopes).includes(scope), "Scope not granted.", 403);
+      const granted = JSON.parse(key.scopes);
+      requireThat(scope === "receipt" ? granted.some(s => s === "tasks:create" || s === "tasks:reply") :
+        granted.includes(scope), "Scope not granted.", 403);
       const w = await access(workspace, member, false, lock);
       paid(w);
+      await verify?.(w, member);
       const project = key.project && await projectFor(workspace, member, key.project);
       const policy = JSON.parse(key.policy);
       if (scope === "tasks:create" || scope === "tasks:reply") await approve(w, member, project, policy);
@@ -132,5 +138,5 @@ export function apiKeys(store, models, catalog) {
       return { key, policy, w, member };
     };
   }
-  return { manage, authenticate };
+  return { manage, authenticate, byId: (id, scope) => authorize("id", id, scope) };
 }

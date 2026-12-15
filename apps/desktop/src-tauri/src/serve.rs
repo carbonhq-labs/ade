@@ -222,8 +222,16 @@ pub async fn run(port: u16) -> Result<()> {
     if let Err(error) = crate::atoms::start(&home, sink.clone()).await {
         eprintln!("[atoms startup] {error:#}");
     }
-    tokio::spawn(crate::remote_access::start(sink.clone()));
-    tokio::spawn(crate::tunnel::warm(crate::tunnel::SHARE));
+    if std::env::var_os("CARBON_LOCAL_GUEST").is_some() {
+        let runtime = tokio::runtime::Handle::current();
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+            runtime.block_on(shut_down(0));
+        });
+    } else {
+        tokio::spawn(crate::remote_access::start(sink.clone()));
+        tokio::spawn(crate::tunnel::warm(crate::tunnel::SHARE));
+    }
 
     eprintln!(
         "carbon-serve listening on ws://{}, token in {}",

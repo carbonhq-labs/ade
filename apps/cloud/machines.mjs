@@ -7,7 +7,7 @@ import { leases } from "./leases.mjs";
 import { jobs } from "./jobs.mjs";
 import { checkPort, handoff, pendingHandoff, reconcileHandoff } from "./machineTools.mjs";
 
-export function machines(store, driver, models, configApi, { checkout, authSecret, clock = now, builds, pendingCompletion, tools, pauseDelivery, crewPins, removeCrew, activity }) {
+export function machines(store, driver, models, configApi, { checkout, authSecret, clock = now, builds, pendingCompletion, tools, pauseDelivery, crewPins, removeCrew, activity, workerGuard }) {
   const { one, all, run, atomic, allowed } = store;
   const busy = new Map();
   const changingAccess = new Set();
@@ -82,12 +82,14 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     return id;
   }
   async function stop(m, remove = false, reason = "Machine stopped. Resume to continue from disk.", kind = "stopped", actor) {
+    await workerGuard?.();
     await run("UPDATE machines SET state=? WHERE id=?", remove ? "deleting" : "stopping", m.id);
     if (!remove && m.state === "running" && kind !== "halted") await activity?.beforeDisconnect(m);
     driver.forget?.(m.id);
     if (jobEnabled) await work.interrupt(m).catch(() => console.error("Could not interrupt job before stopping machine", m.id));
     const expired = m.provider || m.state === "starting" || m.state === "deleting" ? await driver.stop(m, remove) : null;
     await atomic(async () => {
+      await workerGuard?.();
       await lease.release(m, reason, remove, expired);
       if (!remove) {
         await run("UPDATE machines SET state='stopped',deadline=NULL WHERE id=?", m.id);
@@ -154,6 +156,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
   }
   async function provision(m, repo, api) {
     const save = async provider => {
+      await workerGuard?.();
       m.provider = provider;
       await run("UPDATE machines SET provider=? WHERE id=?", provider, m.id);
     };
@@ -284,6 +287,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         if (driver.requiresModel) requireThat(await models.read(m.creator, m.modelProvider), "The provider was disconnected.", 409);
         requireThat(m.deadline > clock(), "Machine setup timed out.", 502);
         await atomic(async () => {
+          await workerGuard?.();
           const completed = await run("UPDATE machines SET state='running',session=? WHERE id=? AND state='starting'", session, m.id);
           requireThat(completed.changes, "Startup cancelled.", 409);
           if (m.project) await configApi.ready(m);
@@ -398,6 +402,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         if (api) m.beforeReply = api.check;
         result = await driver.chat(m, `[${user.name}] ${text}`, data.task, data.delivery);
         await atomic(async () => {
+          await workerGuard?.();
           await lease.accepted(record, result.queuedId);
           if (!beforeSend) await activity?.record(id, result.queuedId ? "queued" : "message", { actor: user.id });
           await api?.accept(id);
