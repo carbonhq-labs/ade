@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import pg from "pg";
 import { fixturePolar } from "./fixture-polar.mjs";
@@ -10,7 +10,14 @@ import { open, secret } from "./store.mjs";
 const refused = status => error => error instanceof Refusal && error.status === status;
 const date = seconds => new Date(seconds * 1000).toISOString();
 
-async function fixture(t) {
+const halfDay = 12 * 3600_000;
+function keyPair(type = "ed25519") {
+  const { publicKey, privateKey } = generateKeyPairSync(type);
+  return { publicKey: publicKey.export({ format: "der", type: "spki" }).toString("base64"),
+    privateKey: privateKey.export({ format: "der", type: "pkcs8" }).toString("base64") };
+}
+
+async function fixture(t, key = secret()) {
   const host = process.env.CARBON_TEST_PG_SOCKET;
   let url, drop;
   if (host) {
@@ -29,9 +36,8 @@ async function fixture(t) {
   await store.exec(splitBillingSchema);
   await store.exec("INSERT INTO workspaces(id,name) VALUES('w','Team'),('other','Other')");
   const polar = fixturePolar("");
-  const key = secret();
   const hosted = splitBilling(store, polar, key);
-  const worker = splitBilling(store, { products: polar.products }, key);
+  const worker = splitBilling(store, { products: polar.products }, key.publicKey ? { publicKey: key.publicKey } : key);
   const sub = { id: "subscription", product_id: polar.products[0], status: "active", amount: 2000,
     currency: "usd", recurring_interval: "month", current_period_start: date(now() - 60),
     current_period_end: date(now() + 30 * 86400) };
@@ -39,7 +45,7 @@ async function fixture(t) {
   polar.customers.set("w", customer);
   const send = ({ body, headers } = polar.signed(customer)) => hosted.webhook(body, headers);
   const workspace = (id = "w") => store.one("SELECT * FROM workspaces WHERE id=?", id);
-  return { store, polar, key, worker, send, workspace, customer, sub };
+  return { store, polar, key, hosted, worker, send, workspace, customer, sub };
 }
 
 test("only fresh signed deliveries reconcile, and one receipt wins across concurrent handlers", async t => {
@@ -200,4 +206,230 @@ test("proof freshness and billing period expiry each bound access", async t => {
   assert.equal(await worker.verify(refreshed), plans[0]);
   t.mock.timers.tick(10_000);
   await assert.rejects(worker.verify(refreshed), refused(402));
+});
+
+test("an Ed25519 worker can only verify, even with a Polar adapter", async t => {
+  const { store, polar, key, worker, send, workspace, customer } = await fixture(t, keyPair());
+  const reader = splitBilling(store, polar, { publicKey: key.publicKey });
+  const delivery = polar.signed(customer);
+  await assert.rejects(reader.webhook(delivery.body, delivery.headers), refused(403));
+  await assert.rejects(reader.refresh(), refused(403));
+  assert.throws(() => reader.startRefresh(), refused(403));
+  assert.equal(await store.one("SELECT * FROM split_billing_receipts"), undefined);
+  await send(delivery);
+  const w = await workspace();
+  assert.equal(await worker.verify(w), plans[0]);
+  await assert.rejects(splitBilling(store, polar, { publicKey: keyPair().publicKey }).verify(w), refused(402));
+  await assert.rejects(splitBilling(store, polar, key.publicKey).verify(w), refused(402));
+  for (const bad of [keyPair("x25519"), { ...key, publicKey: keyPair().publicKey },
+    { publicKey: key.privateKey }, { ...key, privateKey: key.privateKey + "!" }, {}]) {
+    assert.throws(() => splitBilling(store, polar, bad));
+  }
+  const { proof } = await store.one("SELECT proof FROM split_entitlements");
+  await store.run("UPDATE split_entitlements SET proof=?", proof.split("").reverse().join(""));
+  await assert.rejects(worker.verify(w), refused(402));
+});
+
+test("the upgrade preserves legacy proofs and refreshes them across expiry without a new receipt", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { store, key, hosted, worker, send, workspace, sub } = await fixture(t);
+  sub.current_period_end = date(now() + 60);
+  await send();
+  const w = await workspace();
+  const { verified, product, proof } = await store.one("SELECT * FROM split_entitlements");
+  assert.equal(proof, createHmac("sha256", key).update(JSON.stringify(["carbon/split-billing/v1", w.id,
+    w.customer, w.subscription, w.plan, product, w.period, w.expires, verified])).digest("hex"));
+  await store.exec("DROP TABLE split_billing_retries; DROP INDEX split_entitlement_verified; DROP INDEX split_entitlement_expiry;");
+  await store.exec(splitBillingSchema);
+  await store.exec(splitBillingSchema);
+  assert.equal(await worker.verify(w), plans[0]);
+  assert.equal(await hosted.refresh(), 0);
+  t.mock.timers.tick(60_000);
+  sub.current_period_start = date(now());
+  sub.current_period_end = date(now() + 30 * 86400);
+  await assert.rejects(worker.verify(w), refused(402));
+  assert.equal(await hosted.refresh(), 1);
+  const renewed = await workspace();
+  assert.equal(renewed.period, w.expires);
+  assert.equal(await worker.verify(renewed), plans[0]);
+  await assert.rejects(worker.verify(w), refused(402));
+  t.mock.timers.tick(2 * halfDay);
+  await assert.rejects(worker.verify(renewed), refused(402));
+  assert.equal(await hosted.refresh(), 1);
+  assert.equal(await worker.verify(renewed), plans[0]);
+  assert.equal((await store.all("SELECT * FROM split_billing_receipts")).length, 1);
+});
+
+test("refresh never bootstraps from an unsigned workspace, a forged proof or a forged retry", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { store, polar, hosted, worker, send, workspace } = await fixture(t);
+  const calls = t.mock.method(polar.api.customers, "getStateExternal");
+  await store.run(`UPDATE workspaces SET customer='customer',subscription='subscription',plan='plus',
+    period=?,expires=? WHERE id='w'`, now() - 60, now() + 86400);
+  assert.equal(await hosted.refresh(), 0);
+  await store.run("INSERT INTO split_entitlements VALUES('w',?,?,?)", polar.products[0], now() - 86400, "0".repeat(64));
+  assert.equal(await hosted.refresh(), 0);
+  await store.run("INSERT INTO split_billing_retries VALUES('w','subscription',1,?,?)", now(), "0".repeat(64));
+  assert.equal(await hosted.refresh(), 0);
+  assert.equal(calls.mock.callCount(), 0);
+  await send();
+  await store.run("UPDATE workspaces SET subscription='foreign' WHERE id='w'");
+  t.mock.timers.tick(halfDay);
+  assert.equal(await hosted.refresh(), 0);
+  assert.equal(calls.mock.callCount(), 1);
+  await assert.rejects(worker.verify(await workspace()), refused(402));
+});
+
+test("refresh rechecks customer, subscription, price and cancellation, and stops after revocation", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { polar, hosted, worker, send, workspace, customer, sub } = await fixture(t);
+  for (const change of [{ external_id: "other" }, { id: "foreign" }, { deleted_at: date(now()) },
+    { active_subscriptions: [] }, { active_subscriptions: [{ ...sub, id: "other" }] },
+    { active_subscriptions: [{ ...sub, amount: 1999 }] }]) {
+    await send();
+    const w = await workspace();
+    t.mock.timers.tick(halfDay);
+    polar.customers.set("w", { ...customer, ...change });
+    assert.equal(await hosted.refresh(), 1);
+    await assert.rejects(worker.verify(w), refused(402));
+    assert.equal((await workspace()).plan, null);
+    polar.customers.set("w", customer);
+    t.mock.timers.tick(halfDay);
+    assert.equal(await hosted.refresh(), 0);
+  }
+});
+
+test("a temporary lookup failure clears access and recovers only the previously signed link", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { store, polar, key, hosted, worker, send, workspace } = await fixture(t, keyPair());
+  const read = polar.api.customers.getStateExternal;
+  const outage = async () => { throw new Error("private@example.test"); };
+  polar.api.customers.getStateExternal = outage;
+  await assert.rejects(send(), refused(502));
+  assert.equal(await store.one("SELECT * FROM split_billing_retries"), undefined);
+  polar.api.customers.getStateExternal = read;
+  await send();
+  const w = await workspace();
+  t.mock.timers.tick(halfDay);
+  polar.api.customers.getStateExternal = outage;
+  assert.equal(await hosted.refresh(), 1);
+  assert.equal((await workspace()).plan, null);
+  assert.equal(await store.one("SELECT * FROM split_entitlements"), undefined);
+  await assert.rejects(worker.verify(w), refused(402));
+  polar.api.customers.getStateExternal = read;
+  t.mock.timers.tick(59_000);
+  assert.equal(await hosted.refresh(), 0);
+  t.mock.timers.tick(1000);
+  assert.equal(await splitBilling(store, polar, key).refresh(), 1);
+  assert.equal(await worker.verify(w), plans[0]);
+  assert.equal(await store.one("SELECT * FROM split_billing_retries"), undefined);
+  assert.equal((await store.all("SELECT * FROM split_billing_receipts")).length, 2);
+  assert(!JSON.stringify(await store.all("SELECT * FROM workspace_log")).includes("private@"));
+});
+
+test("failed webhooks consume their receipt and retry with bounded backoff, never by replay", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { store, polar, hosted, worker, send, workspace, customer } = await fixture(t);
+  await send();
+  const w = await workspace();
+  const delivery = polar.signed(customer);
+  const lookup = t.mock.method(polar.api.customers, "getStateExternal", async () => { throw new Error(); });
+  await assert.rejects(send(delivery), refused(502));
+  await assert.rejects(send(delivery), refused(409));
+  for (const minutes of [1, 5, 15, 60]) {
+    t.mock.timers.tick(minutes * 60_000 - 1000);
+    assert.equal(await hosted.refresh(), 0);
+    t.mock.timers.tick(1000);
+    assert.equal(await hosted.refresh(), 1);
+    await assert.rejects(worker.verify(w), refused(402));
+  }
+  assert.equal(lookup.mock.callCount(), 5);
+  lookup.mock.restore();
+  t.mock.timers.tick(halfDay);
+  assert.equal(await hosted.refresh(), 0);
+  assert.equal(await store.one("SELECT * FROM split_billing_retries"), undefined);
+  await send();
+  assert.equal(await worker.verify(w), plans[0]);
+});
+
+test("a webhook cancellation wins over an older refresh still waiting for Polar", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { store, polar, hosted, worker, send, workspace, customer } = await fixture(t);
+  await send();
+  const w = await workspace();
+  t.mock.timers.tick(halfDay);
+  const started = Promise.withResolvers(), read = Promise.withResolvers();
+  polar.api.customers.getStateExternal = () => { started.resolve(); return read.promise; };
+  const refresh = hosted.refresh();
+  await started.promise;
+  polar.api.customers.getStateExternal = async () => ({ ...customer, active_subscriptions: [] });
+  await send();
+  read.resolve(customer);
+  assert.equal(await refresh, 0);
+  await assert.rejects(worker.verify(w), refused(402));
+  assert.equal(await store.one("SELECT * FROM split_entitlements"), undefined);
+  assert.equal(await store.one("SELECT * FROM split_billing_retries"), undefined);
+});
+
+test("customer.deleted cancels pending recovery despite a stale active Polar response", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { store, polar, hosted, worker, send, workspace, customer } = await fixture(t);
+  await send();
+  const w = await workspace();
+  const lookup = t.mock.method(polar.api.customers, "getStateExternal", async () => { throw new Error(); });
+  t.mock.timers.tick(halfDay);
+  assert.equal(await hosted.refresh(), 1);
+  assert.deepEqual(lookup.mock.calls[0].arguments, ["w", { timeout: 5 }]);
+  assert(await store.one("SELECT * FROM split_billing_retries"));
+  lookup.mock.restore();
+  const stale = polar.signed(customer);
+  const { headers } = polar.signed(customer);
+  const body = JSON.stringify({ type: "customer.deleted", data: { id: customer.id, external_id: "w" } });
+  headers["webhook-signature"] = "v1," + createHmac("sha256", polar.secret)
+    .update(`${headers["webhook-id"]}.${headers["webhook-timestamp"]}.${body}`).digest("base64");
+  await send({ body, headers });
+  await assert.rejects(send({ body, headers }), refused(409));
+  await assert.rejects(send(stale), refused(409));
+  await assert.rejects(send(), refused(409));
+  await assert.rejects(worker.verify(w), refused(402));
+  assert.equal(await store.one("SELECT * FROM split_billing_retries"), undefined);
+  t.mock.timers.tick(halfDay);
+  assert.equal(await hosted.refresh(), 0);
+});
+
+test("each due batch is bounded and the timer drains its last lookup before stopping", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
+  const { store, polar, hosted, send, customer, sub } = await fixture(t);
+  for (let i = 0; i < 11; i++) {
+    const id = "team" + i;
+    await store.run("INSERT INTO workspaces(id,name) VALUES(?,?)", id, id);
+    const paid = { ...customer, id: "customer" + i, external_id: id, active_subscriptions: [{ ...sub, id: "sub" + i }] };
+    polar.customers.set(id, paid);
+    await send(polar.signed(paid));
+  }
+  t.mock.timers.tick(halfDay - 1000);
+  assert.equal(await hosted.refresh(), 0);
+  t.mock.timers.tick(1000);
+  const stop = hosted.startRefresh();
+  assert.equal(await hosted.refresh(), 10);
+  const started = Promise.withResolvers(), read = Promise.withResolvers();
+  const calls = t.mock.method(polar.api.customers, "getStateExternal", async id => {
+    started.resolve();
+    await read.promise;
+    return polar.customers.get(id);
+  });
+  t.mock.timers.tick(60_000);
+  await started.promise;
+  t.mock.timers.tick(60_000);
+  let drained = false;
+  const closing = stop().then(() => { drained = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(drained, false);
+  read.resolve();
+  await closing;
+  assert.equal(calls.mock.callCount(), 1);
+  assert.equal(await hosted.refresh(), 0);
+  t.mock.timers.tick(halfDay);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.mock.callCount(), 1);
 });

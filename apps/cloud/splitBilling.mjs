@@ -1,4 +1,4 @@
-import { createHmac, createSecretKey, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHmac, createPrivateKey, createPublicKey, createSecretKey, randomUUID, sign, timingSafeEqual, verify } from "node:crypto";
 import { webhooks } from "@polar-sh/sdk/2026-10";
 import { now, plans, Refusal, requireThat } from "./plans.mjs";
 import { hash } from "./store.mjs";
@@ -7,37 +7,83 @@ export const splitBillingSchema = `
   CREATE TABLE IF NOT EXISTS split_billing_receipts(
     digest TEXT PRIMARY KEY, received INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS split_deleted_customers(
+    digest TEXT PRIMARY KEY, received INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS split_entitlements(
     workspace TEXT PRIMARY KEY REFERENCES workspaces ON DELETE CASCADE,
     product TEXT NOT NULL, verified INTEGER NOT NULL, proof TEXT NOT NULL
-  );`;
+  );
+  CREATE TABLE IF NOT EXISTS split_billing_retries(
+    workspace TEXT PRIMARY KEY REFERENCES workspaces ON DELETE CASCADE,
+    subscription TEXT NOT NULL, attempt INTEGER NOT NULL, due INTEGER NOT NULL, proof TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS split_billing_retry_due ON split_billing_retries(due);
+  CREATE INDEX IF NOT EXISTS split_entitlement_verified ON split_entitlements(verified);
+  CREATE INDEX IF NOT EXISTS split_entitlement_expiry ON workspaces(expires) WHERE expires IS NOT NULL;`;
 
 const day = 86400;
+const refreshAfter = day / 2;
+const delays = [60, 300, 900, 3600];
 const identifier = value => typeof value === "string" && /^[\w-]{1,128}$/.test(value);
 const seconds = date => typeof date === "string" ? Math.floor(Date.parse(date) / 1000) : NaN;
 
-export function splitBilling(store, { api, products, secret }, proofSecret) {
-  const key = createSecretKey(proofSecret);
-  if (key.symmetricKeySize < 32 || proofSecret === secret || !Array.isArray(products) ||
-      products.length !== plans.length || new Set(products).size !== plans.length || !products.every(identifier)) {
-    throw new Error("Configure a separate billing proof key and one Polar product per plan.");
+function proofKeys(value, secret) {
+  const invalid = new Error("Configure a separate billing proof key.");
+  if (typeof value === "string") {
+    const key = createSecretKey(value);
+    if (key.symmetricKeySize < 32 || value === secret) throw invalid;
+    const mac = data => createHmac("sha256", key).update(data).digest("hex");
+    return { sign: mac, valid: (data, proof) => /^[0-9a-f]{64}$/.test(proof) &&
+      timingSafeEqual(Buffer.from(proof), Buffer.from(mac(data))) };
   }
-  function proof(w, product, verified) {
-    return createHmac("sha256", key).update(JSON.stringify(["carbon/split-billing/v1", w.id,
-      w.customer, w.subscription, w.plan, product, w.period, w.expires, verified])).digest("hex");
+  function decode(encoded, type) {
+    if (typeof encoded !== "string" || encoded === secret) throw invalid;
+    const options = { format: "der", type };
+    const parse = type === "spki" ? createPublicKey : createPrivateKey;
+    const key = parse({ ...options, key: Buffer.from(encoded, "base64") });
+    if (key.asymmetricKeyType !== "ed25519" || key.export(options).toString("base64") !== encoded) throw invalid;
+    return key;
+  }
+  const pub = decode(value?.publicKey, "spki");
+  const priv = value.privateKey === undefined ? null : decode(value.privateKey, "pkcs8");
+  if (priv && !createPublicKey(priv).equals(pub)) throw invalid;
+  return {
+    sign: priv && (data => sign(null, data, priv).toString("hex")),
+    valid: (data, proof) => /^[0-9a-f]{128}$/.test(proof) && verify(null, data, pub, Buffer.from(proof, "hex")),
+  };
+}
+
+function paidData(w, product, verified) {
+  return Buffer.from(JSON.stringify(["carbon/split-billing/v1", w.id, w.customer, w.subscription,
+    w.plan, product, w.period, w.expires, verified]));
+}
+
+function retryData(w, { subscription, attempt, due }) {
+  return Buffer.from(JSON.stringify(["carbon/split-retry/v1", w.id, w.customer, subscription, attempt, due]));
+}
+
+export function splitBilling(store, { api, products, secret }, proofSecret) {
+  const keys = proofKeys(proofSecret, secret);
+  const canRefresh = keys.sign && typeof api?.customers?.getStateExternal === "function";
+  if (!Array.isArray(products) ||
+      products.length !== plans.length || new Set(products).size !== plans.length || !products.every(identifier)) {
+    throw new Error("Configure one Polar product per plan.");
+  }
+  function signedPlan(w, { product, verified, proof }, at = now()) {
+    const index = plans.findIndex(p => p.id === w.plan);
+    if (index >= 0 && products[index] === product && w.period <= verified && verified < w.expires &&
+        verified <= at && keys.valid(paidData(w, product, verified), proof)) return plans[index];
   }
   async function verify(w) {
     const current = w?.id && await store.one(`SELECT w.*,e.product,e.verified,e.proof
       FROM workspaces w JOIN split_entitlements e ON e.workspace=w.id WHERE w.id=?`, w.id);
     const at = now();
-    const index = plans.findIndex(p => p.id === current?.plan);
-    requireThat(current && index >= 0 && products[index] === current.product &&
-      ["customer","subscription","plan","period","expires"].every(field => current[field] === w[field]) &&
-      current.period <= current.verified && current.verified <= at && at < current.verified + day && at < current.expires &&
-      /^[0-9a-f]{64}$/.test(current.proof) && timingSafeEqual(Buffer.from(current.proof),
-        Buffer.from(proof(current, current.product, current.verified))),
+    const plan = current && signedPlan(current, current, at);
+    requireThat(plan && at < current.verified + day && at < current.expires &&
+      ["customer","subscription","plan","period","expires"].every(field => current[field] === w[field]),
       "A verified paid subscription is required.", 402);
-    return plans[index];
+    return plan;
   }
   function entitlement(customer, sub, at) {
     const plan = plans[products.indexOf(sub?.product_id)];
@@ -52,8 +98,70 @@ export function splitBilling(store, { api, products, secret }, proofSecret) {
         product: sub.product_id, period, expires };
     }
   }
+  const locked = id => store.one("SELECT * FROM workspaces WHERE id=?" + store.lock, id);
+  const audit = (id, action) => store.run("INSERT INTO workspace_log VALUES(?,?,?,?,?)", randomUUID(), id, "polar", action, now());
+
+  async function signedLink(w) {
+    const paid = await store.one("SELECT * FROM split_entitlements WHERE workspace=?", w.id);
+    if (paid) {
+      if (signedPlan(w, paid)) return { subscription: w.subscription, attempt: 0, proof: paid.proof };
+      return null;
+    }
+    const retry = await store.one("SELECT * FROM split_billing_retries WHERE workspace=?", w.id);
+    if (!retry) return;
+    return w.subscription === null && w.plan === null && w.period === null && w.expires === null &&
+      keys.valid(retryData(w, retry), retry.proof) ? retry : null;
+  }
+
+  async function revoke(w, error, link) {
+    await store.run("UPDATE workspaces SET subscription=NULL,plan=NULL,period=NULL,expires=NULL WHERE id=?", w.id);
+    await store.run("DELETE FROM split_entitlements WHERE workspace=?", w.id);
+    await store.run("DELETE FROM split_billing_retries WHERE workspace=?", w.id);
+    if (link && link.attempt < delays.length) {
+      const retry = { subscription: link.subscription, attempt: link.attempt + 1, due: now() + delays[link.attempt] };
+      await store.run("INSERT INTO split_billing_retries VALUES(?,?,?,?,?)",
+        w.id, retry.subscription, retry.attempt, retry.due, keys.sign(retryData(w, retry)));
+    }
+    await audit(w.id, error ? "Could not verify subscription" : "Revoked subscription");
+    return error;
+  }
+
+  async function lookup(id) {
+    try {
+      return { customer: await api.customers.getStateExternal(id, { timeout: 5 }) };
+    } catch (error) {
+      if (error?.statusCode === 404) return { deleted: true };
+      return { error: new Refusal(502, "Polar verification unavailable.") };
+    }
+  }
+
+  async function reconcile(w, customerId, { customer, deleted, error }, link) {
+    const id = w.id;
+    if (deleted) return revoke(w);
+    if (error) return revoke(w, error, link);
+    if (!identifier(customer?.id) || customer.external_id !== id || customer.id !== customerId ||
+        (w.customer !== null && w.customer !== customer.id)) {
+      return revoke(w, new Refusal(409, "Customer mismatch."));
+    }
+    const at = now();
+    if (customer.deleted_at != null || !Array.isArray(customer.active_subscriptions)) return revoke(w);
+    const grants = customer.active_subscriptions.map(sub => entitlement(customer, sub, at)).filter(Boolean);
+    if (grants.length !== 1) return revoke(w);
+    const [grant] = grants;
+    if ((link && grant.subscription !== link.subscription) ||
+        await store.one("SELECT 1 FROM workspaces WHERE id!=? AND (customer=? OR subscription=?)",
+          id, grant.customer, grant.subscription)) return revoke(w, new Refusal(409, "Subscription mismatch."));
+    await store.run(`UPDATE workspaces SET customer=?,subscription=?,plan=?,period=?,expires=?,checkout=NULL WHERE id=?`,
+      grant.customer, grant.subscription, grant.plan, grant.period, grant.expires, id);
+    await store.run(`INSERT INTO split_entitlements VALUES(?,?,?,?) ON CONFLICT(workspace) DO UPDATE SET
+      product=excluded.product,verified=excluded.verified,proof=excluded.proof`,
+      id, grant.product, at, keys.sign(paidData(grant, grant.product, at)));
+    await store.run("DELETE FROM split_billing_retries WHERE workspace=?", id);
+    await audit(id, "Verified paid subscription");
+  }
+
   async function webhook(body, headers) {
-    requireThat(api && secret, "Billing deliveries are disabled.", 403);
+    requireThat(canRefresh && secret, "Billing deliveries are disabled.", 403);
     const normalized = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
     const event = await webhooks.validateEvent(body, normalized, secret).catch(() => {
       throw new Refusal(400, "Invalid Polar delivery.");
@@ -65,41 +173,69 @@ export function splitBilling(store, { api, products, secret }, proofSecret) {
       requireThat(receipt.changes, "Polar delivery already processed.", 409);
       const id = event.data?.external_id;
       if (!["customer.state_changed","customer.deleted"].includes(event.type) || !identifier(id)) return;
-      const w = await store.one("SELECT * FROM workspaces WHERE id=?" + store.lock, id);
+      const w = await locked(id);
       if (!w) return;
-      const audit = action => store.run("INSERT INTO workspace_log VALUES(?,?,?,?,?)", randomUUID(), id, "polar", action, now());
-      async function revoke(error) {
-        await store.run("UPDATE workspaces SET subscription=NULL,plan=NULL,period=NULL,expires=NULL WHERE id=?", id);
-        await store.run("DELETE FROM split_entitlements WHERE workspace=?", id);
-        await audit(error ? "Could not verify subscription" : "Revoked subscription");
-        return error;
+      const customerId = event.data.id;
+      if (!identifier(customerId)) return new Refusal(400, "Invalid Polar customer.");
+      const deleted = hash(JSON.stringify([id, customerId]));
+      if (event.type === "customer.deleted") {
+        if (w.customer && w.customer !== customerId) return new Refusal(409, "Customer mismatch.");
+        await store.run("INSERT INTO split_deleted_customers VALUES(?,?) ON CONFLICT DO NOTHING", deleted, now());
+        return revoke(w);
       }
-      let customer;
-      try {
-        customer = await api.customers.getStateExternal(id);
-      } catch (error) {
-        if (error.statusCode === 404) return revoke();
-        return revoke(new Refusal(502, "Polar verification unavailable."));
+      if (await store.one("SELECT 1 FROM split_deleted_customers WHERE digest=?", deleted)) {
+        return new Refusal(409, "Deleted Polar customer.");
       }
-      if (!identifier(customer?.id) || customer.external_id !== id || customer.id !== event.data.id ||
-          (w.customer !== null && w.customer !== customer.id)) {
-        return revoke(new Refusal(409, "Customer mismatch."));
-      }
-      const at = now();
-      if (customer.deleted_at != null || !Array.isArray(customer.active_subscriptions)) return revoke();
-      const grants = customer.active_subscriptions.map(sub => entitlement(customer, sub, at)).filter(Boolean);
-      if (grants.length !== 1) return revoke();
-      const [grant] = grants;
-      if (await store.one("SELECT 1 FROM workspaces WHERE id!=? AND (customer=? OR subscription=?)",
-        id, grant.customer, grant.subscription)) return revoke(new Refusal(409, "Subscription mismatch."));
-      await store.run(`UPDATE workspaces SET customer=?,subscription=?,plan=?,period=?,expires=?,checkout=NULL WHERE id=?`,
-        grant.customer, grant.subscription, grant.plan, grant.period, grant.expires, id);
-      await store.run(`INSERT INTO split_entitlements VALUES(?,?,?,?) ON CONFLICT(workspace) DO UPDATE SET
-        product=excluded.product,verified=excluded.verified,proof=excluded.proof`,
-        id, grant.product, at, proof(grant, grant.product, at));
-      await audit("Verified paid subscription");
+      const state = await lookup(id);
+      const retry = state.error && event.data.id === w.customer ? await signedLink(w) : undefined;
+      return reconcile(w, event.data.id, state, retry);
     });
     if (failure) throw failure;
   }
-  return { webhook, verify };
+
+  async function batch() {
+    const at = now();
+    const due = await store.all(`SELECT workspace,proof,verified + ${refreshAfter} AS due
+      FROM split_entitlements WHERE verified<=?
+      UNION ALL SELECT e.workspace,e.proof,w.expires FROM workspaces w JOIN split_entitlements e ON e.workspace=w.id
+        WHERE w.expires<=? AND e.verified>?
+      UNION ALL SELECT workspace,proof,due FROM split_billing_retries WHERE due<=?
+      ORDER BY due,workspace LIMIT 10`, at - refreshAfter, at, at - refreshAfter, at);
+    let processed = 0;
+    for (const { workspace: id, proof } of due) {
+      const before = await store.one("SELECT * FROM workspaces WHERE id=?", id);
+      if (!before) continue;
+      const previous = await signedLink(before);
+      const state = previous?.proof === proof && await lookup(id);
+      await store.atomic(async () => {
+        const w = await locked(id);
+        if (!w) return;
+        const link = await signedLink(w);
+        if (link === null) return revoke(w);
+        if (!state || link?.proof !== proof) return;
+        await reconcile(w, w.customer, state, link);
+        processed++;
+      });
+    }
+    return processed;
+  }
+
+  let running;
+  async function refresh() {
+    requireThat(canRefresh, "Billing refresh is disabled.", 403);
+    running ??= batch().finally(() => { running = undefined; });
+    return running;
+  }
+  function startRefresh() {
+    requireThat(canRefresh, "Billing refresh is disabled.", 403);
+    const tick = () => refresh().catch(() => console.warn("Billing refresh failed."));
+    tick();
+    const timer = setInterval(tick, 60_000);
+    timer.unref();
+    return async () => {
+      clearInterval(timer);
+      await running;
+    };
+  }
+  return { webhook, verify, refresh, startRefresh };
 }

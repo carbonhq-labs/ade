@@ -6,9 +6,10 @@ import { deleteWorkspaceData, migrateCore } from "./service.mjs";
 import { setupBuilds } from "./setupBuilds.mjs";
 import { splitBillingSchema, splitBilling } from "./splitBilling.mjs";
 import { dispatchSchema, dispatchQueue } from "./dispatchQueue.mjs";
+import { installRoles, verifyRole } from "./splitRoles.mjs";
+import { onboardingSchema } from "./splitOnboarding.mjs";
 
-const version = 1;
-const mode = "split-rehearsal";
+const version = 2;
 const schema = `
   CREATE TABLE IF NOT EXISTS split_manifest(
     id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, binding TEXT NOT NULL,
@@ -19,19 +20,34 @@ const schema = `
   );
   INSERT INTO split_runtime(id,expires) VALUES(1,0) ON CONFLICT DO NOTHING;`;
 
-function binding(config) {
+function binding(config, mode) {
   const { profile, deployment, url, polar, dispatchSecret, proofSecret, role, workerSecret, identitySecret, encryptionSecret } = config;
-  requireThat(profile === "rehearsal", "Production activation is disabled.", 503);
-  requireThat(["migrate","api","worker","status","erase"].includes(role), "Unknown split role.");
+  const isolated = profile === "isolated";
+  requireThat(profile === "rehearsal" || isolated, "Production activation is disabled.", 503);
+  requireThat(["migrate","api","worker","status","erase"].includes(role) || (isolated && role === "billing"), "Unknown split role.");
   requireThat(/^[a-z0-9][a-z0-9-]{2,62}$/.test(deployment ?? "") &&
     /^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/.test(url) && new URL(url).origin === url, "Use a named loopback rehearsal.");
+  const sandboxId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
   requireThat(polar?.products?.length === 3 && new Set(polar.products).size === 3 &&
-    polar.products.every(id => /^test-[a-z]+$/.test(id)), "Use isolated test products.");
-  const secrets = [dispatchSecret, proofSecret];
+    (polar.products.every(id => /^test-[a-z]+$/.test(id)) || (isolated && polar.products.every(id => sandboxId.test(id)))),
+    "Use isolated test products.");
+  const secrets = isolated ? (role === "billing" ? [] : [dispatchSecret]) : [dispatchSecret, proofSecret];
   if (["migrate","erase","api"].includes(role)) secrets.push(identitySecret);
   if (["migrate","erase","worker"].includes(role)) secrets.push(workerSecret, encryptionSecret);
   requireThat(secrets.every(v => typeof v === "string" && v.trim().length >= 32) &&
     new Set(secrets).size === secrets.length, "Use distinct deployment secrets.");
+  if (isolated) {
+    requireThat(config.databaseUrl && deployment.length <= 45 && !proofSecret, "Use a dedicated Postgres deployment.", 503);
+    const { publicKey, privateKey } = config.proofKeys ?? {};
+    requireThat(typeof publicKey === "string", "Use the billing verification key.", 503);
+    if (role === "billing") {
+      requireThat(!dispatchSecret && !workerSecret && !identitySecret && !encryptionSecret && polar.api && polar.secret && privateKey,
+        "Billing needs only its own credentials.", 503);
+    } else {
+      requireThat(!privateKey && !polar.api && !polar.secret, "Keep signing credentials on billing only.", 503);
+    }
+    return hash(JSON.stringify([mode, deployment, url, polar.products, publicKey]));
+  }
   return createHmac("sha256", dispatchSecret)
     .update(JSON.stringify([mode, deployment, url, polar.products, hash(proofSecret)])).digest("hex");
 }
@@ -43,7 +59,7 @@ export function signInConfig(store, { url, identitySecret }) {
     emailAndPassword: { enabled: true, disableSignUp: true, requireEmailVerification: true } };
 }
 
-async function initialize(store, config, fingerprint) {
+async function initialize(store, config, fingerprint, mode) {
   const tables = await store.all(store.postgres
     ? "SELECT tablename AS name FROM pg_tables WHERE schemaname=current_schema()"
     : "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");
@@ -57,43 +73,56 @@ async function initialize(store, config, fingerprint) {
     (await store.one("SELECT mode FROM cloud_mode WHERE id=1"))?.mode === mode, "Use a fresh, dedicated split database.", 503);
   await store.exec(schema);
   const identity = hash(config.identitySecret), worker = hash(config.workerSecret), encryption = hash(config.encryptionSecret);
-  await store.run(`INSERT INTO split_manifest VALUES(1,0,?,?,?,?) ON CONFLICT DO NOTHING`,
+  await store.run(`INSERT INTO split_manifest(id,version,binding,identity,worker,encryption) VALUES(1,0,?,?,?,?) ON CONFLICT DO NOTHING`,
     fingerprint, identity, worker, encryption);
+  if (config.profile === "isolated") {
+    await store.exec("ALTER TABLE split_manifest ADD COLUMN IF NOT EXISTS dispatch TEXT");
+    await store.run("UPDATE split_manifest SET dispatch=? WHERE id=1 AND version=0 AND dispatch IS NULL", hash(config.dispatchSecret));
+  }
 }
 
 async function verifyManifest(store, config, fingerprint) {
   const manifest = await store.one("SELECT * FROM split_manifest WHERE id=1");
   const { role } = config;
   requireThat(manifest && matches(manifest.binding, fingerprint) &&
-    (manifest.version === version || (role === "migrate" && manifest.version === 0)) &&
-    (role === "status" || role === "worker" || matches(manifest.identity, hash(config.identitySecret))) &&
-    (role === "status" || role === "api" || (matches(manifest.worker, hash(config.workerSecret)) &&
+    (manifest.version === version || (role === "migrate" && [0,1].includes(manifest.version))) &&
+    (config.profile !== "isolated" || role === "billing" || matches(manifest.dispatch, hash(config.dispatchSecret))) &&
+    (["status","worker","billing"].includes(role) || matches(manifest.identity, hash(config.identitySecret))) &&
+    (["status","api","billing"].includes(role) || (matches(manifest.worker, hash(config.workerSecret)) &&
       matches(manifest.encryption, hash(config.encryptionSecret)))), "Deployment configuration mismatch.", 503);
   return manifest.version;
 }
 
 export async function deployment(config) {
-  const fingerprint = binding(config);
+  const isolated = config.profile === "isolated";
+  const mode = `split-${config.profile}`;
+  const fingerprint = binding(config, mode);
   requireThat(!!config.databaseUrl !== !!config.file, "Choose a dedicated database.");
   const store = open(config.file, config.databaseUrl);
   try {
     if (!store.postgres) await store.exec("PRAGMA busy_timeout=3000");
     store.initializeSchema = config.role === "migrate";
-    if (store.initializeSchema) await initialize(store, config, fingerprint);
+    const billing = splitBilling(store, config.polar, isolated ? config.proofKeys : config.proofSecret);
+    if (isolated) await verifyRole(store, config);
+    if (store.initializeSchema) await initialize(store, config, fingerprint, mode);
     requireThat((await store.one("SELECT mode FROM cloud_mode WHERE id=1"))?.mode === mode, "Wrong database profile.", 503);
     const installed = await verifyManifest(store, config, fingerprint);
     if (store.initializeSchema && installed !== version) {
-      await migrateCore(store, signInConfig(store, config));
-      await connections(store, config.encryptionSecret);
-      await store.exec(splitBillingSchema + "\n" + dispatchSchema);
+      requireThat((await store.one("SELECT expires FROM split_runtime WHERE id=1")).expires === 0, "Stop the worker before migration.", 409);
+      if (!installed) {
+        await migrateCore(store, signInConfig(store, config));
+        await connections(store, config.encryptionSecret);
+      }
+      await store.exec([splitBillingSchema, dispatchSchema, onboardingSchema].join("\n"));
+      if (isolated) await installRoles(store, config.deployment);
       await store.run("UPDATE split_manifest SET version=? WHERE id=1", version);
     }
+    if (config.role === "billing") return { billing, close: store.close };
     const queue = dispatchQueue(store, config.dispatchSecret, now, async row => {
       const write = await store.one(`SELECT machine FROM api_writes WHERE workspace=? AND member=? AND request=?
         AND issuer=? AND accepted=1`, row.workspace, row.member, row.request, row.issuer);
       return write?.machine;
-    });
-    const billing = splitBilling(store, config.polar, config.proofSecret);
+    }, isolated && config.role === "api");
     async function verified(member) {
       const user = await store.one(`SELECT "emailVerified" AS verified FROM "user" WHERE id=?`, member);
       requireThat(user?.verified === true || user?.verified === 1, "Verify your email first.", 403);
