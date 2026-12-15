@@ -96,6 +96,7 @@ const actions = {
   create: "Started a machine", resume: "Resumed a machine", stop: "Stopped a machine", delete: "Deleted a machine",
   transcriptCreate: "Shared a local task", transcriptDelete: "Stopped sharing a local task",
   scheduleCreate: "Created an automation", scheduleDelete: "Deleted an automation", scheduleEnable: "Enabled an automation",
+  scheduleRun: "Requested an automation run", schedulePause: "Paused an automation",
 };
 export async function recordActivity(store, action, actor, data, result) {
   if (action === "reviewSettings" && data.enabled === undefined) {

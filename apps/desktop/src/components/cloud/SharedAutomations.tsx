@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { cloudProviders, type CloudProvider } from "@/lib/cloudAccounts";
 import { providers as connections } from "./Connections";
 import { useSetupReview } from "./SetupReview";
-import { Cloud, Plus } from "lucide-react";
+import { cadence, describeTrigger, Endpoint, SlackSecret, TriggerFields, type Delivery, type Trigger } from "./AutomationTrigger";
+import { Cloud, Plus, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -11,27 +12,30 @@ import { SelectField } from "@/components/ui/select-field";
 import { request, useCloudAccount, type Overview, type Provider, type Workspace } from "@/lib/workspaceCloud";
 
 type Copy = { name: string; prompt: string };
+type Target = { atom: string | null; size: string; harness: string; provider: Provider };
+type Run = { id?: string; started: number; finished?: number; state: string; source?: string; reason?: string; attempt?: number };
 type Job = Copy & {
-  id: string; runner: string; creator: string; atom: string | null; project?: string; harness: string; provider: string;
-  state: "Pending" | "Active" | "Paused"; due: number; interval: number; cap: number; size: string;
-  setupVersion?: number; history: { started: number; state: string }[];
-};
+  id: string; runner: string; creator: string; project?: string;
+  state: "Pending" | "Active" | "Paused"; due: number; interval: number; cap: number;
+  setupVersion?: number; history: Run[]; trigger?: Trigger; concurrency?: "queue" | "skip";
+  retries?: number; queued?: number; endpoint?: string;
+} & Target;
 function agentLabel(agent: string, provider: string) {
   return (cloudProviders[agent as CloudProvider]?.name ?? agent) + " · " + (connections[provider as Provider]?.label ?? provider);
 }
 const time = (stamp: number) => new Date(stamp * 1000).toLocaleString();
-const cadence = [
-  { value: 900, label: "Every 15 minutes" }, { value: 3600, label: "Hourly" },
-  { value: 21600, label: "Every 6 hours" }, { value: 86400, label: "Daily" }, { value: 604800, label: "Weekly" },
-];
+const simulated = (overview: Overview) => overview.local || overview.demo;
+const supportsControls = (overview: Overview) => "automationEvents" in overview && typeof overview.automationEvents === "boolean";
+const external = (overview: Overview) => "automationEvents" in overview && overview.automationEvents === true && !overview.local && !overview.preview;
+const fromEvent = (trigger?: Trigger) => !!trigger && trigger.type !== "manual" && trigger.type !== "interval";
 
 export function SharedAutomations({ copy }: { copy?: Copy }) {
   const { w, overview, ready } = useCloudAccount();
   const [open, setOpen] = useState("");
-  if (!ready || !w || !overview) return null;
+  if (!ready || !w || !overview || overview.preview || overview.compute === false) return null;
   const key = overview.user.id + "/" + w.id;
   return <>
-    <Button size="sm" variant="outline" className="rounded-full transition-colors active:scale-none! active:translate-none!"
+    <Button size="sm" variant="outline"
       onClick={() => setOpen(key)}><Cloud />{copy ? "Share a copy" : "Workspace automations"}</Button>
     <Dialog open={open === key} onOpenChange={show => { if (!show) setOpen(""); }}>
       {open === key && <Schedules key={key} w={w} overview={overview} copy={copy} />}
@@ -44,12 +48,15 @@ function Schedules({ w, overview, copy }: { w: Workspace; overview: Overview; co
   const [creating, setCreating] = useState(!!copy);
   const [jobs, setJobs] = useState<Job[]>();
   const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState("");
+  const [delivery, setDelivery] = useState<Delivery>();
+  const runRequests = useRef(new Map<string, string>());
   const generation = useRef(0);
   const person = (id: string) => w.members.find(m => m.id === id)?.name ?? "Former member";
   useEffect(() => {
-    if (busy || creating) return;
+    if (busy || creating || delivery) return;
     const current = ++generation.current;
     let timer: number;
     async function refresh() {
@@ -63,62 +70,135 @@ function Schedules({ w, overview, copy }: { w: Workspace; overview: Overview; co
     }
     void refresh();
     return () => { generation.current++; clearTimeout(timer); };
-  }, [busy, creating, w.id]);
-  async function act(action: string, values: object) {
+  }, [busy, creating, delivery, w.id, revision]);
+  async function act(action: string, values: object, trigger?: Trigger) {
+    if (busy) return;
     setBusy(true);
     setError("");
     try {
-      await request("schedule" + action, { workspace: w.id, ...values });
+      const result = await request<{ endpoint?: string; signingSecret?: string }>("schedule" + action, { workspace: w.id, ...values });
+      if (result?.endpoint && trigger && fromEvent(trigger)) setDelivery({ endpoint: result.endpoint, signingSecret: result.signingSecret, trigger });
+      if ("id" in values && typeof values.id === "string") runRequests.current.delete(values.id);
+      setRevision(n => n + 1);
       setCreating(false);
       setDeleting("");
     } catch (e) { setError(String(e)); }
     finally { setBusy(false); }
   }
-  return <DialogContent aria-describedby={undefined} className="max-h-[85dvh] w-[92vw] max-w-xl overflow-auto text-ui [&_button]:rounded-full [&_button]:transition-colors [&_button:active]:scale-none! [&_button:active]:translate-none!">
-    <DialogTitle>{creating ? "New workspace automation" : "Workspace automations"}</DialogTitle>
-    <p className="text-muted-foreground">Everyone in {w.name} can see the instructions and run history. Runs use the runner’s connection and your workspace minutes.</p>
-    <fieldset disabled={busy} className="min-w-0">
+  function run(id: string) {
+    const requestId = runRequests.current.get(id) ?? crypto.randomUUID();
+    runRequests.current.set(id, requestId);
+    void act("Run", { id, requestId });
+  }
+  const locked = busy || !!delivery;
+  return <DialogContent aria-describedby={undefined} dismissible={!locked} showClose={!locked}
+    className="max-h-[90dvh] w-[92vw] max-w-xl grid-cols-[minmax(0,1fr)] gap-3 overflow-auto text-ui">
+    {delivery ? <>
+      <DialogTitle>Connect {delivery.trigger.type === "github" ? "GitHub" : delivery.trigger.type === "slack" ? "Slack" : "your webhook"}</DialogTitle>
+      <Endpoint {...delivery} />
+      <Button className="justify-self-end" onClick={() => setDelivery(undefined)}>Done</Button>
+    </> : <>
+    <div className="grid gap-1 pe-6">
+      <DialogTitle>{creating ? "New workspace automation" : "Workspace automations"}</DialogTitle>
+      <p className="text-muted-foreground">Everyone in {w.name} can see the instructions, trigger and run history.
+        {!supportsControls(overview) && !simulated(overview) && " Runs use the runner’s connection and workspace minutes."}</p>
+    </div>
+    <fieldset disabled={busy} aria-busy={busy} className="min-w-0">
       {creating ? <Editor w={w} overview={overview} copy={copy} cancel={() => { setError(""); setCreating(false); }}
-        create={values => void act("Create", values)} /> : <>
-        <Button size="sm" onClick={() => { setError(""); setCreating(true); }}><Plus />New automation</Button>
+        create={(values, trigger) => void act("Create", values, trigger)} /> : <>
+        <Button size="sm" onClick={() => { setError(""); setDeleting(""); setCreating(true); }}><Plus />New automation</Button>
         {!jobs?.length && <p className="py-6 text-center text-muted-foreground">{jobs ? "No workspace automations yet." : "Loading…"}</p>}
         {jobs?.map(job => {
           const runner = job.runner === me;
           const project = w.projects.find(p => p.id === job.project);
           const manage = w.owner || runner || job.creator === me;
           const action = (name: string) => void act(name, { id: job.id });
-          return <section key={job.id} className="mt-4 grid gap-2 border-t border-border pt-4">
-            <h3 className="break-words font-medium">{job.name} · {job.state}</h3>
-            <p className="whitespace-pre-wrap break-words">{job.prompt}</p>
-            <div className="text-muted-foreground">
+          return <section key={job.id} className="mt-4 grid grid-cols-[minmax(0,1fr)] gap-2 border-t border-border pt-4 wrap-anywhere">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-medium">{job.name}</h3>
+                <p className="text-muted-foreground">{describeTrigger(job.trigger, job.interval)}</p>
+              </div>
+              <span className="shrink-0 rounded-md bg-muted px-2 py-0.5 text-xs">{job.state}{!!job.queued && ` · ${job.queued} queued`}</span>
+            </div>
+            <p className="max-h-32 select-text overflow-auto whitespace-pre-wrap">{job.prompt}</p>
+            <div className="text-xs leading-5 text-muted-foreground">
               <p>Created by {person(job.creator)} · Runs as {person(job.runner)}</p>
               <p>{job.atom ? w.machines.find(m => m.id === job.atom)?.name ?? "Cloud Atom" : `New ${job.size} task · ${agentLabel(job.harness, job.provider)}`}</p>
               {overview.projectSetup && !job.atom && job.project && <p>Project: {project?.name || project?.repo || "Unavailable"}
                 {job.setupVersion != null && ` · Scheduled setup v${job.setupVersion}`}</p>}
-              <p>{cadence.find(c => c.value === job.interval)?.label ?? `Every ${job.interval / 60} minutes`} · Up to {job.cap} per day (UTC)</p>
-              {job.state === "Active" && <p>Next run {time(job.due)}</p>}
+              <p>Up to {job.cap} per day (UTC){job.concurrency && ` · ${job.concurrency === "skip" ? "Skip" : "Queue"} overlaps`}
+                {job.retries != null && ` · ${job.retries} ${job.retries === 1 ? "retry" : "retries"} before dispatch`}</p>
+              {job.state === "Active" && (!job.trigger || job.trigger.type === "interval") && <p>Next run {time(job.due)}</p>}
             </div>
-            <div className="flex flex-wrap gap-2">
-              {runner && job.state === "Active" && <Button size="sm" onClick={() => action("Run")}>Run now</Button>}
-              {runner && job.state !== "Active" && <EnableSchedule w={w} job={job} overview={overview}
-                enable={values => void act("Enable", { id: job.id, ...values })} />}
+            {runner && job.state !== "Active" && <EnableSchedule w={w} job={job} overview={overview}
+              enable={values => void act("Enable", { id: job.id, ...values }, job.trigger)} />}
+            <div className="flex flex-wrap items-center gap-2">
+              {runner && job.state === "Active" && <Button size="sm" onClick={() => run(job.id)}><Play />Run now</Button>}
               {manage && job.state === "Active" && <Button variant="outline" size="sm" onClick={() => action("Pause")}>Pause</Button>}
               {manage && (deleting === job.id ? <>
-                <Button variant="destructive" size="sm" onClick={() => action("Delete")}>Confirm deletion</Button>
                 <Button variant="ghost" size="sm" onClick={() => setDeleting("")}>Cancel</Button>
+                <Button variant="destructive" size="sm" onClick={() => action("Delete")}>Confirm deletion</Button>
               </> : <Button variant="ghost" size="sm" onClick={() => setDeleting(job.id)}>Delete</Button>)}
             </div>
-            <details>
-              <summary>Run history</summary>
-              {!job.history.length && <p className="text-muted-foreground">No runs yet.</p>}
-              {job.history.map((run, i) => <p key={i}>{time(run.started)} · {run.state}</p>)}
-            </details>
+            {runner && job.endpoint && job.trigger && job.state === "Active" && <details>
+              <summary className="mb-1 cursor-pointer">Endpoint and setup</summary>
+              <Endpoint key={job.endpoint} trigger={job.trigger} endpoint={job.endpoint} />
+            </details>}
+            <History runs={job.history} />
           </section>;
         })}
       </>}
     </fieldset>
-    {error && <p role="alert" className="text-destructive">{error}</p>}
+    {busy && <p role="status" className="text-muted-foreground">Working…</p>}
+    {error && <p role="alert" className="sticky bottom-0 rounded-lg bg-background p-2 text-destructive">{error}</p>}
+    </>}
   </DialogContent>;
+}
+
+function History({ runs }: { runs: Run[] }) {
+  return <details>
+    <summary className="cursor-pointer">Run history <span className="text-muted-foreground">({runs.length})</span></summary>
+    {!runs.length && <p className="text-muted-foreground">No runs yet.</p>}
+    <ol className="mt-1 max-h-48 divide-y divide-border overflow-auto text-xs">
+      {runs.map((run, i) => <li key={run.id ?? i} className="grid gap-0.5 py-2">
+        <div className="flex flex-wrap justify-between gap-1">
+          <span className="font-medium">{run.state}{run.source && ` · ${run.source}`}{run.attempt != null && ` · Attempt ${run.attempt}`}</span>
+          <span className="tabular-nums text-muted-foreground">{time(run.started)}{run.finished != null && ` · ${run.finished - run.started}s`}</span>
+        </div>
+        {run.reason && <p className="select-text text-muted-foreground">{run.reason}</p>}
+      </li>)}
+    </ol>
+  </details>;
+}
+
+function useApproval(w: Workspace, overview: Overview, target: Target, trigger: Trigger | undefined, scope: object) {
+  const [accepted, setAccepted] = useState("");
+  const atom = target.atom ? w.machines.find(m => m.id === target.atom && m.creator === overview.user.id && m.kind === "atom") : undefined;
+  const size = overview.sizes.find(s => s.id === (target.atom ? atom?.size : target.size) && sizeAllowed(w, s));
+  const provider = target.atom ? atom?.modelProvider : target.provider;
+  const model = provider && overview.versions?.[provider];
+  const github = overview.versions?.github;
+  const consent = size && model && provider ? { size: size.id, weight: size.weight, model, ...(github && { github }) } : undefined;
+  const permission = JSON.stringify([consent, target.atom, provider, atom?.harness ?? target.harness, trigger, scope]);
+  if (!supportsControls(overview)) return { blocked: false, review: null, consent: undefined };
+  const unavailable = fromEvent(trigger) && !external(overview);
+  const review = unavailable ? <p role="alert">Event triggers require a private server.</p>
+    : !size ? <p role="alert">This machine or size is unavailable.</p>
+    : !consent || !provider ? <p role="alert">Connect {provider ? connections[provider]?.label ?? provider : "a model provider"} in Settings first.</p>
+    : <div className="grid gap-2">
+      {trigger?.type === "slack" && <SlackSecret />}
+      <label className="flex items-start gap-2 rounded-lg bg-muted p-2.5">
+        <input className="mt-0.5 shrink-0" type="checkbox" checked={accepted === permission} required
+          onChange={e => setAccepted(e.target.checked ? permission : "")} />
+        <span>Allow runs on {atom ? `${atom.name} (${size.id})` : `a ${size.id} machine`} with my {connections[provider]?.label ?? provider}
+          {github && " and GitHub"} {github ? "connections" : "connection"}.
+          {!simulated(overview) && ` Runs use ${w.name}’s minutes at ${size.weight}×.`}
+          {fromEvent(trigger) && " Event text may be untrusted."}
+          {fromEvent(trigger) && atom && " Anyone with access to this Atom, now or later, can read the event text."}</span>
+      </label>
+    </div>;
+  return { consent, review, blocked: unavailable || !consent || accepted !== permission };
 }
 
 function EnableSchedule({ w, job, overview, enable }: {
@@ -127,68 +207,125 @@ function EnableSchedule({ w, job, overview, enable }: {
   const needsSetup = !job.atom && overview.projectSetup && job.project;
   const project = needsSetup ? w.projects.find(p => !p.archived && p.id === job.project) : undefined;
   const { review, expectedSetup } = useSetupReview(w, project, overview.user.id, job.id);
-  const blocked = !!needsSetup && expectedSetup === undefined;
-  return <div className="grid min-w-0 gap-2">
+  const approval = useApproval(w, overview, job, job.trigger, { expectedSetup, state: job.state, cap: job.cap });
+  const blocked = (!!needsSetup && expectedSetup === undefined) || approval.blocked;
+  return <form className="grid min-w-0 gap-2" onSubmit={event => {
+    event.preventDefault();
+    if (blocked) return;
+    const slackSecret = new FormData(event.currentTarget).get("slackSecret");
+    enable({ ...(needsSetup && { expectedSetup }), ...(approval.consent && { consent: approval.consent }), ...(slackSecret && { slackSecret }) });
+  }}>
     {needsSetup && (review ?? <p role="alert">This project is unavailable.</p>)}
-    <Button size="sm" className="justify-self-start" disabled={blocked}
-      onClick={() => !blocked && enable(needsSetup ? { expectedSetup } : {})}>
+    {approval.review}
+    <Button size="sm" className="justify-self-start" disabled={blocked}>
       {job.state === "Pending" ? "Accept and use my connection" : "Resume"}
     </Button>
-  </div>;
+  </form>;
 }
 
 function Editor({ w, overview, copy, create, cancel }: {
-  w: Workspace; overview: Overview; copy?: Copy; create: (values: object) => void; cancel: () => void;
+  w: Workspace; overview: Overview; copy?: Copy; create: (values: object, trigger?: Trigger) => void; cancel: () => void;
 }) {
   const [runner, setRunner] = useState(overview.user.id);
   const [atom, setAtom] = useState("");
   const [project, setProject] = useState("");
   const [interval, setIntervalSeconds] = useState(86400);
+  const [trigger, setTrigger] = useState<Trigger>({ type: "interval" });
+  const [concurrency, setConcurrency] = useState<"queue" | "skip">("skip");
+  const [retries, setRetries] = useState(0);
+  const [cap, setCap] = useState("1");
+  const last = useRef<{ key: string; id: string } | null>(null);
+  const self = runner === overview.user.id;
+  const modern = supportsControls(overview);
   const [size, setSize] = useState(overview.sizes.find(s => sizeAllowed(w, s))?.id ?? "");
   const agents = Object.entries(overview.agents).flatMap(([agent, providers]) =>
     providers.map(provider => ({ value: agent + "/" + provider, label: agentLabel(agent, provider) })));
-  const [agent, setAgent] = useState(agents[0]?.value);
+  const [agent, setAgent] = useState(agents.find(a => overview.connections.includes(a.value.split("/")[1] as Provider))?.value ?? agents[0]?.value);
   const atoms = w.machines.filter(m => m.kind === "atom" && m.creator === runner);
+  const machine = atoms.find(m => m.id === atom);
+  const [harness, provider] = agent.split("/");
+  const target = { atom: atom || null, size: machine?.size ?? size, harness: machine?.harness ?? harness,
+    provider: machine?.modelProvider ?? provider as Provider };
   const projects = w.projects.filter(p => !p.archived && (p.creator !== overview.user.id || p.creator === runner ||
     p.audience === "workspace" || (p.audience === "specific" && p.users.includes(runner))));
   const needsSetup = !atom && overview.projectSetup && project;
   const { review, expectedSetup } = useSetupReview(w, needsSetup ? projects.find(p => p.id === project) : undefined, overview.user.id, runner);
-  const blocked = !!needsSetup && expectedSetup === undefined;
-  return <form className="grid gap-3" onSubmit={event => {
+  const approval = useApproval(w, overview, target, trigger, { runner, project, expectedSetup, cap, interval, concurrency, retries });
+  const blocked = (!!needsSetup && expectedSetup === undefined) || (self && approval.blocked) || (!!atom && !machine)
+    || (fromEvent(trigger) && !external(overview)) || (!modern && trigger.type !== "interval");
+  return <form className="grid grid-cols-[minmax(0,1fr)] gap-3" onSubmit={event => {
     event.preventDefault();
     if (blocked) return;
-    const { name, prompt, cap } = Object.fromEntries(new FormData(event.currentTarget));
-    const [harness, provider] = agent.split("/");
-    create({ name, prompt, runner, atom: atom || null, interval, cap: Number(cap), size, harness, provider,
-      ...(needsSetup && { project, expectedSetup }) });
+    const { name, prompt, slackSecret } = Object.fromEntries(new FormData(event.currentTarget));
+    const values = { name, prompt, runner, ...target, interval, cap: Number(cap),
+      ...(needsSetup && { project, expectedSetup }), ...(modern && { trigger, concurrency, retries }),
+      ...(self && approval.consent && { consent: approval.consent }) };
+    const key = JSON.stringify(values);
+    if (last.current?.key !== key) last.current = { key, id: crypto.randomUUID() };
+    create({ ...values, requestId: last.current.id, ...(self && slackSecret && { slackSecret }) }, self ? trigger : undefined);
   }}>
-    {copy && <p>The local automation stays unchanged. Review the copied instructions and choose a new schedule.</p>}
-    <Input aria-label="Name" name="name" required maxLength={80} placeholder="Name" defaultValue={copy?.name} />
-    <textarea aria-label="Instructions" name="prompt" required maxLength={12000} placeholder="Instructions" rows={4}
-      defaultValue={copy?.prompt} className="resize-y rounded-lg border border-border bg-background p-3" />
-    <label className="grid gap-1">Runner
-      <SelectField label="Runner" value={runner} onChange={id => { setRunner(id); setAtom(""); setProject(""); }}
-        options={w.members.map(m => ({ value: m.id, label: m.name + " · " + m.email }))} />
-    </label>
-    <SelectField label="Run destination" value={atom} onChange={id => { setAtom(id); setProject(""); }} options={[
-      { value: "", label: "New Cloud task per run" }, ...atoms.map(m => ({ value: m.id, label: m.name })),
-    ]} />
+    {copy && <p>The local automation stays unchanged. Review the copy and choose when it runs.</p>}
+    <div className="grid gap-2">
+      <Input aria-label="Name" name="name" required maxLength={80} placeholder="Name" defaultValue={copy?.name} />
+      <textarea aria-label="Instructions" name="prompt" required maxLength={12000} placeholder="Instructions" rows={3}
+        defaultValue={copy?.prompt} className="resize-y rounded-lg border border-input bg-transparent p-2.5 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50" />
+    </div>
+    <div className="grid gap-2 border-y border-border py-3">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+        {modern && <TriggerFields external={external(overview)} trigger={trigger} change={setTrigger} />}
+        {trigger.type === "interval" && <label className="grid min-w-0 gap-1 sm:col-span-2">Frequency
+          <SelectField label="Frequency" options={cadence} onChange={setIntervalSeconds} value={interval} /></label>}
+        {trigger.type === "manual" && <p className="self-end pb-2 text-muted-foreground sm:col-span-2">Only the runner can start a run.</p>}
+        {trigger.type === "webhook" && <p className="self-end text-muted-foreground sm:col-start-2 sm:col-end-4 sm:row-start-1">The runner gets a signed endpoint after enabling.</p>}
+      </div>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+        <label className="grid min-w-0 gap-1">Daily limit (UTC)
+          <Input type="number" name="cap" required min={1} max={96} value={cap} onChange={e => setCap(e.target.value)} /></label>
+        {modern && <>
+          <label className="grid min-w-0 gap-1">While running
+            <SelectField<"queue" | "skip"> label="While running" value={concurrency} onChange={setConcurrency}
+              options={[{ value: "skip", label: "Skip new runs", description: "Drop overlapping runs." },
+                { value: "queue", label: "Queue new runs", description: "Hold up to 32 and run them one at a time." }]} />
+          </label>
+          <label className="grid min-w-0 gap-1">Before dispatch
+            <SelectField label="Retries" value={retries} onChange={setRetries} options={[0, 1, 2, 3].map(value =>
+              ({ value, label: value === 0 ? "No retries" : value === 1 ? "1 retry" : `${value} retries` }))} />
+          </label>
+        </>}
+      </div>
+      {modern && (concurrency === "queue" || retries > 0) && <p className="text-xs text-muted-foreground">
+        {concurrency === "queue" && "Queue up to 32 runs and start them one at a time. "}
+        {retries > 0 && "Retry only if a machine is unavailable before dispatch."}
+      </p>}
+      {modern && !external(overview) && <p className="text-xs text-muted-foreground">GitHub, Slack and webhook triggers require a private server.</p>}
+    </div>
+    <div className="grid grid-cols-2 gap-2">
+      <label className="grid min-w-0 gap-1">Runner
+        <SelectField label="Runner" value={runner} onChange={id => { setRunner(id); setAtom(""); setProject(""); }}
+          options={w.members.map(m => ({ value: m.id, label: m.name + " · " + m.email }))} />
+      </label>
+      <label className="grid min-w-0 gap-1">Run destination
+        <SelectField label="Run destination" value={atom} onChange={id => { setAtom(id); setProject(""); }} options={[
+          { value: "", label: "New Cloud task per run" }, ...atoms.map(m => ({ value: m.id, label: m.name })),
+        ]} />
+      </label>
+      {!atom && <>
+        <label className="grid min-w-0 gap-1">Agent and connection
+          <SelectField label="Agent and connection" value={agent} options={agents} onChange={setAgent} />
+        </label>
+        <label className="grid min-w-0 gap-1">Machine size
+          <SelectField label="Machine size" value={size} onChange={setSize}
+            options={overview.sizes.filter(s => sizeAllowed(w, s)).map(s => ({ value: s.id, label: `${s.cpu} CPU · ${s.ram} GB${simulated(overview) ? "" : ` · ${s.weight}× minutes`}` }))} />
+        </label>
+      </>}
+    </div>
     {!atom && overview.projectSetup && <label className="grid gap-1">Project
       <SelectField label="Project" value={project} onChange={setProject}
         options={[{ value: "", label: "No project" }, ...projects.map(p => ({ value: p.id, label: p.name || p.repo }))]} />
       {project && <span className="text-xs text-muted-foreground">Each task uses this project’s setup and the runner’s environment.</span>}
     </label>}
     {needsSetup && (review ?? <p role="alert">This project is unavailable.</p>)}
-    {!atom && <div className="grid grid-cols-2 gap-2">
-      <SelectField label="Agent and connection" value={agent} options={agents} onChange={setAgent} />
-      <SelectField label="Machine size" value={size} onChange={setSize}
-        options={overview.sizes.filter(s => sizeAllowed(w, s)).map(s => ({ value: s.id, label: `${s.cpu} CPU · ${s.ram} GB · ${s.weight}× minutes` }))} />
-    </div>}
-    <div className="grid grid-cols-2 gap-2">
-      <label className="grid gap-1">Frequency<SelectField label="Frequency" options={cadence} onChange={setIntervalSeconds} value={interval} /></label>
-      <label className="grid gap-1">Daily limit (UTC)<Input type="number" name="cap" required min={1} max={96} defaultValue={1} /></label>
-    </div>
-    {runner !== overview.user.id && <p>The runner must accept before this schedule starts.</p>}
+    {self ? approval.review : <p>The runner must review and accept before this automation starts.</p>}
     <div className="flex justify-end gap-2">
       <Button type="button" variant="ghost" onClick={cancel}>Cancel</Button>
       <Button disabled={blocked}>{runner === overview.user.id ? "Create automation" : "Request acceptance"}</Button>

@@ -36,7 +36,7 @@ export type Provider = "anthropic" | "openai" | "xai" | "mistral" | "vercel" | "
 export type Catalog = {
   inspection?: boolean; portPreviews?: boolean; handoff?: boolean;
   preview?: boolean; compute?: boolean; publishing?: boolean; lifecycle?: boolean; jobs?: boolean;
-  projectSetup?: boolean; setupBuilds?: boolean; checkoutReviews?: boolean;
+  projectSetup?: boolean; setupBuilds?: boolean; checkoutReviews?: boolean; automationEvents?: boolean;
   agents: Record<string, Provider[]>;
   plans: { id: string; name: string; minutes: number; dollars: number }[];
   sizes: { id: string; ram: number; cpu: number; weight: number; plan?: string; available?: boolean }[];

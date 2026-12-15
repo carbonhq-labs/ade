@@ -88,12 +88,12 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     ? previewGateway({ url, store, fleet, driver, environment }) : null;
   const collaborate = await shared(store, fleet);
   const catalog = { preview: !!previewCode, compute: !driver.disabled, publishing, lifecycle: !driver.disabled, jobs: fleet.jobEnabled,
-    checkoutReviews: setupEnabled && !!driver.reviewCheckout,
+    checkoutReviews: setupEnabled && !!driver.reviewCheckout, automationEvents: setupEnabled && !!driver.requiresModel,
     inspection: setupEnabled && !!driver.inspect, handoff: setupEnabled && !!driver.capture && !!driver.restore, portPreviews: !!ports,
     projectSetup: true, setupBuilds: setupEnabled && driver.savedSnapshots !== false,
     agents: driver.simulated ? { claude_code: agents.claude_code } : agents, plans, sizes: driver.sizes ?? sizes,
     providers: Object.keys(social), local: !!driver.simulated, demo: !!polar.demo };
-  const scheduler = await automations(store, fleet, catalog);
+  const scheduler = await automations(store, fleet, catalog, { models, authSecret, url });
   const reviewer = reviews(store, fleet, models, catalog, driver.github ?? (driver.simulated ? async () => {
     throw new Refusal(409, "GitHub publishing needs a connected Cloud worker.");
   } : undefined), authSecret);
@@ -120,10 +120,12 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
           await driver.verify?.(id, value);
           await checkPlan();
         });
+        await scheduler.connectionChanged(uid, data.provider);
         if (data.provider === "github") await delivery?.pause("creator=?", uid);
         return { version };
       }
       await models.remove(uid, data.provider);
+      await scheduler.connectionChanged(uid, data.provider);
       await delivery?.pause("creator=? AND (?='github' OR \"modelProvider\"=?)", uid, data.provider, data.provider);
       await fleet.sweep(false, false, { creator: uid, modelProvider: data.provider });
       return;
@@ -320,6 +322,12 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
       if (path === "/plans") return json(catalog);
       if (polar.demo && path.startsWith("/fixture/")) return await polar.demo(req, res, deliver);
       requireThat(req.method === "POST", "Use POST.", 405);
+      const event = /^\/automation-events\/([a-f0-9-]{36})$/.exec(path);
+      if (event) {
+        requireThat(catalog.automationEvents, "Automation unavailable.", 404);
+        const result = await scheduler.receive(event[1], req.headers, await read(req, 256 * 1024 + 1));
+        return json(result, result.challenge === undefined ? 202 : 200);
+      }
       if (path === "/github/events") {
         requireThat(delivery, "GitHub publishing is disabled.", 403);
         await delivery.webhook(await read(req, 5 * 1024 * 1024), req.headers);
