@@ -87,6 +87,8 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     await atomic(async () => {
       await lease.release(m, reason, remove, expired);
       if (!remove) return run("UPDATE machines SET state='stopped',deadline=NULL WHERE id=?", m.id);
+      await one("SELECT id FROM workspaces WHERE id=?" + store.lock, m.workspace);
+      await run("UPDATE artifacts SET machine=NULL,shared=0,revision=revision+1 WHERE machine=?", m.id);
       await work.remove(m.id);
       if (tools) {
         await run("DELETE FROM port_previews WHERE machine=?", m.id);
@@ -296,7 +298,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     const id = field(data.id, "machine");
     const moving = ["handoffCapture", "handoffRestore", "handoffHistory"].includes(action);
     const jobAction = ["jobStart", "jobList", "jobCancel"].includes(action);
-    const ownerOnly = moving || action === "machineInspect" || jobAction || ["delete", "keepAwake", "pending", "dismissPending", "machineSetup", "taskVariable"].includes(action) ||
+    const ownerOnly = moving || action === "machineInspect" || action === "artifactCapture" || jobAction || ["delete", "keepAwake", "pending", "dismissPending", "machineSetup", "taskVariable"].includes(action) ||
       (action === "control" && ["permission", "answer"].includes(data.op));
     if (action === "stop" || action === "delete") {
       const m = await access(w.id, user.id, id, ownerOnly);
@@ -332,7 +334,10 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         return lease.touch(id);
       }
       let result;
-      if (action === "machineInspect") {
+      if (action === "artifactCapture") {
+        requireThat(tools && driver.captureArtifact && m.project, "Choose a running project machine.", 403);
+        result = await configApi.captureArtifact(m, data.path);
+      } else if (action === "machineInspect") {
         requireThat(tools && driver.inspect && m.project, "Machine inspection unavailable.", 403);
         if (data.op === "browser") checkPort(data.port);
         result = await driver.inspect(m, data);
