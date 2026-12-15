@@ -45,6 +45,15 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         const config = JSON.parse(settings.config);
         return models.read(m.creator, provider, provider === "github" ? config.connection : config.modelConnection);
       }
+      if (pendingCompletion && tools && current.kind !== "setup") {
+        const event = await one(`SELECT e.approval FROM schedule_runs r JOIN schedule_events e ON e.id=r.id
+          WHERE r.machine=? AND r.finished IS NULL AND r.state IN ('Starting','Sending','Running','Failed')`, m.id);
+        if (event?.approval) {
+          const approval = JSON.parse(event.approval);
+          const version = provider === "github" ? approval.github : approval.model;
+          return version ? models.read(m.creator, provider, version) : null;
+        }
+      }
       return models.read(m.creator, provider);
     };
   }
@@ -173,7 +182,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       } finally { await stop(m, true); }
     });
   }
-  async function start(w, uid, data, fresh, review = false) {
+  async function start(w, uid, data, fresh, review = false, automation) {
     const { m, deadline } = await atomic(async () => {
       w = await store.access(w.id, uid, false, true);
       const projectId = fresh ? data.project : (await access(w.id, uid, field(data.id, "machine"))).project;
@@ -213,6 +222,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         await run("UPDATE machines SET kind='review' WHERE id=?", id);
         await data.linkMachine(id);
       }
+      if (automation) await automation(id);
       return { m, deadline: await lease.reserve(w, m) };
     });
     return exclusive(m.id, async () => {
@@ -235,6 +245,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         if (fresh && (m.kind === "task" || m.kind === "review")) {
           m.beforeInitialSend = async session => {
             initialPrompt = await atomic(async () => {
+              if (automation) await automation();
               const saved = await run("UPDATE machines SET session=? WHERE id=? AND state='starting'", session, m.id);
               requireThat(saved.changes, "Startup cancelled.", 409);
               return lease.journal(m.id, m.prompt, session);
@@ -266,11 +277,15 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
           ? "Startup cancelled. Resume when ready." : initialPrompt
           ? "First message unconfirmed. Resume and check the conversation before resending."
           : "Could not resume this machine. Check its connections and try again.");
+        if (automation && !m.provider && !initialPrompt && cancelled === "starting" && [502,503,504].includes(error.status)) {
+          await run('UPDATE usage SET "end"=started WHERE machine=?', m.id);
+          error.beforeDispatch = true;
+        }
         throw error;
       }
     });
   }
-  async function act(w, user, action, data, internalReview = false) {
+  async function act(w, user, action, data, internalReview = false, automation) {
     requireThat(!driver.disabled, "Cloud machines are disabled in this preview.", 503);
     if (action === "create" || action === "resume") return start(w, user.id, data, action === "create");
     const id = field(data.id, "machine");
@@ -338,6 +353,12 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         if (data.op === "cancelQueued" || (data.op === "steerQueued" && result.queued && !result.queued.some(q => q.id === data.messageId)))
           await run("DELETE FROM pending_prompts WHERE machine=? AND queued=?", id, data.messageId);
       } else if (action === "send") {
+        if (automation) {
+          const chat = await driver.chat(m);
+          requireThat(m.kind === "atom", "Choose an Atom.", 409);
+          if (chat.working || chat.asks?.length) throw Object.assign(new Refusal(409, "Atom busy."), { beforeDispatch: true });
+          await automation();
+        }
         const text = field(data.prompt, "message", 16000);
         requireThat(data.delivery === undefined || ["queue","steer"].includes(data.delivery), "Choose queue or steer.");
         const record = await lease.journal(id, text, task);
@@ -451,10 +472,14 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
   }
   return { act, sweep, testTask, finishTask, discardStopped, annotate: lease.annotate, jobEnabled, access, touch: lease.touch,
     requireSettled,
-    share: (w, uid, id, audience, users) => withStableAccess(id, async () => {
+    share: (w, uid, id, audience, users, changed) => withStableAccess(id, () => atomic(async () => {
+      await store.access(w.id, uid, false, true);
       await requireSettled(id);
-      return store.share(w, uid, id, audience, users);
-    }),
+      await store.share(w, uid, id, audience, users);
+      await changed?.(w.id, id);
+    })),
+    automationTask: (w, user, data, check) => start(w, user.id, data, true, false, check),
+    automationSend: (w, user, data, check) => act(w, user, "send", data, false, check),
     reviewTurn: (w, user, id, prompt) => act(w, user, prompt ? "send" : "read", { id, prompt }, true),
     discardReview: id => exclusive(id, async () => {
       const m = await one("SELECT * FROM machines WHERE id=? AND kind='review' AND state!='deleted'", id);
