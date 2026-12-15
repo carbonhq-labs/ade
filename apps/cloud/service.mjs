@@ -78,6 +78,8 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
   const publishing = !!publisher && !driver.disabled && !driver.simulated && !previewCode;
   const fleet = machines(store, driver, models, environment, {
     authSecret, builds, checkout: publishing ? (m, repo, info) => delivery.checkout(m, repo, info) : null,
+    pendingCompletion: id => store.one(`SELECT 1 FROM schedule_runs WHERE machine=? AND finished IS NULL
+      UNION ALL SELECT 1 FROM reviews WHERE machine=? AND state IN ('Reviewing','Publishing') LIMIT 1`, id, id),
   });
   const delivery = publishing ? deliveries({ store, fleet, driver, models, publisher, authSecret, webhookSecret }) : null;
   const collaborate = await shared(store, fleet);
@@ -117,7 +119,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
       }
       await models.remove(uid, data.provider);
       await delivery?.pause("creator=? AND (?='github' OR \"modelProvider\"=?)", uid, data.provider, data.provider);
-      await fleet.sweep();
+      await fleet.sweep(false, false, { creator: uid, modelProvider: data.provider });
       return;
     }
     if (action === "workspace") return store.create(field(data.name, "workspace name"), uid);
@@ -129,7 +131,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     if (action === "checkout") return billingApi.checkout(id, data.plan);
     if (action === "sync") {
       await billingApi.sync(id);
-      await fleet.sweep();
+      await fleet.sweep(false, false, { workspace: id });
       return;
     }
     if (action === "portal") return billingApi.portal(w);
@@ -140,8 +142,9 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
         requireThat(!await store.one("SELECT 1 FROM machines WHERE workspace=? AND creator=? AND state NOT IN ('stopped','deleted')", id, uid),
           "Stop your machines before leaving.", 409);
         await store.removeMember(id, uid);
+        await store.atomic(() => builds.retire("creator=? AND project IN (SELECT id FROM projects WHERE workspace=?)", uid, id));
         await delivery?.pause("workspace=? AND creator=?", id, uid);
-        await fleet.sweep();
+        await fleet.sweep(false, false, { workspace: id, creator: uid });
         return;
       }
       return billingApi.remove(id, async () => {
@@ -193,7 +196,8 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     if (action === "projectBuild") return builds.start(w, uid, data, fleet);
     if (action === "projectConfig") {
       const result = await configApi.dispatch(w, uid, data);
-      if (data.edit === "variable" || data.edit === "mcp") await fleet.sweep();
+      if (data.edit === "variable" || data.edit === "mcp") await fleet.sweep(false, false,
+        { workspace: id, project: data.project, creator: data.edit === "variable" && data.shared ? null : uid });
       return result;
     }
     if (action.startsWith("schedule")) return scheduler.dispatch(action, w, user, data);
@@ -246,7 +250,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
       await store.removeMember(id, member);
       await store.atomic(() => builds.retire("creator=? AND project IN (SELECT id FROM projects WHERE workspace=?)", member, id));
       await delivery?.pause("workspace=? AND creator=?", id, member);
-      await fleet.sweep();
+      await fleet.sweep(false, false, { workspace: id, creator: member });
       return;
     }
     if (action === "project") {
@@ -263,14 +267,14 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     if (action === "share") {
       await store.share(w, uid, field(data.id, "resource"), data.audience, data.users);
       await delivery?.pause("workspace=? AND (id=? OR (project=? AND creator!=?))", id, data.id, data.id, uid);
-      await fleet.sweep();
+      await fleet.sweep(false, false, { workspace: id, project: data.id });
       return;
     }
     return fleet.act(w, user, action, data);
   }
   async function deliver(body, headers) {
     await billingApi.webhook(body, headers);
-    await fleet.sweep();
+    await fleet.sweep(false, true);
   }
   const handle = async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -352,8 +356,10 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
   await fleet.sweep();
   await store.run("UPDATE reviews SET state='Interrupted' WHERE state IN ('Starting','Publishing')");
   let reviewWork;
+  let reviewCompletion;
   let deliveryWork;
   let scheduleWork;
+  let scheduleCompletion;
   let setupWork;
   let nextSetup = 0;
   const cleanups = new Set();
@@ -363,17 +369,19 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
       setupWork = builds.tick(fleet).catch(() => console.error("Could not check project setups")).finally(() => { setupWork = null; });
     }
     if (delivery) deliveryWork ??= delivery.tick().catch(() => console.error("Couldn’t sync task pull requests")).finally(() => { deliveryWork = null; });
-    reviewWork ??= reviewer.tick().catch(() => console.error("Couldn’t check reviews")).finally(() => { reviewWork = null; });
+    reviewCompletion ??= reviewer.complete().catch(() => console.error("Couldn’t finish reviews")).finally(() => { reviewCompletion = null; });
+    scheduleCompletion ??= scheduler.complete().catch(() => console.error("Couldn’t finish automations")).finally(() => { scheduleCompletion = null; });
+    reviewWork ??= reviewer.provision().catch(() => console.error("Couldn’t check reviews")).finally(() => { reviewWork = null; });
     const cleanup = fleet.sweep(false, true).catch(() => console.error("Cleanup failed")).finally(() => cleanups.delete(cleanup));
     cleanups.add(cleanup);
-    scheduleWork ??= scheduler.tick().catch(() => console.error("Couldn’t run automations")).finally(() => { scheduleWork = null; });
+    scheduleWork ??= scheduler.provision().catch(() => console.error("Couldn’t run automations")).finally(() => { scheduleWork = null; });
   }, 5000);
   timer.unref();
   let closing;
   async function shutdown() {
     clearInterval(timer);
     await new Promise(resolve => server.close(resolve));
-    await Promise.all([...cleanups, reviewWork, deliveryWork, scheduleWork, setupWork, builds.close()]);
+    await Promise.all([...cleanups, reviewWork, reviewCompletion, deliveryWork, scheduleWork, scheduleCompletion, setupWork, builds.close()]);
     await fleet.sweep(true);
     await driver.close?.();
     await store.close();

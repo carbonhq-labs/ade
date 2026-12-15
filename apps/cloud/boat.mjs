@@ -24,7 +24,11 @@ const maxSeconds = 30 * 86400;
 async function runBoat(...args) {
   const timeout = args[0] === "snapshot" ? 900_000 : 150_000;
   const { stdout } = await promisify(execFile)("boat", args, { env, timeout, maxBuffer: 1024 * 1024 })
-    .catch(() => { throw new Refusal(502, "Boat couldn’t complete " + args[0] + ". Check Cloud capacity and access."); });
+    .catch(error => {
+      if (args[0] === "snapshot" && args[1] === "rm" &&
+          /\b(?:saved_snapshot_not_found|saved snapshot (?:was )?not found)\b/i.test(`${error.stdout}\n${error.stderr}`)) return { stdout: "" };
+      throw new Refusal(502, "Boat couldn’t complete " + args[0] + ". Check Cloud capacity and access.");
+    });
   return stdout.trim();
 }
 async function upload(boat, vm, file, content, destination = home + "/" + file) {
@@ -163,6 +167,7 @@ export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = c
       requireThat(m.session && !config?.build, "Machine setup is incomplete.", 409);
       disconnect(m.id);
       await boat("resume", machineId(m), "--ttl", ttl);
+      await m.beforeResume?.();
       const raw = await boat("exec", vm, "--json", "--", "python3", "-c", probeServer);
       const state = JSON.parse(raw).stdout.trim();
       if (state === "warm" && !config?.reload) return connect(m, vm, credential, deadline);
@@ -232,6 +237,12 @@ export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = c
       await boat("extend", machineId(m), "--ttl", remaining(deadline));
       connections.get(m.id)?.gateway.renew(deadline);
     },
+    async jobBootId(m) {
+      const raw = await boat("exec", machineId(m), "--json", "--", "/bin/cat", "/proc/sys/kernel/random/boot_id");
+      const id = JSON.parse(raw).stdout?.trim();
+      requireThat(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id), "Couldn’t identify the machine boot.", 502);
+      return id;
+    },
     async startJob(m, command, timeout) {
       requireThat(typeof command === "string" && command.trim() && command.length <= 16384 && !command.includes("\0"), "Check the command.");
       requireThat(Number.isSafeInteger(timeout) && timeout > 0 && timeout <= maxSeconds, "Check the timeout.");
@@ -255,6 +266,8 @@ export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = c
     },
     async cancelJob(m, pid) {
       await boat("exec", machineId(m), "--kill", processId(pid), "--json");
+      const raw = await boat("exec", machineId(m), "--status", processId(pid), "--json");
+      requireThat(JSON.parse(raw).running === false, "Boat hasn’t confirmed the job stopped.", 502);
     },
     changes: (m, baseSha) => captureChanges(boat, taskVM(m), baseSha),
     async testTask(m, command) {

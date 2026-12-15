@@ -86,7 +86,7 @@ async function fixture(t, options = {}) {
     for (const user of [owner, guest]) await user.call("connect", { provider: "anthropic", key: "sk-ant-api-" + secret() });
   }
   const w = await store.access(workspace, owner.id);
-  const task = { project, size: "small", kind: "task", name: "Check the project" };
+  const task = { project, expectedSetup: setup.version, size: "small", kind: "task", name: "Check the project" };
   const build = async (mode, requestId = randomUUID()) => {
     const { id } = await owner.call("projectBuild", { mode, requestId, size: "small", harness: "claude_code", version: setup.version });
     await app.builds.close();
@@ -215,7 +215,7 @@ test("setup builds renew through the shared allowance, and project schedules run
   assert.equal((await f.build("activate")).state, "active");
   assert.equal(f.renewals.length, 1);
   assert.deepEqual(await f.store.allowance(f.w), { used: 2200, reserved: 2200 });
-  const job = await call("scheduleCreate", { name: "Daily", interval: 900, cap: 1, size: "small", harness: "claude_code",
+  const job = await call("scheduleCreate", { name: "Daily", expectedSetup: 1, interval: 900, cap: 1, size: "small", harness: "claude_code",
     provider: "anthropic", prompt: "Check status" });
   await call("scheduleRun", job);
   assert.equal(f.starts.at(-1).config.version, 1);
@@ -253,5 +253,132 @@ test("missing or revoked Boat snapshot access blocks a build before reserving mi
     await call("create", f.task);
     assert.equal(f.starts[0].config.restore, false);
     assert.equal(f.starts[0].config.repositories[0].scripts.initialize, "install");
+  }
+});
+
+test("a project change blocks stale interactive consent and pauses a schedule until the runner approves again", async t => {
+  const f = await fixture(t);
+  const owner = f.owner.call;
+  const runner = f.guest.call;
+  const job = await owner("scheduleCreate", { runner: f.guest.id, name: "Build", interval: 900, cap: 5,
+    size: "small", harness: "claude_code", provider: "anthropic", prompt: "Check status", expectedSetup: 1 });
+  await runner("scheduleEnable", { ...job, expectedSetup: 1 });
+  await owner("projectSetup", { edit: "save", expected: 1, snapshots: false,
+    repositories: [main, { ...lazy, lazy: false, startup: [{ name: "new", command: "echo changed" }] }] });
+  await runner("create", f.task, 409);
+  await runner("create", { ...f.task, expectedSetup: undefined }, 409);
+  await f.store.run("UPDATE schedules SET due=0");
+  await f.app.scheduler.provision();
+  assert.equal((await runner("scheduleList"))[0].state, "Paused");
+  await runner("scheduleEnable", { ...job, expectedSetup: 1 }, 409);
+  assert.equal(f.starts.length, 0);
+  assert.equal((await f.store.allowance(f.w)).reserved, 0);
+  await runner("scheduleEnable", { ...job, expectedSetup: 2 });
+  await runner("scheduleRun", job);
+  assert.equal(f.starts[0].config.version, 2);
+  assert.deepEqual(f.starts[0].config.repositories.map(r => r.repo), [main.repo, lazy.repo]);
+});
+
+test("a shared legacy Atom never inherits its owner's newer scripts, repositories, variables or MCP on resume", async t => {
+  const f = await fixture(t);
+  const { id } = await f.owner.call("create", { ...f.task, kind: "atom", audience: "workspace" });
+  await f.owner.call("stop", { id });
+  await f.store.run("DELETE FROM machine_setup WHERE machine=?", id);
+  await f.store.run("DELETE FROM project_config WHERE member=?", ":task:" + id);
+  await f.owner.call("projectConfig", { edit: "variable", name: "APP", value: "owner-variable" });
+  await f.owner.call("projectConfig", { edit: "setup", setup: "", startup: "owner script" });
+  await f.owner.call("projectConfig", { edit: "mcp", name: "docs", url: "https://example.test/mcp" });
+  await f.owner.call("projectSetup", { edit: "save", expected: 1, repositories: [main, { ...lazy, lazy: false }], snapshots: false });
+  for (let i = 0; i < 2; i++) {
+    await f.guest.call("resume", { id });
+    const { config } = f.starts.at(-1);
+    assert.deepEqual(config.variables, {});
+    assert.deepEqual(config.servers, []);
+    assert.deepEqual(config.repositories.map(r => [r.repo, r.startup]), [[main.repo, []]]);
+    await f.guest.call("stop", { id });
+  }
+});
+
+test("stop blocks setup renewal before the next phase and unrelated config changes don't wait on setup", async t => {
+  const f = await fixture(t);
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const at = Date.now();
+  let next = false;
+  f.driver.start = async (m, repo, deadline, key, save) => {
+    await save("bx_setup");
+    started.resolve(m.id);
+    await resume.promise;
+    await m.config.checkpoint();
+    next = true;
+    return "session";
+  };
+  const creating = f.owner.call("create", f.task, 409);
+  const id = await started.promise;
+  try {
+    const other = await f.owner.call("project", { name: "Other" });
+    await Promise.race([
+      f.owner.call("projectConfig", { project: other.id, edit: "variable", name: "VALUE", value: "test" })
+        .then(() => f.owner.call("stop", { id })),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("Stop waited for setup")), 3000).unref()),
+    ]);
+    t.mock.method(Date, "now", () => at + 1600 * 1000);
+  } finally { resume.resolve(); }
+  await creating;
+  assert.equal(next, false);
+  assert.deepEqual(f.renewals, []);
+  assert.equal((await f.store.one("SELECT state FROM machines WHERE id=?", id)).state, "deleted");
+});
+
+test("failed snapshot removals back off without starving later names and missing snapshots retire", async t => {
+  const f = await fixture(t);
+  let failures = 0;
+  for (let i = 0; i < 20; i++) await f.store.run("INSERT INTO snapshot_cleanup VALUES(?)", "bad-" + i);
+  await f.store.run("INSERT INTO snapshot_cleanup VALUES('later'),('missing')");
+  f.driver.removeSnapshot = async name => {
+    if (name.startsWith("bad-")) { failures++; throw new Error("Unavailable"); }
+    if (name === "missing") throw Object.assign(new Error("Missing"), { code: "saved_snapshot_not_found" });
+    f.deleted.push(name);
+  };
+  await f.app.builds.tick(f.app.fleet);
+  await f.app.builds.tick(f.app.fleet);
+  assert.equal(failures, 20);
+  assert.deepEqual(f.deleted, ["later"]);
+  assert.equal((await f.store.all("SELECT * FROM snapshot_cleanup")).length, 20);
+});
+
+test("a completed automation is recorded before idle sleep even while another setup blocks provisioning", async t => {
+  const f = await fixture(t);
+  const { scheduler, fleet } = f.app;
+  for (const name of ["First", "Next"]) {
+    await f.owner.call("scheduleCreate", { name, prompt: "Check", expectedSetup: 1, interval: 900, cap: 1,
+      size: "small", harness: "claude_code", provider: "anthropic" });
+  }
+  await f.store.run("UPDATE schedules SET due=0");
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const start = f.driver.start;
+  f.driver.start = async (...args) => {
+    if (f.starts.length) {
+      started.resolve();
+      await release.promise;
+    }
+    return start(...args);
+  };
+  const launching = scheduler.provision();
+  await started.promise;
+  try {
+    const first = await f.store.one("SELECT * FROM schedule_runs WHERE state='Running'");
+    const then = Date.now();
+    t.mock.method(Date, "now", () => then + 180_000);
+    await fleet.sweep(false, true);
+    assert.equal((await f.store.one("SELECT state FROM machines WHERE id=?", first.machine)).state, "running");
+    f.driver.chat = async () => ({ working: false, outcomes: { [first.id]: "success" } });
+    await scheduler.complete();
+    assert.equal((await f.store.one("SELECT state FROM schedule_runs WHERE id=?", first.id)).state, "Completed");
+    assert.equal((await f.store.one("SELECT state FROM machines WHERE id=?", first.machine)).state, "stopped");
+  } finally {
+    release.resolve();
+    await launching;
   }
 });

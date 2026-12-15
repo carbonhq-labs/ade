@@ -12,19 +12,35 @@ export const buildSchema = `
   );
   CREATE UNIQUE INDEX IF NOT EXISTS building_setup ON project_builds(project,creator) WHERE state='building';
   CREATE INDEX IF NOT EXISTS setup_due ON project_builds(state,due);
-  CREATE TABLE IF NOT EXISTS snapshot_cleanup(name TEXT PRIMARY KEY);`;
+  CREATE TABLE IF NOT EXISTS snapshot_cleanup(name TEXT PRIMARY KEY);
+  CREATE TABLE IF NOT EXISTS snapshot_cleanup_retry(
+    name TEXT PRIMARY KEY REFERENCES snapshot_cleanup ON DELETE CASCADE, due INTEGER NOT NULL, attempts INTEGER NOT NULL
+  );`;
 
 export function setupBuilds(store, driver, recipes, enabled) {
   const { atomic, run, all, one } = store;
   const work = new Set();
-  const sweep = async () => {
-    for (const { name } of await all("SELECT name FROM snapshot_cleanup LIMIT 20")) {
+  let cleaning;
+  async function cleanup() {
+    for (const { name, attempts } of await all(`SELECT c.name,COALESCE(r.attempts,0) AS attempts
+      FROM snapshot_cleanup c LEFT JOIN snapshot_cleanup_retry r ON r.name=c.name
+      WHERE r.due IS NULL OR r.due<=? ORDER BY COALESCE(r.due,0),c.name LIMIT 20`, now())) {
       try {
         await driver.removeSnapshot(name);
-        await run("DELETE FROM snapshot_cleanup WHERE name=?", name);
-      } catch {}
+      } catch (error) {
+        if (error.code !== "saved_snapshot_not_found") {
+          const delay = Math.min(3600, 60 * 2 ** Math.min(attempts, 6));
+          await run(`INSERT INTO snapshot_cleanup_retry VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET
+            due=excluded.due,attempts=excluded.attempts`, name, now() + delay, attempts + 1);
+          continue;
+        }
+      }
+      await run("DELETE FROM snapshot_cleanup WHERE name=?", name);
     }
-  };
+  }
+  function sweep() {
+    return cleaning ??= cleanup().finally(() => { cleaning = null; });
+  }
   async function retire(where, ...args) {
     await run(`INSERT INTO snapshot_cleanup SELECT snapshot FROM project_builds WHERE ${where} AND state IN ('active','building')
       ON CONFLICT(name) DO NOTHING`, ...args);

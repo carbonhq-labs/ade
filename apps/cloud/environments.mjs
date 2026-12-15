@@ -56,17 +56,24 @@ export function environments(store, personal, recipes, builds, driver) {
       await store.access(m.workspace, m.creator, false, true);
       const previous = await status(m.id);
       let pin, config;
-      if (fresh || !previous) {
-        config = await recipe(m, p, review, fresh ? data.repositories : []);
-        config.reload = !fresh;
+      if (!fresh && !previous) {
+        pin = {
+          version: 0, legacy: true, servers: [], variables: {}, expiry: {},
+          repositories: [{ repo: p.repo, branch: "", lazy: false, startup: [], commands: [] }],
+        };
+        config = { servers: [], variables: {} };
+      } else if (fresh) {
+        config = await recipe(m, p, review, data.repositories);
+        requireThat((data.expectedSetup ?? 0) === config.version, "Project setup changed. Review it before starting.", 409);
         pin = {
           repositories: config.repositories, version: config.version, review, environment: config.environment,
-          servers: config.servers, variables: review || !fresh ? {} : validateVariables(data.variables ?? {}), expiry: {},
+          servers: config.servers, variables: review ? {} : validateVariables(data.variables ?? {}), expiry: {},
         };
       } else {
         pin = await load(m);
         requireThat(pin.repositories, "This machine’s setup was revoked.", 403);
-        config = await personal.resolve(m, pin.review);
+        config = pin.legacy ? { servers: [], variables: {} } : await personal.resolve(m, pin.review);
+        delete config.files;
         config.reload = !!previous.dirty || (previous.expires != null && previous.expires <= now()) || pin.environment !== config.environment;
         config.previousServers = pin.servers;
         pin.environment = config.environment;

@@ -6,6 +6,7 @@ import { cloudBranches, organize, publishTask, sharedLabels, sizeAllowed, useTra
 import type { BranchList } from "@/types/events";
 import type { Draft } from "./useDrafts";
 import type { LaunchSetup } from "@/components/cloud/MachineSetupLaunch";
+import { uniqueProject, useSetupReview } from "@/components/cloud/SetupReview";
 
 export function useComposerTask({ projects, path, branches, draft, update, local, error, onStarted, harness }: {
   harness?: string; onStarted?: (id: string) => void; projects: MachineProject[]; path: string | null; branches: BranchList | null; draft?: Draft;
@@ -23,14 +24,15 @@ export function useComposerTask({ projects, path, branches, draft, update, local
   const remote = group && remoteOf(group);
   const repo = remote?.startsWith("github.com/") ? remote.slice(11) : undefined;
   const linked = local && path && w && overview ? readLocalStorage("cloud.project." + overview.user.id + "." + w.id + "." + path, "") : "";
-  const project = w?.projects.find(p => !p.archived && (options.project ? p.id === options.project :
-    linked ? p.id === linked : p.repo.toLowerCase() === repo?.toLowerCase()));
+  const chosen = options.project || linked;
+  const project = chosen ? w?.projects.find(p => !p.archived && p.id === chosen) : uniqueProject(w?.projects ?? [], repo);
   const pushed = path && project?.repo ? cloudBranches(branches) : null;
   const mismatch = !!options.workspace && (options.workspace !== team?.id || options.user !== overview?.user.id);
   const available = options.cloud && team && overview ? overview.sizes.filter(s => sizeAllowed(team, s)) : [];
   const size = options.size ?? project?.size ?? available.find(s => s.id === "large")?.id ?? available[0]?.id;
+  const review = useSetupReview(team, !mismatch && options.cloud && team && overview?.projectSetup ? project : undefined, overview?.user.id, draft?.id);
   const launch = !mismatch && options.cloud && team && project && overview?.projectSetup ? {
-    ref: setup, w: team, project: project.id, weight: available.find(s => s.id === size)?.weight,
+    ref: setup, setup: review, w: team, project: project.id, weight: available.find(s => s.id === size)?.weight,
     simulated: overview.local || overview.demo,
   } : undefined;
   function change(patch: Partial<TaskOptions>) {
@@ -64,7 +66,8 @@ export function useComposerTask({ projects, path, branches, draft, update, local
     mismatch ? "Switch back to this task’s workspace or reset its destination." :
     options.audience === "specific" && !options.users?.length ? "Choose members under Access." :
     options.cloud && (!team || !overview || overview.compute === false) ? "Cloud compute is unavailable. Choose a local machine." :
-    options.cloud && (path || options.project) && !project ? "Choose a workspace project." : null;
+    options.cloud && (path || options.project) && !project ? "Choose a workspace project." :
+    launch && review.expectedSetup === undefined ? "Review the project setup before sending." : null;
 
   async function sentLocal(sessionId: string, message: string) {
     organize(sessionId, options);
@@ -84,7 +87,7 @@ export function useComposerTask({ projects, path, branches, draft, update, local
     if (!modelProvider) { openCloudSettings.emit("accounts"); return false; }
     if (!available.some(s => s.id === size)) { error("Choose an available machine size."); return false; }
     const extras = launch && setup.current?.();
-    if (extras === null) return false;
+    if (launch && !extras) return false;
     sending.current = true;
     setPending(true);
     try {

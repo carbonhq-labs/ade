@@ -6,7 +6,7 @@ import { now } from "./store.mjs";
 import { leases } from "./leases.mjs";
 import { jobs } from "./jobs.mjs";
 
-export function machines(store, driver, models, configApi, { checkout, authSecret, clock = now, builds }) {
+export function machines(store, driver, models, configApi, { checkout, authSecret, clock = now, builds, pendingCompletion }) {
   const { one, all, run, atomic, allowed } = store;
   const busy = new Map();
   const testing = new Set();
@@ -110,7 +110,10 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       await run("UPDATE machines SET provider=? WHERE id=?", provider, m.id);
     };
     if (m.config) m.config.checkpoint = checkpoint(m);
-    const launch = () => driver.start(m, repo, m.deadline, credential(m), save, credential(m, "github"));
+    const launch = async () => {
+      await m.config?.checkpoint();
+      return driver.start(m, repo, m.deadline, credential(m), save, credential(m, "github"));
+    };
     try { return await launch(); }
     catch (error) {
       if (!error.restoreFailed || !m.config?.buildId || !m.config.restore || m.session) throw error;
@@ -154,6 +157,10 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       const projectRow = projectId ? await project(w.id, uid, field(projectId, "project")) : null;
       const details = projectRow && await one("SELECT * FROM project_details WHERE project=?", projectRow.id);
       requireThat(!details?.archived, "Restore this project before starting a machine.", 409);
+      if (fresh && projectRow) {
+        const { version } = await one("SELECT COALESCE(MAX(version),0) AS version FROM project_recipes WHERE project=?", projectRow.id);
+        requireThat((data.expectedSetup ?? 0) === version, "Project setup changed. Review it before starting.", 409);
+      }
       if (fresh && details) data = { ...data, size: data.size ?? details.size, branch: data.branch ?? details.branch };
       const id = fresh ? await create(w, uid, data) : field(data.id, "machine");
       const m = await access(w.id, uid, id);
@@ -192,26 +199,35 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         if (fresh && m.kind === "task") {
           m.beforeInitialSend = async session => {
             initialPrompt = await atomic(async () => {
-              await run("UPDATE machines SET session=? WHERE id=?", session, m.id);
+              const saved = await run("UPDATE machines SET session=? WHERE id=? AND state='starting'", session, m.id);
+              requireThat(saved.changes, "Startup cancelled.", 409);
               return lease.journal(m.id, m.prompt, session);
             });
             m.session = session;
           };
         }
+        if (!fresh && jobEnabled) m.beforeResume = async () => {
+          await work.reconcile(m);
+          delete m.beforeResume;
+        };
         const session = await provision(m, repo);
+        await m.beforeResume?.();
         if (!fresh) await lease.restoreQueue(m);
         await access(w.id, uid, m.id);
         if (driver.requiresModel) requireThat(await models.read(m.creator, m.modelProvider), "The provider was disconnected.", 409);
         requireThat(m.deadline > clock(), "Machine setup timed out.", 502);
         await atomic(async () => {
-          await run("UPDATE machines SET state='running',session=? WHERE id=?", session, m.id);
+          const completed = await run("UPDATE machines SET state='running',session=? WHERE id=? AND state='starting'", session, m.id);
+          requireThat(completed.changes, "Startup cancelled.", 409);
           if (m.project) await configApi.ready(m);
           if (initialPrompt) await lease.accepted(initialPrompt);
           await lease.touch(m.id);
         });
         return { id: m.id };
       } catch (error) {
-        await stop({ ...m, state: "starting" }, fresh && !initialPrompt, initialPrompt
+        const cancelled = (await one("SELECT state FROM machines WHERE id=?", m.id))?.state;
+        await stop({ ...m, state: "starting" }, cancelled === "deleting" || (fresh && !initialPrompt), cancelled === "stopping"
+          ? "Startup cancelled. Resume when ready." : initialPrompt
           ? "First message unconfirmed. Resume and check the conversation before resending."
           : "Could not resume this machine. Check its connections and try again.");
         throw error;
@@ -225,6 +241,18 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     const jobAction = ["jobStart", "jobList", "jobCancel"].includes(action);
     const ownerOnly = jobAction || ["delete", "keepAwake", "pending", "dismissPending", "machineSetup", "taskVariable"].includes(action) ||
       (action === "control" && ["permission", "answer"].includes(data.op));
+    if (action === "stop" || action === "delete") {
+      const m = await access(w.id, user.id, id, ownerOnly);
+      requireThat(m.kind !== "setup", "Machine unavailable.", 404);
+      if (m.state === "starting") {
+        const state = action === "delete" || !m.session ? "deleting" : "stopping";
+        const cancelled = await run("UPDATE machines SET state=? WHERE id=? AND state='starting'", state, id);
+        if (cancelled.changes) {
+          driver.forget?.(id);
+          return;
+        }
+      }
+    }
     async function perform() {
       const m = await access(w.id, user.id, id, ownerOnly);
       requireThat(m.state !== "deleted" && m.kind !== "setup", "Machine unavailable.", 404);
@@ -256,7 +284,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       } else if (action === "control") {
         requireThat(driver.control, "Conversation controls unavailable.", 409);
         result = await driver.control(m, data.task, data);
-        if (["cancelQueued", "steerQueued"].includes(data.op))
+        if (data.op === "cancelQueued" || (data.op === "steerQueued" && result.queued && !result.queued.some(q => q.id === data.messageId)))
           await run("DELETE FROM pending_prompts WHERE machine=? AND queued=?", id, data.messageId);
       } else if (action === "send") {
         const text = field(data.prompt, "message", 16000);
@@ -329,7 +357,9 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       if (!job && !pulse.working && !pulse.waiting && !(l.awake > at)) return "Service stopped. Resume to continue from disk.";
       return;
     }
-    return lease.heartbeat(m, l, pulse, job);
+    const pending = !pulse.working && !pulse.waiting && !job && await pendingCompletion?.(m.id);
+    if (pending && lost) l.activity = at;
+    return lease.heartbeat(m, l, pulse, job, pending);
   }
   async function maintain(id, shutdown) {
     const m = await one("SELECT * FROM machines WHERE id=?", id);
@@ -345,8 +375,10 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     }
     if (reason) await stop(m, false, reason);
   }
-  async function sweep(shutdown = false, periodic = false) {
-    const rows = await all("SELECT id FROM machines WHERE state NOT IN ('stopped','deleted')");
+  async function sweep(shutdown = false, periodic = false, scope = {}) {
+    const filters = ["workspace", "creator", "project", "modelProvider"].filter(key => scope[key] != null);
+    const rows = await all(`SELECT id FROM machines WHERE state NOT IN ('stopped','deleted')${
+      filters.map(key => ` AND "${key}"=?`).join("")}`, ...filters.map(key => scope[key]));
     await Promise.all(rows.map(({ id }) => {
       if (busy.has(id) && periodic) return;
       return exclusive(id, () => maintain(id, shutdown)).catch(() => console.error("Machine cleanup will retry", id));

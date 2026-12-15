@@ -52,16 +52,19 @@ function fixture() {
   const scope = { workspace: w.id, id: m.id };
   const named = { repo: project.repo, name: "Check", timeout: 3600 };
   const setup = { version: 3, commands: [named], variables: ["TOKEN"], repositories: [project.repo], logs: ["Initialize complete", "<script>refresh()</script>"] };
+  const base = { repo: project.repo, branch: "main", lazy: false, scripts: { initialize: "", refresh: "" }, startup: [], commands: [] };
+  const recipe = { version: 3, repositories: [base, { ...base, repo: "studio/api", lazy: true }] };
+  const schedules: object[] = [];
   let jobs: cloud.Job[] = [];
   const request = vi.spyOn(cloud, "request").mockImplementation(async (action, values) => {
-    if (action === "projectSetup") return { repositories: [{ repo: project.repo, lazy: false }, { repo: "studio/api", branch: "main", lazy: true }] };
+    if (action === "projectSetup") return recipe;
     if (action === "machineSetup") return setup;
     if (action === "taskVariable") return { ...setup, variables: values && "remove" in values ? [] : ["TOKEN", "TEST_KEY"] };
     if (action === "jobStart") jobs = [{ id: "job", state: "running", command: "Check", started: 100, deadline: 3700 }];
     if (action.startsWith("job")) return { jobs };
     if (action === "read") return { messages: [], working: false, tasks: [] };
     if (action === "pending") return { prompts: [] };
-    if (action === "scheduleList") return [];
+    if (action === "scheduleList") return schedules;
     return { id: "m" };
   });
   vi.spyOn(cloud, "loadOverview").mockResolvedValue(overview);
@@ -70,7 +73,7 @@ function fixture() {
   const machine = () => act(async () => root.render(<MachineControls workspace={w.id} m={m} overview={overview} />));
   const create = (kind: "task" | "atom") => act(async () => root.render(<Workspace w={w} overview={overview} plan={plan} launch={{ kind, repo: project.repo }}
     run={action => void action()} connect={vi.fn()} refresh={vi.fn()} />));
-  return { request, calls, machine, create, m, w, scope, setup, overview };
+  return { request, calls, machine, create, m, w, scope, setup, overview, recipe, schedules };
 }
 
 async function customize() {
@@ -87,7 +90,96 @@ async function customize() {
   await enter("Variable 1 value", "fixture value");
 }
 
-const extras = { project: "p", repositories: ["studio/api"], variables: { TEST_KEY: "fixture value" } };
+const extras = { project: "p", expectedSetup: 3, repositories: ["studio/api"], variables: { TEST_KEY: "fixture value" } };
+
+it("blocks a task while setup loads, after a failure and until shared setup consent", async () => {
+  const { create, request, calls, w, recipe } = fixture();
+  w.projects[0].creator = "member";
+  w.members.push({ id: "member", name: "Sam", email: "sam@example.test", owner: false });
+  recipe.repositories[0].scripts.initialize = "echo '<script>hello</script>'";
+  let reject!: (error: Error) => void;
+  request.mockReturnValueOnce(new Promise<never>((_, fail) => { reject = fail; }));
+  await create("task");
+  await enter("Task", "Build");
+  expect(button("Start task")!.disabled).toBe(true);
+  await act(async () => reject(new Error("Offline")));
+  expect(button("Start task")!.disabled).toBe(true);
+  await click("Retry");
+  expect(document.body.textContent).toContain("Owner: Sam (sam@example.test)");
+  expect(document.querySelector("pre")!.textContent).toBe(recipe.repositories[0].scripts.initialize);
+  expect(document.querySelector("script")).toBeNull();
+  expect(button("Start task")!.disabled).toBe(true);
+  await act(async () => document.querySelector("form")!.requestSubmit());
+  expect(calls("create")).toHaveLength(0);
+  await act(async () => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+  await click("Start task");
+  expect(calls("create")).toMatchObject([{ project: "p", expectedSetup: 3 }]);
+});
+
+it("never picks the first matching workspace project by slug", async () => {
+  const { w, create, calls } = fixture();
+  w.projects[1].repo = w.projects[0].repo.toUpperCase();
+  await create("task");
+  expect(calls("projectSetup")).toHaveLength(0);
+  let task!: ReturnType<typeof useComposerTask>;
+  function Composer() {
+    const project = { path: "/app", remote: "github.com/studio/app", name: "App", space: null, lastSelected: "", folders: [], pinned: false, icon: null, color: null };
+    task = useComposerTask({ projects: [project], path: project.path, branches: null, local: true, update: vi.fn(), error: vi.fn() });
+    return null;
+  }
+  await act(async () => root.render(<Composer />));
+  expect(task.project).toBeUndefined();
+  await act(async () => task.destination.pick("q"));
+  expect(task.project?.id).toBe("q");
+});
+
+it.each(["Pending", "Paused"])("reviews the live setup instead of enabling the %s schedule's old version", async state => {
+  const { schedules, recipe, calls } = fixture();
+  schedules.push({ id: "s", runner: "author", creator: "member", project: "p", state, atom: null, history: [], setupVersion: 1 });
+  recipe.repositories[1].lazy = false;
+  await act(async () => root.render(<SharedAutomations />));
+  await click("Workspace automations");
+  const label = state === "Pending" ? "Accept and use my connection" : "Resume";
+  expect(document.body.textContent).toContain("Scheduled setup v1");
+  expect(document.body.textContent).toContain("Setup v3");
+  expect(document.body.textContent).toContain("studio/api");
+  expect(button(label)!.disabled).toBe(true);
+  await act(async () => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+  await click(label);
+  expect(calls("scheduleEnable")).toEqual([{ workspace: "studio", id: "s", expectedSetup: 3 }]);
+});
+
+it("does not attach setup to an existing Atom or legacy schedule", async () => {
+  const { schedules, calls, overview } = fixture();
+  const job = { id: "s", runner: "author", creator: "member", project: "p", state: "Paused", atom: "m", history: [] };
+  schedules.push(job);
+  await act(async () => root.render(<SharedAutomations />));
+  await click("Workspace automations");
+  await click("Resume");
+  overview.projectSetup = false;
+  job.atom = "";
+  await act(async () => root.render(<SharedAutomations />));
+  await click("Resume");
+  expect(calls("projectSetup")).toEqual([]);
+  expect(calls("scheduleEnable")).toEqual(Array(2).fill({ workspace: "studio", id: "s" }));
+});
+
+it("requires new consent after the schedule's selected project changes", async () => {
+  const { calls, w, recipe } = fixture();
+  for (const p of w.projects) p.creator = "member";
+  await act(async () => root.render(<SharedAutomations copy={{ name: "Check builds", prompt: "Test the project" }} />));
+  await click("Share a copy");
+  await choose("Project", "App");
+  const approve = () => act(async () => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+  await approve();
+  expect(button("Create automation")!.disabled).toBe(false);
+  recipe.version = 0;
+  await choose("Project", "Other");
+  expect(button("Create automation")!.disabled).toBe(true);
+  await approve();
+  await click("Create automation");
+  expect(calls("scheduleCreate")).toMatchObject([{ project: "q", expectedSetup: 0 }]);
+});
 
 it.each(["task", "atom"] as const)("sends only opted-in checkouts and masked variables for a new %s", async kind => {
   const { create, calls } = fixture();
@@ -211,6 +303,9 @@ it.each([true, false])("only includes a project in automations targeting a fresh
   }
   await click("Create automation");
   expect(calls("scheduleCreate")).toHaveLength(1);
-  if (fresh) expect(calls("scheduleCreate")[0]).toMatchObject({ project: "p", atom: null });
-  else expect(calls("scheduleCreate")[0]).not.toHaveProperty("project");
+  if (fresh) expect(calls("scheduleCreate")[0]).toMatchObject({ project: "p", atom: null, expectedSetup: 3 });
+  else {
+    expect(calls("scheduleCreate")[0]).not.toHaveProperty("project");
+    expect(calls("scheduleCreate")[0]).not.toHaveProperty("expectedSetup");
+  }
 });

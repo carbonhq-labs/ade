@@ -33,7 +33,7 @@ export async function local(agent = new URL("fixture-agent.mjs", import.meta.url
       const home = root + "/" + m.id;
       const path = home + "/project";
       await mkdir(path, { recursive: true });
-      for (const file of m.config?.files ?? []) {
+      for (const file of m.session ? [] : m.config?.files ?? []) {
         const target = path + "/" + file.path;
         await mkdir(target.slice(0, target.lastIndexOf("/")), { recursive: true });
         await writeFile(target, Buffer.from(file.content, "base64"), { flag: "wx" });

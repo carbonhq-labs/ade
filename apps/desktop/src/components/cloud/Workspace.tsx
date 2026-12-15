@@ -2,6 +2,7 @@ import { WorkspaceProjects } from "./WorkspaceProjects";
 import { SharedTranscript } from "./SharedTranscript";
 import { MachineControls, clock, machineActivity } from "./MachineControls";
 import { MachineSetupLaunch, type LaunchSetup } from "./MachineSetupLaunch";
+import { uniqueProject, useSetupReview } from "./SetupReview";
 import { ChatControls, RecoveredPrompts, usePresence, type Control } from "./ChatControls";
 import { organization, organize, sizeAllowed } from "@/lib/taskOptions";
 import { ProjectEnvironment, type Panel } from "./ProjectEnvironment";
@@ -207,13 +208,15 @@ export default function Workspace({ w, overview, plan, launch, run, refresh, con
 function Create({ w, overview, launch, kind, close, submit }: Pick<Props, "w" | "overview" | "launch"> & {
   kind: string; close: () => void; submit: (data: object) => void;
 }) {
-  const [project, setProject] = useState(w.projects.find(p => !p.archived && p.repo === launch.repo)?.id ?? "");
+  const [project, setProject] = useState(() => uniqueProject(w.projects, launch.repo)?.id ?? "");
   const [size, setSize] = useState(w.projects.find(p => p.id === project)?.size ?? overview.sizes.find(s => sizeAllowed(w, s))?.id ?? "");
   const atom = kind === "atom";
   const [audience, setAudience] = useState(() => !atom && canPublish(overview) ? "private" : initialSharing(w));
   const selectedProject = w.projects.find(p => p.id === project && !p.archived);
   const checkout = !atom && audience === "private" && canPublish(overview) && selectedProject?.repo && selectedProject;
-  const withSetup = overview.projectSetup && selectedProject;
+  const withSetup = overview.projectSetup ? selectedProject : undefined;
+  const review = useSetupReview(w, withSetup, overview.user.id);
+  const blocked = !!project && (!selectedProject || (overview.projectSetup && review.expectedSetup === undefined));
   const choices = Object.entries(overview.agents).flatMap(([harness, ids]) => ids.filter(id => overview.connections.includes(id)).map(modelProvider => ({
     harness, modelProvider, value: harness + "/" + modelProvider,
     label: cloudProviders[harness as CloudProvider].name + (ids.length > 1 ? " · " + providers[modelProvider].label : ""),
@@ -223,7 +226,7 @@ function Create({ w, overview, launch, kind, close, submit }: Pick<Props, "w" | 
   const setup = useRef<LaunchSetup>(null);
   return <form className="grid gap-3" onSubmit={e => {
     e.preventDefault();
-    if (!selected) return;
+    if (!selected || blocked || (withSetup && !setup.current)) return;
     const extras = setup.current?.();
     if (extras !== null) submit({ kind, size, project, harness: selected.harness, modelProvider: selected.modelProvider, audience,
       ...Object.fromEntries(new FormData(e.currentTarget)), ...extras });
@@ -243,7 +246,7 @@ function Create({ w, overview, launch, kind, close, submit }: Pick<Props, "w" | 
     <SelectField label={atom ? "Atom access" : "Task access"} roundedMenu value={audience} onChange={setAudience} options={visibilityOptions} />
     {atom && audience === "workspace" && <p>Workspace members with project access can direct this Atom and use your model budget.</p>}
     {!overview.local && <SelectField label="Agent" value={agent} options={choices} onChange={setAgent} />}
-    {withSetup && <MachineSetupLaunch key={`${overview.user.id}:${w.id}:${project}:${withSetup.setupVersion}`} ref={setup} w={w} project={project} atom={atom}
+    {withSetup && <MachineSetupLaunch key={`${overview.user.id}:${w.id}:${project}:${withSetup.setupVersion}`} ref={setup} w={w} setup={review} atom={atom}
       weight={overview.sizes.find(s => s.id === size)?.weight} simulated={overview.local || overview.demo} />}
     {!selected && <p role="alert">This connection is no longer available. Choose another agent.</p>}
     <p className="text-xs text-muted-foreground">{withSetup ? (!atom && audience !== "private" && !overview.local && !overview.demo &&
@@ -252,7 +255,7 @@ function Create({ w, overview, launch, kind, close, submit }: Pick<Props, "w" | 
         "Machines stop when idle or when the allowance runs out." : "Machines stop after 30 minutes or when the allowance runs out."}</p>
     <div className="flex justify-end gap-2">
       <Button type="button" variant="ghost" onClick={close}>Cancel</Button>
-      <Button disabled={!selected}>{atom ? (audience === "workspace" ? "Create shared Atom" : "Create private Atom") : "Start task"}</Button>
+      <Button disabled={!selected || blocked}>{atom ? (audience === "workspace" ? "Create shared Atom" : "Create private Atom") : "Start task"}</Button>
     </div>
   </form>;
 }
