@@ -107,7 +107,7 @@ export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = c
   async function connect(m, vm, credential, deadline, startup) {
     disconnect(m.id);
     const clone = startup?.repo && !m.session ? { repo: startup.repo, credential: startup.github, token: secret() } : null;
-    const gateway = await proxy(credential, deadline, forward, m.modelProvider, clone, m.gatewayToken);
+    const gateway = await proxy(credential, deadline, forward, m.modelProvider, clone, m.gatewayToken, m.kind === "review");
     const conn = { gateway, home, deadline };
     connections.set(m.id, conn);
     try {
@@ -248,7 +248,7 @@ print(json.dumps([int(p) for p in sys.argv[1:] if missing(p)]))`;
     }
   }
   return {
-    start, stop, reconnect, connected, providerInfo, requiresModel: true, verify: verifyProvider, setup: true,
+    start, stop, reconnect, connected, providerInfo, requiresModel: true, verify: verifyProvider, setup: true, reviewCheckout: true,
     inspect: (m, data) => ["desktop", "browser"].includes(data.op)
       ? screen(boat, machineId(m), data) : inspect(boat, machineId(m), data),
     previewPort: (m, port) => ports.port(m, port),

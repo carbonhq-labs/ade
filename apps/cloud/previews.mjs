@@ -40,7 +40,7 @@ export function previews({ domain, url, store, fleet, driver, environment }) {
     const owner = !["previewList", "previewOpen"].includes(action);
     const m = await fleet.access(w.id, user.id, field(data.id, "machine"), owner);
     if (action !== "previewRevoke") await fleet.requireSettled(m.id);
-    requireThat(m.project && m.kind !== "setup" && !["deleting","deleted"].includes(m.state), "No project machine.", 404);
+    requireThat(m.project && ["atom","task"].includes(m.kind) && !["deleting","deleted"].includes(m.state), "No project machine.", 404);
     if (action === "previewList") {
       const rows = await store.all("SELECT * FROM port_previews WHERE machine=? ORDER BY port", m.id);
       return rows.filter(p => p.shared || m.creator === user.id).map(p =>

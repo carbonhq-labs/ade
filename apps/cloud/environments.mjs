@@ -56,7 +56,12 @@ export function environments(store, personal, recipes, builds, driver) {
       await store.access(m.workspace, m.creator, false, true);
       const previous = await status(m.id);
       let pin, config;
-      if (!fresh && !previous) {
+      if (m.kind === "review") {
+        requireThat(review && fresh && p.repo, "Review machines are disposable.", 409);
+        pin = { version: data.expectedSetup ?? 0, review: true, servers: [], variables: {}, expiry: {},
+          repositories: [{ repo: p.repo, branch: "", lazy: false, startup: [], commands: [] }] };
+        config = { servers: [], variables: {} };
+      } else if (!fresh && !previous) {
         pin = {
           version: 0, legacy: true, servers: [], variables: {}, expiry: {},
           repositories: [{ repo: p.repo, branch: "", lazy: false, startup: [], commands: [] }],
