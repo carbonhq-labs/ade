@@ -340,6 +340,82 @@ pub async fn open_in_app(app_path: String, path: String, line: Option<u32>) -> R
     }
 }
 
+/// An update replaces the bundle while its independently launched helper can still own global shortcuts.
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+pub(crate) fn retire_legacy_companion() {
+    use objc2_app_kit::NSRunningApplication;
+    use objc2_foundation::NSString;
+
+    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(contents) = exe.parent().and_then(Path::parent) else { return };
+    if !contents.ends_with("Contents") {
+        return;
+    }
+    let helper = contents.join("Helpers/Carbon Island.app");
+    let id = NSString::from_str("com.yogesh.carbon.island");
+    for app in NSRunningApplication::runningApplicationsWithBundleIdentifier(&id).to_vec() {
+        if app.bundleURL().and_then(|url| url.to_file_path()).as_ref() == Some(&helper) {
+            app.terminate();
+        }
+    }
+}
+
+/// The GTK helper survives its parent and can be relaunched by a desktop shortcut.
+#[cfg(all(feature = "desktop", target_os = "linux"))]
+pub(crate) fn retire_legacy_companion() {
+    tauri::async_runtime::spawn(async {
+        if let Ok(home) = crate::store::get_home_app_dir().await {
+            retire_gtk_helper(&home).await;
+        }
+    });
+}
+
+#[cfg(all(feature = "desktop", any(target_os = "linux", all(test, unix))))]
+async fn retire_gtk_helper(home: &std::path::Path) {
+    use sha2::{Digest, Sha256};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let quit = async {
+        let mut socket = tokio::net::UnixStream::connect(home.join("island.sock")).await?;
+        socket.write_all(b"quit").await?;
+        // The old helper discards the command if it cannot send its acknowledgement.
+        socket.read_exact(&mut [0; 2]).await
+    };
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), quit).await;
+
+    // Only remove the exact launcher extracted by the previous release.
+    let script = home.join("island-linux.py");
+    let Ok(meta) = tokio::fs::symlink_metadata(&script).await else { return };
+    if meta.is_file() && meta.len() == 53038 {
+        let Ok(bytes) = tokio::fs::read(&script).await else { return };
+        let hash: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+        if hash == "f642ce1ab36b0461e52375efcd4f11f730d1a18f25f8dcb74992fc29b461e5cd" {
+            let _ = tokio::fs::remove_file(script).await;
+        }
+    }
+}
+
+#[cfg(all(test, feature = "desktop", unix))]
+#[tokio::test]
+async fn retires_the_old_helper_and_preserves_modified_launchers() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let script = home.join("island-linux.py");
+    std::fs::write(&script, vec![0; 53038]).unwrap();
+    let listener = tokio::net::UnixListener::bind(home.join("island.sock")).unwrap();
+    let helper = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut command = [0; 4];
+        socket.read_exact(&mut command).await.unwrap();
+        assert_eq!(&command, b"quit");
+        socket.write_all(b"ok").await.unwrap();
+    };
+    tokio::join!(retire_gtk_helper(home), helper);
+    assert!(script.exists());
+}
+
 /// Terminal.app, and never the terminal the reader picked in the panel beside
 /// this.
 ///

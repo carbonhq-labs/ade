@@ -1039,6 +1039,8 @@ pub fn run() {
             trackpad::watch(app.handle());
             #[cfg(unix)]
             cli::install();
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            apps::retire_legacy_companion();
             // Dictations kept past a failure. Pruning on write alone left the
             // last one on disk forever, since nothing else sweeps them and a
             // reader who gives up after one failure writes no more.
