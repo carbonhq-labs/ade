@@ -94,7 +94,8 @@ async function fixture(t, options = {}) {
         method: body ? "POST" : "GET", headers: { host, origin, cookie: cookie ?? "", authorization: "ignored" } }, res => {
         let text = "";
         res.on("data", chunk => { text += chunk; });
-        res.on("end", () => resolve({ text, status: res.statusCode, cookie: res.headers["set-cookie"]?.[0].split(";")[0] }));
+        res.on("end", () => resolve({ text, status: res.statusCode, policy: res.headers["referrer-policy"],
+          cookie: res.headers["set-cookie"]?.[0].split(";")[0] }));
       });
       req.on("error", reject);
       req.end(body);
@@ -108,8 +109,16 @@ async function fixture(t, options = {}) {
     assert.equal((await browse(link.url, null, ticket)).status, 401);
     return result.cookie;
   }
-  return { owner, guest, calls, browse, open, driver, store, workspace, id, project };
+  return { owner, guest, calls, browse, open, driver, store, workspace, id, project, fleet: app.fleet };
 }
+
+test("app responses preserve the origin for same-origin form posts", async t => {
+  const { owner, open, browse } = await fixture(t);
+  await owner.call("previewCreate", { port: 4000 });
+  const [link] = await owner.call("previewList");
+  const cookie = await open(owner, link);
+  assert.equal((await browse(link.url, cookie)).policy, "same-origin");
+});
 
 test("stable links require a current session and both grants, survive wake and revoke immediately", async t => {
   const { owner, guest, calls, browse, open, project, store } = await fixture(t);
@@ -176,6 +185,104 @@ test("only owners inspect and only private settled tasks accept verified handoff
   assert.equal((await owner.call("handoffHistory", { session: "first" })).messages[0].text, "first");
   await owner.call("handoffHistory", { session: "elsewhere" }, 404);
   assert.equal((await owner.call("read")).messages[0].text, "second");
+});
+
+test("a share racing an inbound checkpoint cannot expose the restored checkout", async t => {
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const { owner, guest } = await fixture(t, {
+    async restore() {
+      entered.resolve();
+      await release.promise;
+      return "second";
+    },
+  });
+  const moving = owner.call("handoffRestore", { expectedSession: "first", checkpoint });
+  await entered.promise;
+  try {
+    await owner.call("share", { audience: "workspace", users: [] }, 409);
+  } finally {
+    release.resolve();
+    await moving;
+  }
+  await guest.call("read", {}, 403);
+  assert.equal((await owner.call("read")).messages[0].text, "second");
+});
+
+test("lost restore acknowledgement freezes access until the installed session is reconciled once", async t => {
+  let installed;
+  let attempts = 0;
+  const { owner, open, browse, store, driver, id } = await fixture(t, {
+    async restore(m, data, operation) {
+      attempts++;
+      installed = operation;
+      throw new Error("lost reply");
+    },
+    async outcome() { throw new Error("disconnected"); },
+  });
+  await owner.call("previewCreate", { port: 3000 });
+  const [link] = await owner.call("previewList");
+  const cookie = await open(owner, link);
+  const restore = { expectedSession: "first", checkpoint };
+  await owner.call("handoffRestore", restore, 409);
+  assert.equal((await store.one("SELECT operation FROM pending_handoffs WHERE machine=?", id)).operation, installed);
+  await owner.call("share", { audience: "workspace", users: [] }, 409);
+  await owner.call("send", { prompt: "Not yet" }, 409);
+  await owner.call("machineInspect", { op: "input" }, 409);
+  await owner.call("handoffRestore", restore, 409);
+  assert.equal((await browse(link.url, cookie)).status, 409);
+  await owner.call("read", {}, 409);
+  driver.outcome = async (m, operation) => operation === installed;
+  assert.equal((await owner.call("read")).messages[0].text, installed);
+  assert.equal((await owner.call("read")).messages[0].text, installed);
+  assert.equal(attempts, 1);
+  assert.deepEqual(await owner.call("previewList"), []);
+  assert.deepEqual((await owner.call("handoffHistory")).sessions.map(row => row.session), ["first"]);
+});
+
+test("a confirmed uninstalled handoff unlocks the original task without retrying", async t => {
+  const { owner } = await fixture(t, {
+    async restore() { throw new Error("disconnected"); },
+    async outcome() { return false; },
+  });
+  await owner.call("handoffRestore", { expectedSession: "first", checkpoint }, 409);
+  assert.equal((await owner.call("read")).messages[0].text, "first");
+  await owner.call("share", { audience: "workspace", users: [] });
+});
+
+test("terminal reads alone never extend a paid lease and pi cannot accept manual handoffs", async t => {
+  const { owner, store, id } = await fixture(t);
+  const earlier = now() - 40;
+  await store.run("UPDATE machine_leases SET activity=? WHERE machine=?", earlier, id);
+  await owner.call("machineInspect", { op: "read" });
+  assert.equal((await store.one("SELECT activity FROM machine_leases WHERE machine=?", id)).activity, earlier);
+  await store.run("UPDATE machines SET harness='pi' WHERE id=?", id);
+  await owner.call("handoffCapture", {}, 409);
+  await owner.call("handoffRestore", { expectedSession: "first", checkpoint: { ...checkpoint, harness: "pi" } }, 409);
+});
+
+test("a preview request during a slow idle check keeps the machine awake", async t => {
+  const { owner, open, browse, store, fleet, driver, id } = await fixture(t);
+  await owner.call("previewCreate", { port: 3000 });
+  const [link] = await owner.call("previewList");
+  const cookie = await open(owner, link);
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  driver.pulse = async () => {
+    entered.resolve();
+    await release.promise;
+    return {};
+  };
+  await store.run("UPDATE machine_leases SET activity=?,heartbeat=? WHERE machine=?", now() - 150, now() - 20, id);
+  const checking = fleet.sweep(false, true);
+  await entered.promise;
+  try {
+    assert.equal((await browse(link.url, cookie)).status, 200);
+  } finally {
+    release.resolve();
+    await checking;
+  }
+  assert.equal((await store.one("SELECT state FROM machines WHERE id=?", id)).state, "running");
 });
 
 test("public preview never exposes managed machine tools", async t => {

@@ -154,15 +154,16 @@ export function leases(store, driver, authSecret, clock = now) {
     const at = clock();
     const active = !!pulse.working || !!pulse.waiting;
     const since = active ? l.active_since ?? at : null;
-    const activity = active || job || l.working || l.waiting || l.job ? at : l.activity;
+    const observed = active || job || l.working || l.waiting || l.job ? at : l.activity;
     if (Array.isArray(pulse.queued)) {
       const live = new Set(pulse.queued.map(q => q.id));
       for (const row of await all("SELECT id,queued FROM pending_prompts WHERE machine=? AND state='queued'", m.id)) {
         if (!live.has(row.queued)) await run("DELETE FROM pending_prompts WHERE id=?", row.id);
       }
     }
-    await run(`UPDATE machine_leases SET heartbeat=?,activity=?,active_since=?,working=?,waiting=?,job=?,reason=NULL WHERE machine=?`,
-      at, activity, since, Number(!!pulse.working), Number(!!pulse.waiting), Number(job), m.id);
+    const { activity } = await one(`UPDATE machine_leases SET heartbeat=?,activity=CASE WHEN activity>? THEN activity ELSE ? END,
+      active_since=?,working=?,waiting=?,job=?,reason=NULL WHERE machine=? RETURNING activity`,
+      at, observed, observed, since, Number(!!pulse.working), Number(!!pulse.waiting), Number(job), m.id);
     if (active && at - since >= 6 * hour) return "The agent reached the six-hour limit. Review the conversation before continuing.";
     if (!active && !job && !(l.awake > at) && at - activity >= idleSeconds) {
       if (!pendingCompletion) return "Asleep after two minutes of inactivity.";

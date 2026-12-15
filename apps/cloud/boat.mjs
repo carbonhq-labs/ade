@@ -253,8 +253,13 @@ print(json.dumps([int(p) for p in sys.argv[1:] if missing(p)]))`;
       ? screen(boat, machineId(m), data) : inspect(boat, machineId(m), data),
     previewPort: (m, port) => ports.port(m, port),
     capture: m => api.rpc(connections.get(m.id), "managed_capture", { sessionId: m.session }),
-    restore: async (m, checkpoint) => (await api.rpc(connections.get(m.id), "managed_restore",
-      { cwd: home + "/project", checkpoint, inPlace: true })).sessionId,
+    async restore(m, checkpoint, operation) {
+      const session = await api.rpc(connections.get(m.id), "managed_install", { cwd: home + "/project", checkpoint, operation });
+      requireThat(session === operation, "Couldn’t confirm the handoff.", 502);
+      return session;
+    },
+    outcome: async (m, operation) => api.rpc(connections.get(m.id), "managed_outcome", { operation }),
+    history: (m, before) => api.history(connections.get(m.id), m, before),
     checkSnapshots: async () => (await availableFleet(boat)).savedSnapshots,
     async removeSnapshot(name) {
       requireThat(typeof name === "string" && /^[a-z0-9][a-z0-9_-]*$/i.test(name), "Invalid snapshot name.");

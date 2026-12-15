@@ -4,6 +4,7 @@ import FileIcon from "@/components/FileIcon";
 import { Button } from "@/components/ui/button";
 import { formatBytes } from "@/lib/format";
 import { request } from "@/lib/workspaceCloud";
+import { usePresence } from "./ChatControls";
 
 type Machine = { workspace: string; id: string };
 type Entry = { name: string; directory: boolean; size: number };
@@ -122,22 +123,28 @@ function Diff({ text }: { text: string }) {
 
 function Shell({ workspace, id, reconnect }: Machine & { reconnect: () => void }) {
   const host = useRef<HTMLDivElement>(null);
-  const [status, setStatus] = useState<"connecting" | "ready" | "closing" | "closed">("connecting");
+  const [status, setStatus] = useState<"connecting" | "ready" | "exited" | "closing" | "closed">("connecting");
   const [error, setError] = useState("");
   const [truncated, setTruncated] = useState(false);
   const end = useRef<() => void>(null);
+  usePresence(host, workspace, id, status === "ready" && !error, true);
 
   useEffect(() => {
     let live = true;
     const focus = document.activeElement;
+    const polling = new AbortController();
     let timer: number;
     let dispose: (() => void) | undefined;
-    function stop() {
+    function detach() {
       live = false;
+      polling.abort();
       clearTimeout(timer);
+      end.current = null;
+    }
+    function stop() {
+      detach();
       dispose?.();
       dispose = undefined;
-      end.current = null;
     }
     function fail(e: Error) {
       if (!live) return;
@@ -172,36 +179,43 @@ function Shell({ workspace, id, reconnect }: Machine & { reconnect: () => void }
       const scope = { workspace, id, terminal: first.id };
       let offset = 0;
       let reading = false;
+      const active = () => document.hasFocus() && !document.hidden;
       function schedule(ms: number) {
-        if (!live || reading) return;
         clearTimeout(timer);
+        if (!live || reading || !active()) return;
         timer = window.setTimeout(() => void read().catch(fail), ms);
       }
       async function read(frame?: Frame) {
-        if (!frame && document.hidden) return schedule(1000);
+        if (!frame && !active()) return;
         reading = true;
         frame ??= await request<Frame>("machineInspect", { ...scope, op: "read", offset });
         if (!live) return;
         if (frame.id !== scope.terminal) throw new Error("Terminal disconnected.");
-        if (frame.closed) {
-          stop();
-          setStatus("closed");
-          return;
-        }
         if (frame.truncated) {
           term.reset();
           setTruncated(true);
+        }
+        if (frame.closed) {
+          detach();
+          term.options.disableStdin = true;
+          term.options.cursorBlink = false;
+          setStatus("exited");
         }
         if (frame.output) {
           const bytes = Uint8Array.from(atob(frame.output), c => c.charCodeAt(0));
           await new Promise<void>(done => term.write(bytes, done));
         }
+        if (!live) return;
         offset = frame.offset;
         reading = false;
         schedule(frame.output ? 100 : 650);
       }
       await read(first);
       if (!live) return;
+      const sync = () => schedule(0);
+      window.addEventListener("focus", sync, { signal: polling.signal });
+      window.addEventListener("blur", sync, { signal: polling.signal });
+      document.addEventListener("visibilitychange", sync, { signal: polling.signal });
       let pending = "";
       let writing = false;
       async function input(data: string) {
@@ -252,8 +266,11 @@ function Shell({ workspace, id, reconnect }: Machine & { reconnect: () => void }
   if (status === "closing") return <p role="status" className="p-3 text-muted-foreground">Closing shell…</p>;
   return <>
     <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-1 text-xs text-muted-foreground">
-      <span role="status">{status === "connecting" ? "Connecting…" : truncated ? "Earlier output was truncated." : "Switching views leaves the shell open."}</span>
-      <Button type="button" size="xs" variant="ghost" disabled={status !== "ready"} onClick={() => end.current?.()}>Close shell</Button>
+      <span role="status">{status === "connecting" ? "Connecting…" : status === "exited" ? "Shell closed."
+        : truncated ? "Earlier output was truncated." : "Switching views leaves the shell open."}</span>
+      {status === "exited"
+        ? <Button type="button" size="xs" variant="ghost" onClick={reconnect}>Open shell</Button>
+        : <Button type="button" size="xs" variant="ghost" disabled={status !== "ready"} onClick={() => end.current?.()}>Close shell</Button>}
     </div>
     <div className="h-[clamp(12rem,36dvh,22rem)] p-2">
       <div ref={host} onKeyDown={e => { if (!e.metaKey) e.stopPropagation(); }}

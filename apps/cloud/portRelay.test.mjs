@@ -174,6 +174,27 @@ test("a stalled upload never reaches the app and releases the client connection"
   await once(response, "end");
 });
 
+test("a preview write revoked while the upload is buffered never reaches the application", async t => {
+  let calls = 0;
+  const local = await listen(t, (_, res) => { calls++; res.end(); });
+  const started = Promise.withResolvers();
+  let allowed = true;
+  const port = await listen(t, async (req, res) => {
+    req.once("data", started.resolve);
+    try { await relay(req, res, local, async () => allowed); }
+    catch (error) { res.writeHead(error.status).end(); }
+  });
+  const client = request({ host, port, method: "POST" });
+  client.write("part");
+  await started.promise;
+  allowed = false;
+  client.end("two");
+  const [response] = await once(client, "response");
+  response.resume();
+  assert.equal(response.statusCode, 403);
+  assert.equal(calls, 0);
+});
+
 function child() {
   return Object.assign(new EventEmitter(), {
     exitCode: null,

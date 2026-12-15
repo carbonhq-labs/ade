@@ -39,6 +39,7 @@ export function previews({ domain, url, store, fleet, driver, environment }) {
   async function dispatch(action, w, user, data, session) {
     const owner = !["previewList", "previewOpen"].includes(action);
     const m = await fleet.access(w.id, user.id, field(data.id, "machine"), owner);
+    if (action !== "previewRevoke") await fleet.requireSettled(m.id);
     requireThat(m.project && m.kind !== "setup" && !["deleting","deleted"].includes(m.state), "No project machine.", 404);
     if (action === "previewList") {
       const rows = await store.all("SELECT * FROM port_previews WHERE machine=? ORDER BY port", m.id);
@@ -109,6 +110,7 @@ export function previews({ domain, url, store, fleet, driver, environment }) {
         const p = await store.one("SELECT * FROM port_previews WHERE id=?", id);
         requireThat(p, "Preview revoked.", 403);
         const m = await fleet.access(t.workspace, t.uid, p.machine, !p.shared);
+        await fleet.requireSettled(m.id);
         running(m);
         requireThat(!await environment.invalid(m.id), "Resume to reload this environment.", 409);
         return { m, port: p.port };
@@ -123,6 +125,7 @@ export function previews({ domain, url, store, fleet, driver, environment }) {
       const local = await driver.previewPort(m, port);
       await authorize();
       await fleet.touch(m.id);
+      res.setHeader("Referrer-Policy", "same-origin");
       await relay(req, res, local, authorize);
     } catch (e) {
       if (res.headersSent) return res.destroy();

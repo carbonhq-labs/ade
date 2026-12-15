@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -81,4 +82,43 @@ test("two real Carbon servers continue a task both ways without changing a dirty
   assert.equal(await readFile(join(source, "code.txt"), "utf8"), "modified\n");
   assert.equal(result.events[0].payload.text, m.name);
   assert.equal(result.events.length, 2);
+});
+
+test("a managed install can be confirmed after losing its reply without replaying worktree setup", async t => {
+  const home = await mkdtemp(join(tmpdir(), "cloud-install-"));
+  const cwd = join(home, "project");
+  await mkdir(cwd);
+  const git = (...args) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+  git("init", "-q");
+  await writeFile(join(cwd, "carbon.json"), JSON.stringify({ worktree: { setup: "touch unexpected" } }));
+  git("add", ".");
+  git("commit", "-qm", "Initial fixture");
+  const conn = await serve(t, home);
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await rpc(conn, "add_project", { path: cwd });
+  const checkpoint = {
+    head: git("rev-parse", "HEAD"), changes: [{ path: "new.txt", original: null, content: "b2s=" }],
+    title: "Test", harness: "claude_code", model: "opus", effort: null, fast: false,
+    history: [{ id: randomUUID(), sessionId: randomUUID(), harness: "claude_code", seq: 1, ts: new Date().toISOString(),
+      payload: { type: "user_message", text: "previous" } }],
+  };
+  const check = operation => rpc(conn, "managed_outcome", { operation });
+  const install = operation => rpc(conn, "managed_install", { operation, cwd, checkpoint });
+  const late = randomUUID();
+  assert.equal(await check(late), false);
+  await assert.rejects(install(late), { status: 409 });
+  const operation = randomUUID();
+  assert.equal(await install(operation), operation);
+  assert.equal(await check(operation), true);
+  await assert.rejects(install(operation), { status: 409 });
+  const machine = { session: operation, kind: "task", harness: "claude_code" };
+  let log = await chat(conn, machine, "next");
+  for (let i = 0; i < 100 && (log.working || !log.lastTurn); i++) {
+    await wait(80);
+    log = await chat(conn, machine);
+  }
+  assert.equal(log.lastTurn, "success");
+  assert.deepEqual(log.messages.filter(m => m.role === "user").map(m => m.text), ["previous", "next"]);
+  assert.equal(await readFile(join(cwd, "new.txt"), "utf8"), "ok");
+  await assert.rejects(readFile(join(cwd, "unexpected")), { code: "ENOENT" });
 });

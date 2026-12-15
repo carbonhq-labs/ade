@@ -146,6 +146,57 @@ it("streams bytes at the server offset, forwards Ctrl-C and resizes and closes o
   expect(request).toHaveBeenLastCalledWith("machineInspect", { ...shell, op: "close" });
 });
 
+it("polls only while focused and visible, resuming once at the last offset", async () => {
+  vi.useFakeTimers();
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const request = vi.spyOn(cloud, "request").mockResolvedValueOnce(frame)
+    .mockResolvedValueOnce({ ...frame, output: btoa("hello\r\n"), offset: 9 })
+    .mockResolvedValue({ ...frame, output: "", offset: 9 });
+  await openShell();
+  focus.mockReturnValue(false);
+  window.dispatchEvent(new Event("blur"));
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(request).toHaveBeenCalledTimes(1);
+  focus.mockReturnValue(true);
+  window.dispatchEvent(new Event("focus"));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(request).toHaveBeenLastCalledWith("machineInspect", { ...shell, op: "read", offset: 2 });
+  hidden.mockReturnValue(true);
+  document.dispatchEvent(new Event("visibilitychange"));
+  window.dispatchEvent(new Event("focus"));
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(request).toHaveBeenCalledTimes(2);
+  hidden.mockReturnValue(false);
+  document.dispatchEvent(new Event("visibilitychange"));
+  window.dispatchEvent(new Event("focus"));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenLastCalledWith("machineInspect", { ...shell, op: "read", offset: 9 });
+});
+
+it("keeps the final bytes and read-only scrollback after exit until a new shell opens", async () => {
+  vi.useFakeTimers();
+  const request = vi.spyOn(cloud, "request").mockResolvedValueOnce(frame)
+    .mockResolvedValueOnce({ ...frame, output: btoa("logout\r\n"), offset: 10, closed: true })
+    .mockResolvedValueOnce({ ...frame, id: "next" });
+  await openShell();
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  expect(document.body.textContent).toContain("$ logout");
+  expect(document.body.textContent).toContain("Shell closed.");
+  expect(button("Close shell")).toBeUndefined();
+  expect(term.dispose).not.toHaveBeenCalled();
+  term.input("x");
+  term.resize({ cols: 81, rows: 24 });
+  window.dispatchEvent(new Event("focus"));
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(request).toHaveBeenCalledTimes(2);
+  await openShell("Open shell");
+  expect(request).toHaveBeenLastCalledWith("machineInspect", { ...scope, op: "open", cols: 80, rows: 24 });
+  expect(document.body.textContent).not.toContain("logout");
+  expect(term.dispose).toHaveBeenCalledOnce();
+});
+
 it("stops polling and clears the terminal on losing access; reconnect uses a new open", async () => {
   vi.useFakeTimers();
   const request = vi.spyOn(cloud, "request").mockResolvedValueOnce(frame)

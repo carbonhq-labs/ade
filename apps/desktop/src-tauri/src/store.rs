@@ -1268,6 +1268,10 @@ impl SessionIndexItem {
         self.handoff_pending && self.thread_id.is_none()
     }
 
+    pub(crate) fn needs_worktree_setup(&self) -> bool {
+        self.worktree_name.is_some() && self.needs_checkout_setup()
+    }
+
     pub(crate) fn native_id(&self) -> &str {
         self.thread_id.as_deref().unwrap_or(&self.session_id)
     }
@@ -3608,6 +3612,18 @@ mod tests {
         .unwrap();
         item.effort = effort;
         item
+    }
+
+    #[test]
+    fn only_a_handoff_into_a_new_worktree_runs_setup() {
+        let mut item = item_on(None);
+        item.handoff_pending = true;
+        assert!(item.needs_checkout_setup());
+        assert!(!item.needs_worktree_setup());
+        item.worktree_name = Some("move-test".into());
+        assert!(item.needs_worktree_setup());
+        item.thread_id = Some("started".into());
+        assert!(!item.needs_worktree_setup());
     }
 
     #[test]

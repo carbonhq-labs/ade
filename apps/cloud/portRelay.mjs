@@ -103,31 +103,29 @@ function location(req, value) {
   throw new Refusal(502, "The preview redirected outside its address.");
 }
 
-async function exchange(req, port, signal) {
+async function exchange(req, port, signal, authorize) {
   const { method, url: path } = req;
   const headers = select(req.headers, ["accept", "accept-language", "content-type", "range"]);
   headers["accept-encoding"] = "identity";
+  const upload = await read(req, 1024 * 1024, 413);
+  if (method === "HEAD" || method === "GET") requireThat(!upload.length, "Unexpected preview request body.");
+  else requireThat(await authorize() !== false, "Preview access denied.", 403);
+  signal.throwIfAborted();
+  headers["content-length"] = upload.length;
   const { promise, resolve, reject } = Promise.withResolvers();
   const out = request({ host: loopback, port, method, path, headers, signal, agent: false }, resolve);
   out.on("error", reject);
   out.once("upgrade", (_, socket) => { socket.destroy(); reject(unavailable()); });
-  const send = read(req, 1024 * 1024, 413).then(body => {
-    signal.throwIfAborted();
-    requireThat(!body.length || (method !== "HEAD" && method !== "GET"), "Unexpected preview request body.");
-    out.setHeader("content-length", body.length);
-    out.end(body);
-  });
-  const receive = promise.then(async response => {
-    const status = response.statusCode;
-    const encoding = response.headers["content-encoding"]?.toLowerCase();
-    requireThat(status >= 200 && status < 600 && (!encoding || encoding === "identity"), "Invalid preview response.", 502);
-    const fields = select(response.headers, ["content-type", "content-language", "content-range", "accept-ranges", "location"]);
-    if (fields.location) fields.location = location(req, fields.location);
-    const body = await read(response, 8 * 1024 * 1024, 502);
-    if (method !== "HEAD" && status !== 204 && status !== 304) fields["content-length"] = body.length;
-    return { status, fields, body };
-  });
-  return (await Promise.all([send, receive]))[1];
+  out.end(upload);
+  const response = await promise;
+  const status = response.statusCode;
+  const encoding = response.headers["content-encoding"]?.toLowerCase();
+  requireThat(status >= 200 && status < 600 && (!encoding || encoding === "identity"), "Invalid preview response.", 502);
+  const fields = select(response.headers, ["content-type", "content-language", "content-range", "accept-ranges", "location"]);
+  if (fields.location) fields.location = location(req, fields.location);
+  const body = await read(response, 8 * 1024 * 1024, 502);
+  if (method !== "HEAD" && status !== 204 && status !== 304) fields["content-length"] = body.length;
+  return { status, fields, body };
 }
 
 let active = 0;
@@ -151,7 +149,7 @@ export async function relay(req, res, localPort, authorize) {
   }, 15_000);
   const stopped = once(controller.signal, "abort").then(() => { throw unavailable(); });
   try {
-    const { status, fields, body } = await Promise.race([exchange(req, localPort, controller.signal), stopped]);
+    const { status, fields, body } = await Promise.race([exchange(req, localPort, controller.signal, authorize), stopped]);
     const allowed = await Promise.race([authorize(), stopped]);
     requireThat(allowed !== false, "Preview access denied.", 403);
     res.writeHead(status, {
@@ -160,7 +158,7 @@ export async function relay(req, res, localPort, authorize) {
       "content-security-policy": "worker-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
       "cross-origin-opener-policy": "same-origin",
       "cross-origin-resource-policy": "same-origin",
-      "referrer-policy": "no-referrer",
+      "referrer-policy": res.getHeader("Referrer-Policy") ?? "no-referrer",
       "x-content-type-options": "nosniff",
     }).end(body);
     await finished(res, { cleanup: true });

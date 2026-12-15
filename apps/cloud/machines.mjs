@@ -5,11 +5,12 @@ import { agents } from "./connections.mjs";
 import { now } from "./store.mjs";
 import { leases } from "./leases.mjs";
 import { jobs } from "./jobs.mjs";
-import { checkPort, handoff } from "./machineTools.mjs";
+import { checkPort, handoff, pendingHandoff, reconcileHandoff } from "./machineTools.mjs";
 
 export function machines(store, driver, models, configApi, { checkout, authSecret, clock = now, builds, pendingCompletion, tools, pauseDelivery }) {
   const { one, all, run, atomic, allowed } = store;
   const busy = new Map();
+  const changingAccess = new Set();
   const testing = new Set();
   const lease = leases(store, driver, authSecret, clock);
   const work = jobs(store, driver, authSecret, clock);
@@ -71,6 +72,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       if (tools) {
         await run("DELETE FROM port_previews WHERE machine=?", m.id);
         await run("DELETE FROM previous_sessions WHERE machine=?", m.id);
+        await run("DELETE FROM pending_handoffs WHERE machine=?", m.id);
       }
       if (m.project) await configApi.remove(m);
       await run("DELETE FROM task_delivery WHERE machine=?", m.id);
@@ -90,6 +92,15 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       if (busy.get(id) === promise) busy.delete(id);
       resolve();
     }
+  }
+  async function withStableAccess(id, fn) {
+    requireThat(!changingAccess.has(id), "A handoff or access change is in progress. Try again after it finishes.", 409);
+    changingAccess.add(id);
+    try { return await fn(); }
+    finally { changingAccess.delete(id); }
+  }
+  async function requireSettled(id) {
+    requireThat(!tools || !await pendingHandoff(store, id), "Refresh the conversation to confirm the handoff first.", 409);
   }
   function finishTask(workspace, uid, id) {
     return exclusive(id, async () => {
@@ -266,6 +277,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       const m = await access(w.id, user.id, id, ownerOnly);
       requireThat(m.state !== "deleted" && m.kind !== "setup", "Machine unavailable.", 404);
       if (action === "delete" || action === "stop") return stop(m, action === "delete");
+      if (tools && !["read", "presence", "jobList", "pending", "machineSetup"].includes(action)) await requireSettled(id);
       if (action === "machineSetup" || action === "taskVariable") {
         requireThat(m.project, "Select a project machine.", 409);
         return action === "machineSetup" ? configApi.describe(m) : configApi.variable(m, data, stop);
@@ -290,12 +302,12 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       } else if (moving) {
         requireThat(tools && m.project && !testing.has(id) && !await work.active(id) && !await pendingCompletion?.(id),
           "Use a private, idle project task without a running job, automation or review.", 409);
-        result = await handoff(store, driver, m, action, data, async () => {
+        result = await withStableAccess(id, () => handoff(store, driver, m, action, data, async () => {
           const current = await access(w.id, user.id, id, true);
           requireThat(current.audience === "private" && current.session === m.session &&
             current.state === "running" && current.deadline > clock(), "The task changed. Reopen handoff.", 409);
           await pauseDelivery?.(id);
-        }, clock);
+        }, clock));
       } else if (jobAction) {
         const named = action === "jobStart" && data.name != null ? await configApi.named(m, data) : null;
         try { result = await work.act(m, action, named ?? data, named?.execute); }
@@ -326,8 +338,16 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       const after = await access(w.id, user.id, id, ownerOnly);
       requireThat(after.state === "running" && after.deadline > clock(), "The machine has stopped.", 409);
       if (moving) requireThat(after.audience === "private", "The task is no longer private.", 403);
-      if (action !== "read") await lease.touch(id);
+      if (action !== "read" && !(action === "machineInspect" && data.op === "read")) await lease.touch(id);
       return result;
+    }
+    if (tools && action === "read" && await pendingHandoff(store, id)) {
+      return exclusive(id, async () => {
+        const m = await access(w.id, user.id, id, true);
+        const intent = await pendingHandoff(store, id);
+        if (intent) await reconcileHandoff(store, driver, m, intent);
+        return perform();
+      });
     }
     return ["read", "jobList", "pending"].includes(action) ? perform() : exclusive(id, perform);
   }
@@ -413,5 +433,10 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     for (const m of machines) await exclusive(m.id, () => stop(m, true));
   }
   return { act, sweep, testTask, finishTask, discardStopped, annotate: lease.annotate, jobEnabled, access, touch: lease.touch,
+    requireSettled,
+    share: (w, uid, id, audience, users) => withStableAccess(id, async () => {
+      await requireSettled(id);
+      return store.share(w, uid, id, audience, users);
+    }),
     prepare, recipe: configApi.recipe, review: (w, user, data) => start(w, user.id, data, true, true) };
 }

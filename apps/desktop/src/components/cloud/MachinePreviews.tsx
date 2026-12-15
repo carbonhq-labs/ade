@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Camera, ExternalLink, LockKeyhole, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -118,27 +118,58 @@ export function MachinePreviews({ workspace, id, owner, running, ports, inspect 
   </fieldset>;
 }
 
-export function PreviousChats({ workspace, id }: Scope) {
-  const [sessions, setSessions] = useState<{ session: string; created: number }[]>();
-  const [messages, setMessages] = useState<Chat["messages"]>();
+type HistoryPage = { messages: Chat["messages"]; olderBefore: number | null };
+type PreviousSession = { session: string; created: number };
+
+export function PreviousChats(scope: Scope) {
+  return <ChatHistory key={`${scope.workspace}:${scope.id}`} {...scope} />;
+}
+
+function ChatHistory({ workspace, id }: Scope) {
+  const [sessions, setSessions] = useState<PreviousSession[]>();
+  const [chat, setChat] = useState<HistoryPage & { session: string }>();
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  async function read(session?: string) {
-    setMessages(undefined);
+  const latest = useRef(0);
+  async function read(session?: string, before?: number) {
+    const current = ++latest.current;
+    if (before === undefined) setChat(undefined);
+    if (!session) setSessions(undefined);
+    setBusy(true);
     setError("");
     try {
-      const result = await request<{ sessions?: typeof sessions; messages?: typeof messages }>("handoffHistory", { workspace, id, session });
-      if (session) setMessages(result.messages);
-      else setSessions(result.sessions);
-    } catch (e) { setError(String(e)); }
+      if (session) {
+        const page = await request<HistoryPage>("handoffHistory", { workspace, id, session, before });
+        if (latest.current !== current) return;
+        const messages = before !== undefined && chat ? [...page.messages, ...chat.messages] : page.messages;
+        setChat({ session, messages, olderBefore: page.olderBefore });
+      } else {
+        const result = await request<{ sessions: PreviousSession[] }>("handoffHistory", { workspace, id });
+        if (latest.current === current) setSessions(result.sessions);
+      }
+    } catch (e) {
+      if (latest.current === current) setError(String(e));
+    } finally {
+      if (latest.current === current) setBusy(false);
+    }
   }
   return <section className="grid gap-2 border-t border-border pt-3">
-    <Button size="sm" variant="outline" className="justify-self-start" onClick={() => read()}>Previous Cloud conversations</Button>
+    <Button size="sm" variant="outline" className="justify-self-start" disabled={busy && !sessions} onClick={() => read()}>Previous Cloud conversations</Button>
     {sessions?.length === 0 && <p>No previous handoffs.</p>}
-    {sessions?.map(s => <Button key={s.session} variant="ghost" size="sm" className="justify-self-start" onClick={() => read(s.session)}>
+    {sessions?.map(s => <Button key={s.session} variant="ghost" size="sm" className="justify-self-start"
+      aria-expanded={chat?.session === s.session} onClick={() => read(s.session)}>
       Before {new Date(s.created * 1000).toLocaleString()}
     </Button>)}
-    {messages && <div className="grid max-h-60 gap-2 overflow-auto">{messages.map((msg, i) =>
-      <p className="whitespace-pre-wrap" key={i}><strong>{msg.role}</strong> {msg.text}</p>)}</div>}
+    {busy && !chat && <p role="status">Loading history…</p>}
+    {chat && <div className="grid max-h-60 gap-2 overflow-auto" aria-busy={busy}>
+      {chat.olderBefore != null && <Button variant="outline" size="sm" className="justify-self-center" disabled={busy}
+        onClick={() => read(chat.session, chat.olderBefore!)}>
+        {busy ? "Loading older messages…" : "Load older messages"}
+      </Button>}
+      {chat.messages.length === 0 && chat.olderBefore == null && <p>No messages.</p>}
+      {chat.messages.map((msg, i) =>
+        <p className="whitespace-pre-wrap" key={chat.messages.length - i}><strong>{msg.role}</strong> {msg.text}</p>)}
+    </div>}
     {error && <p role="alert" className="text-destructive">{error}</p>}
   </section>;
 }

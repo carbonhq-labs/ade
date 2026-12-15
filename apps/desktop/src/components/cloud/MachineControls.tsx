@@ -40,7 +40,7 @@ export function MachineControls({ workspace, m, overview }: Props) {
   const privateWorker = m.project && overview.compute && !overview.local && !overview.demo && !overview.preview;
   const ports = privateWorker && overview.portPreviews;
   const inspect = privateWorker && overview.inspection && owner && running;
-  const repo = privateWorker && overview.handoff && running && owner && m.kind === "task" && m.audience === "private" &&
+  const repo = privateWorker && overview.handoff && running && owner && m.kind === "task" && m.harness !== "pi" && m.audience === "private" &&
     overview.workspaces.find(w => w.id === workspace)?.projects.find(p => p.id === m.project)?.repo;
   if (overview.compute === false || !(ports || (owner && (setup || jobs || keepAwake || inspect || repo)))) return null;
   const history = (commands: NamedCommand[]) => jobs && <Jobs workspace={workspace} id={m.id} running={running} commands={commands} />;

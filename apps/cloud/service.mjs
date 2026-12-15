@@ -174,6 +174,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     }
     if (action.startsWith("delivery")) {
       requireThat(delivery, "GitHub publishing is not enabled on this service.", 403);
+      await fleet.requireSettled(field(data.id, "machine"));
       return delivery.dispatch(action, w, user, data);
     }
     if (driver.disabled && ["create", "resume", "stop", "delete", "read", "send", "canvasAgent", "scheduleRun", "scheduleEnable", "scheduleCreate"].includes(action)) {
@@ -274,7 +275,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
       });
     }
     if (action === "share") {
-      await store.share(w, uid, field(data.id, "resource"), data.audience, data.users);
+      await fleet.share(w, uid, field(data.id, "resource"), data.audience, data.users);
       await delivery?.pause("workspace=? AND (id=? OR (project=? AND creator!=?))", id, data.id, data.id, uid);
       await fleet.sweep(false, false, { workspace: id, project: data.id });
       return;

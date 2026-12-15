@@ -1,4 +1,5 @@
-import { requireThat } from "./plans.mjs";
+import { randomUUID } from "node:crypto";
+import { Refusal, requireThat } from "./plans.mjs";
 import { validateChanges } from "./taskChanges.mjs";
 
 export const toolsSchema = `
@@ -9,6 +10,10 @@ export const toolsSchema = `
   CREATE TABLE IF NOT EXISTS previous_sessions(
     machine TEXT NOT NULL REFERENCES machines ON DELETE CASCADE,
     session TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(machine,session)
+  );
+  CREATE TABLE IF NOT EXISTS pending_handoffs(
+    machine TEXT PRIMARY KEY REFERENCES machines ON DELETE CASCADE,
+    previous TEXT NOT NULL, operation TEXT NOT NULL UNIQUE, created INTEGER NOT NULL
   );`;
 
 export function checkPort(port) {
@@ -25,14 +30,44 @@ function validate(checkpoint, m) {
   return checkpoint;
 }
 
+const pending = "Handoff unconfirmed. Reconnect and refresh the conversation before continuing.";
+
+export function pendingHandoff(store, id) {
+  return store.one("SELECT * FROM pending_handoffs WHERE machine=?", id);
+}
+
+async function finish(store, intent, session) {
+  const { machine, previous, operation, created } = intent;
+  return store.atomic(async () => {
+    const result = await store.run("DELETE FROM pending_handoffs WHERE machine=? AND operation=?", machine, operation);
+    requireThat(result.changes, pending, 409);
+    if (!session) return;
+    const saved = await store.run(`UPDATE machines SET session=? WHERE id=? AND session=? AND audience='private' AND state='running'`,
+      session, machine, previous);
+    requireThat(saved.changes, pending, 409);
+    await store.run("INSERT INTO previous_sessions VALUES(?,?,?)", machine, previous, created);
+    await store.run("DELETE FROM port_previews WHERE machine=?", machine);
+    return session;
+  });
+}
+
+export async function reconcileHandoff(store, driver, m, intent) {
+  requireThat(m.state === "running" && intent.previous === m.session && driver.outcome, pending, 409);
+  const applied = await driver.outcome(m, intent.operation).catch(() => null);
+  requireThat(typeof applied === "boolean", pending, 409);
+  return finish(store, intent, applied ? intent.operation : null);
+}
+
 export async function handoff(store, driver, m, action, data, verify, clock) {
-  requireThat(m.kind === "task" && m.project && m.audience === "private" && driver.capture && driver.restore,
+  requireThat(m.kind === "task" && m.harness !== "pi" && m.project && m.audience === "private" && driver.capture && driver.restore,
     "Use a private project task on a compatible machine.", 409);
   if (action === "handoffHistory") {
     const sessions = await store.all("SELECT session,created FROM previous_sessions WHERE machine=? ORDER BY created DESC", m.id);
     if (!data.session) return { sessions };
     requireThat(sessions.some(s => s.session === data.session), "Unknown conversation.", 404);
-    const { messages } = await driver.chat({ ...m, session: data.session }, null);
+    const prior = { ...m, session: data.session };
+    if (driver.history) return driver.history(prior, data.before);
+    const { messages } = await driver.chat(prior, null);
     return { messages };
   }
   const live = await driver.pulse(m);
@@ -43,14 +78,21 @@ export async function handoff(store, driver, m, action, data, verify, clock) {
   requireThat(data.expectedSession === m.session, "The conversation changed. Reopen handoff.", 409);
   const checkpoint = validate(data.checkpoint, m);
   await verify();
-  const session = await driver.restore(m, checkpoint);
-  requireThat(typeof session === "string" && session.length > 0 && session !== m.session, "Check the restored conversation.", 502);
-  await store.atomic(async () => {
-    const saved = await store.run(`UPDATE machines SET session=? WHERE id=? AND session=? AND audience='private' AND state='running'`,
-      session, m.id, m.session);
-    requireThat(saved.changes, "The task changed. Check the machine before retrying.", 409);
-    await store.run("INSERT INTO previous_sessions VALUES(?,?,?)", m.id, m.session, clock());
-    await store.run("DELETE FROM port_previews WHERE machine=?", m.id);
-  });
+  const intent = { machine: m.id, previous: m.session, operation: randomUUID(), created: clock() };
+  await store.run("INSERT INTO pending_handoffs VALUES(?,?,?,?)", m.id, m.session, intent.operation, intent.created);
+  let session;
+  try {
+    session = await driver.restore(m, checkpoint, intent.operation);
+    requireThat(typeof session === "string" && session.length > 0 && session !== m.session, pending, 502);
+  } catch (error) {
+    if (error.restoreRefused) {
+      await finish(store, intent, null);
+      throw error;
+    }
+    session = await reconcileHandoff(store, driver, m, intent);
+    if (!session) throw new Refusal(409, "The checkpoint was not installed. Review the task and try again.");
+    return { session };
+  }
+  await finish(store, intent, session);
   return { session };
 }

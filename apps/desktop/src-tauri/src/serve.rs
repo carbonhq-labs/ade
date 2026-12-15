@@ -1660,6 +1660,8 @@ async fn dispatch_core(cmd: &str, args: Value, sink: Sink, canvas_watch: Option<
         restore_continuation(cwd: String, transfer: crate::continuation::Transfer) => crate::continuation::restore(&cwd, transfer, sink).await.map_err(crate::Fail::from);
         managed_capture(session_id: String) => crate::continuation::managed::capture(&session_id).await.map_err(crate::Fail::from);
         managed_restore(cwd: String, checkpoint: crate::continuation::managed::Checkpoint, in_place: bool) => crate::continuation::managed::restore(&cwd, checkpoint, in_place, sink).await.map_err(crate::Fail::from);
+        managed_install(cwd: String, checkpoint: crate::continuation::managed::Checkpoint, operation: String) => crate::continuation::managed::install_cloud(&cwd, checkpoint, operation, sink).await.map_err(crate::Fail::from);
+        managed_outcome(operation: String) => crate::continuation::managed::outcome(operation).await.map_err(crate::Fail::from);
         switch_session_agent(session_id: String, pick: crate::session::AgentPick) =>
             crate::session::manager().switch_agent(&session_id, pick, &sink).await.map_err(crate::Fail::from);
         fork_session(session_id: String, fork_id: String, worktree: bool) =>

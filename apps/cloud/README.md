@@ -132,12 +132,12 @@ The stable URL alone grants nothing. Choose **Open** in Carbon to authorize a br
 
 ### Handoff
 
-Both ends need a `carbon-serve` with `managed_capture` and `managed_restore`. Open **Machine → Handoff** on your idle private task. Use the same GitHub repository, agent and exact HEAD commit. Review the before/after files and conversation for credentials, then confirm. Carbon copies settled user and assistant messages, not tools, permissions, attachments or processes. The new session starts in manual permission mode. The source stays intact.
+Both ends need an updated `carbon-serve`. Open **Machine → Handoff** on your idle private task. Use the same GitHub repository, agent and exact HEAD commit. Review the before/after files and conversation for credentials, then confirm. Carbon copies settled user and assistant messages, not tools, permissions, attachments or processes. The new session starts in manual permission mode. Handoff is unavailable for pi because it cannot enforce that mode. The source stays intact.
 
 - **Cloud to local** creates an isolated worktree in the attached local project. It never resets your current checkout.
-- **Local to Cloud** uses the existing task’s clean primary checkout. Save or move any conflicting destination work first. The old Cloud conversation remains available read-only. A restore pauses automatic publishing and retires preview links. If interrupted, check the files and conversation before trying again.
+- **Local to Cloud** uses the existing task’s clean primary checkout. Save or move any conflicting destination work first. The old conversation remains read-only under **Previous Cloud conversations → Load older messages**. A restore pauses automatic publishing and retires preview links. It does not run worktree setup on the primary checkout. If the connection drops, reopen the task. Carbon checks the reserved session ID on the machine before allowing further writes or sharing. It does not apply the checkpoint twice. If the guest itself died mid-write and cannot confirm the outcome, access stays blocked pending inspection.
 
-This is a manual checkpoint of the primary repository, not continuous sync. Staged and unstaged edits travel as working files, along with nonignored untracked files and deletions. Push commits separately. Up to 100 regular text files, 200 KiB including originals and patch, and 2 MiB of dialogue. Hidden paths, symlinks, executables and suspected secrets block the transfer. Detection is not proof of safety.
+This is a manual checkpoint of the primary repository, not continuous sync. Staged and unstaged edits travel as working files, along with nonignored untracked files and deletions. Push commits separately. Up to 100 regular text files, 200 KiB including originals and patch, and 2 MiB of dialogue. Hidden paths, symlinks, executables and suspected secrets block the transfer. Detection is not proof of safety. Use LF checkouts without Git content filters. If Git changes the bytes on checkout, commit and push those changes instead.
 
 ## Sharing and setup
 

@@ -1,3 +1,5 @@
+mod filters;
+
 use super::*;
 use anyhow::bail;
 use git2::{Repository, RepositoryState, Tree};
@@ -12,6 +14,7 @@ const LARGE: &str = "Keep task changes under 200 KB, including originals and the
 const UNSAFE: &str = "Remove hidden files, credentials and unsafe paths before moving.";
 const REGULAR: &str = "Only regular, non-executable text files can move.";
 const CONFLICT: &str = "The destination must be clean and match the reviewed commit.";
+static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -183,6 +186,11 @@ impl Checkpoint {
         ensure!(self.head.len() == 40 && oid(&self.head), "Invalid commit.");
         ensure!(
             self.harness.names_a_cli()
+                && self
+                    .harness
+                    .controls()
+                    .modes
+                    .contains(&ApprovalPolicy::Manual)
                 && !matches!(self.harness, Harness::Acp(_))
                 && !self.model.as_str().starts_with('-')
                 && !self.model.as_str().chars().any(char::is_control)
@@ -386,7 +394,8 @@ async fn snapshot(cwd: &str) -> Result<(String, Vec<Change>)> {
         let changes = paths
             .iter()
             .map(|path| read_change(&repo, &tree, path, &mut remaining))
-            .collect::<Result<_>>()?;
+            .collect::<Result<Vec<_>>>()?;
+        filters::check(&repo, &changes)?;
         Ok((commit.id().to_string(), changes))
     })
     .await?
@@ -473,6 +482,7 @@ async fn install(cwd: &str, checkpoint: &Checkpoint, diff: &str) -> Result<()> {
         ensure!(commit.id().to_string() == checkpoint.head, "{CONFLICT}");
         let tree = commit.tree()?;
         let mut remaining = LIMIT * 2;
+        filters::check(&repo, &checkpoint.changes)?;
         for change in &checkpoint.changes {
             let current = read_change(&repo, &tree, &change.path, &mut remaining)?;
             ensure!(
@@ -484,15 +494,109 @@ async fn install(cwd: &str, checkpoint: &Checkpoint, diff: &str) -> Result<()> {
     apply(cwd, diff, false).await
 }
 
-/// In-place writes are reserved for the VM's fixed checkout. Local work always gets a fresh tree.
+async fn receipt(operation: &str) -> Result<std::path::PathBuf> {
+    let uuid = Uuid::parse_str(operation)?;
+    ensure!(
+        uuid.get_version_num() == 4 && uuid.to_string() == operation,
+        "Invalid handoff."
+    );
+    Ok(store::get_sessions_dir()
+        .await?
+        .join(format!(".handoff-{operation}")))
+}
+
+/// The worker reserves the session id before sending the request, so a lost reply needs no second apply.
+pub(crate) async fn install_cloud(
+    project: &str,
+    checkpoint: Checkpoint,
+    operation: String,
+    sink: Sink,
+) -> Result<String> {
+    let _install = INSTALL
+        .try_lock()
+        .context("Another restore is in progress.")?;
+    let path = receipt(&operation).await?;
+    ensure!(
+        store::get_session_index_item(&operation).await?.is_none()
+            && !fs::try_exists(store::get_session_path(&operation).await?).await?,
+        "Session already exists."
+    );
+    let mut marker = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .await?;
+    marker.write_all(b"installing").await?;
+    marker.sync_all().await?;
+    let result = restore_as(project, checkpoint, true, sink, operation.clone()).await;
+    if result.is_ok() {
+        drop(marker);
+        let _ = fs::remove_file(path).await;
+    } else {
+        marker.set_len(0).await?;
+        use tokio::io::AsyncSeekExt;
+        marker.rewind().await?;
+        marker.write_all(b"refused").await?;
+    }
+    result.map(|_| operation)
+}
+
+/// Fence a late install before reporting that a request never reached this guest.
+pub(crate) async fn outcome(operation: String) -> Result<bool> {
+    let _install = INSTALL.try_lock().context("A handoff is still running.")?;
+    let path = receipt(&operation).await?;
+    if store::get_session_index_item(&operation).await?.is_some() {
+        return Ok(true);
+    }
+    if fs::try_exists(&path).await? {
+        ensure!(
+            fs::read(path).await? == b"refused",
+            "Check the interrupted checkout before continuing."
+        );
+    } else {
+        let mut marker = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .await?;
+        marker.write_all(b"refused").await?;
+    }
+    Ok(false)
+}
+
 pub(crate) async fn restore(
+    project: &str,
+    checkpoint: Checkpoint,
+    in_place: bool,
+    sink: Sink,
+) -> Result<SessionSnapshot> {
+    let _install = if in_place {
+        Some(
+            INSTALL
+                .try_lock()
+                .context("Another restore is in progress.")?,
+        )
+    } else {
+        None
+    };
+    restore_as(
+        project,
+        checkpoint,
+        in_place,
+        sink,
+        Uuid::new_v4().to_string(),
+    )
+    .await
+}
+
+async fn restore_as(
     project: &str,
     mut checkpoint: Checkpoint,
     in_place: bool,
     sink: Sink,
+    id: String,
 ) -> Result<SessionSnapshot> {
     let diff = checkpoint.validate()?;
-    let id = Uuid::new_v4().to_string();
     let log = prepare_log(&id, &mut checkpoint.history)?;
     let root = Path::new(project);
     if in_place {
@@ -505,13 +609,8 @@ pub(crate) async fn restore(
     ensure!(target(project).await? == checkpoint.head, "{CONFLICT}");
     checkout_root(project)?;
     let name = format!("move-{}", &id[..12]);
-    let (_guards, _install);
+    let _guards;
     let cwd = if in_place {
-        // A fresh VM has no session slot yet to exclude a second restore.
-        static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-        _install = INSTALL
-            .try_lock()
-            .context("Another restore is in progress.")?;
         _guards = settled(project).await?;
         project.to_owned()
     } else {
