@@ -55,7 +55,7 @@ A bare `@name` notifies that GitHub user: write one only to ping a real login on
 
 ## Repo layout
 
-pnpm workspace, four apps (desktop, web, docs, cloud), no shared package yet — plus a Rust CLI and two native Swift apps (ios, island) outside the workspace.
+pnpm workspace, four apps (desktop, web, docs, cloud), no shared package yet — plus a Rust CLI and a native iOS app outside the workspace.
 
 ```
 apps/desktop/   the Tauri app — everything below this section describe it
@@ -64,12 +64,9 @@ apps/docs/      docs: Blume (Astro), own Vercel project, served at carbonhq.sh/d
 apps/cloud/     Carbon Cloud service: Node 24, Postgres or SQLite, Worker preview — read apps/cloud/README.md
 apps/cli/       `carbon` CLI: standalone Cargo crate sharing crates/carbon-proto, own cli-v* release
 apps/ios/       SwiftUI client of carbon-serve, XcodeGen project — read apps/ios/PLAN.md
-apps/island/    notch panel: SwiftUI, XcodeGen, ships inside Carbon.app; GTK port in linux/ — read apps/island/PLAN.md
 ```
 
 **The iOS app speaks `carbon-serve`'s wire with hand-written `Codable` types**, so a change to a command's arguments, an event's shape or the serve protocol is a change there too. Every decode is lenient by design; a renamed field shows up as a missing row, not an error.
-
-**The Island compiles six of the iOS app's files by path** (`apps/island/project.yml`): `Wire`, `Connection`, `Store`, `Transcript`, `Markdown`, `CarbonFont`. A change to one of them is a change to the Island too, so build both.
 
 **Docs live at `carbonhq.sh/docs` through a rewrite in `apps/web/next.config.ts`** to `DOCS_ORIGIN`, the docs project's own URL. Blume builds with `base: "/docs"`, which puts `/docs` on every link but writes the files at the output root, so the rewrite strips it: `/docs/x` here is `/x` there. `blume dev` serves under the base, so the dev fallback origin carries `/docs`. Content folder is `content/`, not `docs/`, or every page lands at `/docs/docs/…`. Blume wants Node 22.19+. Copy describes what shipped, checked against the code — a docs page promising a feature is a bug report waiting to happen.
 
