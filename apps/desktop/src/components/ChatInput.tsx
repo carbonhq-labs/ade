@@ -10,10 +10,10 @@ import {
   type ReactNode,
 } from "react";
 import { DropdownMenuClass } from "@/components/ui/dropdown-menu";
-import { Popover } from "radix-ui";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ArrowUp, ChevronDown, CornerDownLeft, Plus, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, ChevronDown, CornerDownLeft, Paperclip, Square, X } from "lucide-react";
 
+import "./composer/conversation.css";
 import DraftAnnotationPill from "@/components/composer/DraftAnnotationPill";
 import AttachmentTray from "@/components/composer/AttachmentTray";
 import FileMentionMenu from "@/components/composer/FileMentionMenu";
@@ -145,7 +145,8 @@ type ChatInputProps = {
   /// a new task. A node rather than the controls' own props, so this component
   /// keeps owning layout and measurement and nothing else.
   toolbar?: ReactNode;
-  compactToolbar?: boolean;
+  /// Conversations put Add context beside the primary action and the toolbar below.
+  inlineContext?: ReactNode;
   /// The dictate button and, while recording, the level and its two buttons.
   ///
   /// A node like `toolbar`, and for the same reason: the recorder lives in
@@ -276,7 +277,7 @@ export default function ChatInput({
   onCancelRecording,
   queuedCount = 0,
   toolbar,
-  compactToolbar = false,
+  inlineContext,
   dictation,
   dictating = false,
   away = false,
@@ -304,6 +305,9 @@ export default function ChatInput({
   onRemoveWorktree,
   floating = false,
 }: ChatInputProps) {
+  const conversation = !!inlineContext;
+  const floatingChat = floating && conversation;
+  const separateActions = isNewTask || floatingChat;
   const atom = useContext(AtomConversation);
   const quote = useAtomReply(draftKey);
   const [message, setMessage] = useDraft(draftKey);
@@ -322,8 +326,7 @@ export default function ChatInput({
   useLayoutEffect(() => {
     const box = editorRef.current;
     const controlsBox = controlsRef.current;
-    // A new task's controls sit in the card's own bottom row, never beside the text.
-    if (isNewTask || compactToolbar || !box || !controlsBox) return;
+    if (separateActions || !box || !controlsBox) return;
     const check = () => {
       if (!message) {
         swappedFor.current = null;
@@ -352,7 +355,7 @@ export default function ChatInput({
     const observer = new ResizeObserver(check);
     observer.observe(box);
     return () => observer.disconnect();
-  }, [message, sessionId, isNewTask, compactToolbar]);
+  }, [message, sessionId, separateActions]);
   // Read by the session-switch effect below, which must stay keyed on the
   // session alone: the draft it wants is the one that arrived *with* that
   // switch, and depending on `message` would rerun it on every keystroke and
@@ -775,13 +778,11 @@ export default function ChatInput({
   const canSend =
     !preparingAnnotations && !notice && !held && (message.trim().length > 0 || attachments.length > 0 || annotations.length > 0);
 
-  /// Dictation and Send, drawn in exactly one of two places.
-  ///
-  /// Built once and placed by `singleLine` rather than written out twice: two
-  /// copies of a submit button is two things to keep in step, and the one that
-  /// is wrong is the one nobody is looking at.
+  const micPrimary = (workspace || conversation) && !!dictation && !canSend && !busy && !held && !notice && !preparingAnnotations;
+
   const controls = (
-    <div ref={controlsRef} className="ml-auto flex shrink-0 items-center gap-1" data-composer-actions>
+    <div ref={controlsRef} className="ml-auto flex shrink-0 items-center gap-1" data-composer-actions data-mic-primary={micPrimary || undefined}>
+      {!floatingChat && inlineContext}
       {dictation}
 
       {/* One button, two jobs, and what is typed decides which. Stopping is what
@@ -793,7 +794,7 @@ export default function ChatInput({
           Enter-to-send lives in `onKeyDown`, not in this button being the form's
           submitter. On a new task it only ever sends: neither `busy` nor a
           queue is reachable before a session exists. */}
-      {!dictating && !(workspace && dictation && !canSend && !busy && !held && !notice && !preparingAnnotations) &&
+      {!dictating && !micPrimary &&
         (() => {
           const stopping = busy && !canSend && !preparingAnnotations;
 
@@ -932,7 +933,11 @@ export default function ChatInput({
     <div className={cn(!floating && "px-4 pb-4", isNewTask && activity && "pb-0")}>
       <DropdownMenuClass.Provider value={workspace ? "workspace-menu" : undefined}>
       <form
-        className={floating ? undefined : cn("mx-auto max-w-3xl", workspace && "workspace-composer")}
+        className={cn(
+          !floating && "mx-auto max-w-3xl",
+          workspace && "workspace-composer",
+          conversation && "conversation-composer",
+        )}
         onSubmit={(e) => {
           e.preventDefault();
           submit();
@@ -1077,7 +1082,10 @@ export default function ChatInput({
                 moment a file crosses the window. Inert to pointer events — the
                 drop is the OS's, and Tauri delivers it whatever is on top. */}
             {dragging && (
-              <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-2 rounded-2xl border-2 border-muted-foreground/25 bg-background/70 text-ui text-muted-foreground">
+              <div className={cn(
+                "pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-2 border-2 border-muted-foreground/25 bg-background/70 text-ui text-muted-foreground",
+                conversation ? "rounded-[inherit]" : "rounded-2xl",
+              )}>
                 <Paperclip className="size-3.5" strokeWidth={2} />
                 Drop to attach
               </div>
@@ -1120,26 +1128,10 @@ export default function ChatInput({
               className={cn(
                 "composer-input-row flex items-end gap-1 px-3",
                 isNewTask ? "pt-3" : "py-3",
-                (stacked || quote) && !isNewTask && "flex-wrap",
+                (stacked || quote) && !separateActions && "flex-wrap",
               )}
             >
-              {compactToolbar && (
-                <Popover.Root>
-                  <Popover.Trigger asChild>
-                    {/* Ghost's hover thins the fill toward the page, which on a filled tile reads as
-                        the button backing away, so hover and open step the fill toward the text instead. */}
-                    <Button type="button" variant="ghost" size="icon-sm" aria-label="Conversation tools"
-                      className="shrink-0 bg-muted text-muted-foreground hover:bg-[color-mix(in_oklch,var(--muted),var(--foreground)_8%)] dark:hover:bg-[color-mix(in_oklch,var(--muted),var(--foreground)_8%)] aria-expanded:bg-[color-mix(in_oklch,var(--muted),var(--foreground)_8%)]"><Plus /></Button>
-                  </Popover.Trigger>
-                  <Popover.Portal>
-                    <Popover.Content side="top" align="start" sideOffset={10} collisionPadding={12} aria-label="Conversation tools"
-                      className="z-50 max-w-[calc(100vw-24px)] rounded-xl border border-edge-surface bg-popover backdrop-blur-xl p-1.5 text-popover-foreground shadow-(--shadow-surface)">
-                      {toolbar}
-                    </Popover.Content>
-                  </Popover.Portal>
-                </Popover.Root>
-              )}
-              <div className={cn("composer-text relative min-w-0 flex-1", quote ?"order-first basis-full" : stacked && !isNewTask && "basis-full")}>
+              <div className={cn("composer-text relative min-w-0 flex-1", !separateActions && (quote || stacked) && "basis-full")}>
                 <RichInput
                   // **One editor per session, because the undo stack lives in
                   // the editor.** Kept across a session switch, ⌘Z in the
@@ -1177,8 +1169,8 @@ export default function ChatInput({
                   // session is what the index, the CLI and this file call the
                   // same thing.
                   placeholder={placeholder ?? (
-                    !isNewTask && target
-                      ? target
+                    !isNewTask && target ? target
+                      : conversation ? "Ask anything, @ to mention, / for commands"
                       : [
                           isNewTask ? "Describe a task." : "Follow-up.",
                           "@files.",
@@ -1291,7 +1283,7 @@ export default function ChatInput({
                 />
               </div>
 
-              {!isNewTask && controls}
+              {!separateActions && controls}
             </div>
 
             {/* The toolbar's own `px-1` plus this row's 6px puts its buttons
@@ -1306,7 +1298,13 @@ export default function ChatInput({
           </div>
         </div>
 
-        {floating && isNewTask ? null : isNewTask ? (
+        {floatingChat ? (
+          <div className="floating-controls">
+            {inlineContext}
+            <div className="conversation-footer">{toolbar}</div>
+            {controls}
+          </div>
+        ) : floating && isNewTask ? null : isNewTask ? (
           // Hidden while a picker is open, and the list sitting over this row is
           // the smaller half of why: Enter completes the highlighted row there
           // rather than sending, and the picker draws its own ↵ hint saying so.
@@ -1352,8 +1350,8 @@ export default function ChatInput({
               )}
             </div>
           </div>
-        ) : compactToolbar ? null : (
-          <div className={floating ? "px-1.5 pb-1.5" : "pt-1.5"}>{toolbar}</div>
+        ) : (
+          <div className={conversation ? "conversation-footer pt-0.5" : floating ? "px-1.5 pb-1.5" : "pt-1.5"}>{toolbar}</div>
         )}
       </form>
       </DropdownMenuClass.Provider>

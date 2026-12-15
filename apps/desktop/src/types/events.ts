@@ -2138,14 +2138,8 @@ forkFrom: string | null,
 /**
  * The id the harness knows this session by, where that is not our own.
  *
- * Claude Code adopts the id the frontend mints, so this stays `None` there
- * and the two questions never come apart. `codex app-server` mints its own
- * thread id and hands it back from `thread/start`, so a Codex session has
- * two ids and this is the mapping between them.
- *
- * Ours stays primary — it keys the index, the log filename, the
- * attachments directory and every `carbon` address, and all of those are
- * written *before* the child answers. This is read by resume alone.
+ * Some agents mint this on launch. For agents that accept a supplied id,
+ * a switch back needs a fresh one to avoid reopening an earlier thread.
  */
 threadId: string | null, 
 /**
@@ -2313,14 +2307,8 @@ forkFrom: string | null,
 /**
  * The id the harness knows this session by, where that is not our own.
  *
- * Claude Code adopts the id the frontend mints, so this stays `None` there
- * and the two questions never come apart. `codex app-server` mints its own
- * thread id and hands it back from `thread/start`, so a Codex session has
- * two ids and this is the mapping between them.
- *
- * Ours stays primary — it keys the index, the log filename, the
- * attachments directory and every `carbon` address, and all of those are
- * written *before* the child answers. This is read by resume alone.
+ * Some agents mint this on launch. For agents that accept a supplied id,
+ * a switch back needs a fresh one to avoid reopening an earlier thread.
  */
 threadId: string | null, 
 /**

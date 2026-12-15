@@ -144,29 +144,6 @@ body.session-drag.atom-drag-refused * { cursor: not-allowed !important; }
   color: var(--muted-foreground);
   font-size: var(--text-ui);
 }
-.atom-conversation .composer-card { border-radius: 22px; transition: border-color 150ms ease-out; }
-.atom-conversation .composer-input-row { padding: 6px 8px; }
-/* The caret alone said where typing would land, and it blinks out half the time. */
-.atom-composer .composer-card:focus-within { border-color: color-mix(in oklab, var(--ring) 45%, transparent); }
-/* Every control in the row is 28px and sits 8px inside a 22px card, so a circle is the concentric shape. */
-.atom-composer .composer-input-row button {
-  border-radius: 999px;
-  transition-property: color, background-color, border-color, box-shadow;
-  transition-duration: 150ms;
-  transition-timing-function: ease-out;
-}
-/* Below 420px the + and mic/send left the text a strip on every line, so the text
-   takes the full row and the buttons drop under it. Keyed on the card's width,
-   never on what is typed, so typing can't move the buttons. The card, not its
-   wrapper, is the container: its backdrop-filter already makes the stacking
-   context and containing block a container would, so the slash menu beside it
-   keeps painting over the chat. */
-.atom-composer .composer-card { container: atom-composer / inline-size; }
-@container atom-composer (max-width: 420px) {
-  .atom-composer .composer-input-row { flex-wrap: wrap; }
-  .atom-composer .composer-text { order: -1; flex-basis: 100%; }
-}
-
 .atom-conversation :is(.chat-turn, .chat-live-rows) { gap: 4px; }
 .atom-conversation .chat-turn > .user-message:not(:last-child) { margin-bottom: 6px; }
 

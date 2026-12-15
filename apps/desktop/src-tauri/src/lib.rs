@@ -81,6 +81,8 @@ pub mod events;
 pub mod files;
 #[cfg(feature = "desktop")]
 pub mod fonts;
+mod continuation;
+mod machine_usage;
 pub mod git;
 pub mod github;
 #[path = "harness/harness.rs"]
@@ -1118,6 +1120,7 @@ pub fn run() {
             // the two lists together.
             servers::list_servers,
             servers::local_server,
+            servers::local_machine_name,
             cloud::cloud_onboarding_complete,
             #[cfg(target_os = "macos")]
             provider_connections::mac_cloud_session,

@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { AGENT_NAMES, HARNESS_ORDER } from "@/lib/model";
 import { cloudAccountState } from "@/lib/cloudAccounts";
 import { invoke, listen, LOCAL, qualify, serverOfPath } from "@/lib/transport";
-import type { AgentAccounts, Harness, Project } from "@/types/events";
+import type { AgentAccounts, BranchList, Harness, Project } from "@/types/events";
 
 type Ready = { server: string; path: string; branch: string };
 type Setup = {
+  source?: string;
   project: string;
   progress?: string;
   ready?: Ready;
@@ -23,7 +24,7 @@ export function discardCloud(server: string) {
 }
 
 export function useCloud(path: string | null, base: string | null, projects: Project[], harness: Harness,
-  attached: (server: string, list: Project[]) => void) {
+  attached: (server: string, list: Project[]) => void, source?: string) {
   const [setup, setSetup] = useState<Setup | null>(null);
   const active = useRef<string | null>(null);
 
@@ -71,8 +72,8 @@ export function useCloud(path: string | null, base: string | null, projects: Pro
   }
 
   useEffect(() => {
-    if (setup && setup.project !== path) cancel();
-  }, [setup, path]);
+    if (setup && (setup.project !== path || setup.source !== source)) cancel();
+  }, [setup, path, source]);
 
   useEffect(() => {
     const off = listen<{ server: string; message: string }>("cloud_progress", ({ payload, server }) => {
@@ -92,9 +93,11 @@ export function useCloud(path: string | null, base: string | null, projects: Pro
     const requestId = crypto.randomUUID();
     const id = `cloud-${requestId}`;
     active.current = id;
-    setSetup({ project: cwd });
+    setSetup({ source, project: cwd });
     try {
-      const ready = await invoke<Ready>("prepare_cloud", { requestId, cwd, base: path === cwd ? base : null }, LOCAL);
+      const startRef = source ? (await invoke<BranchList>("list_branches", { cwd }, LOCAL)).defaultBase : base;
+      if (active.current !== id) return;
+      const ready = await invoke<Ready>("prepare_cloud", { requestId, cwd, base: path === cwd ? startRef : null }, LOCAL);
       if (active.current !== id) return discardCloud(ready.server);
       const folder = qualify(ready.path, ready.server);
       let list = await invoke<Project[]>("update_project", {
@@ -103,22 +106,22 @@ export function useCloud(path: string | null, base: string | null, projects: Pro
       if (project.space) list = await invoke<Project[]>("set_project_space", { path: folder, space: project.space });
       if (active.current !== id) return;
       attached(ready.server, list);
-      setSetup({ project: cwd, ready: { ...ready, path: folder } });
+      setSetup({ source, project: cwd, ready: { ...ready, path: folder } });
     } catch (e) {
       discardCloud(id);
       if (active.current !== id) return;
       active.current = null;
-      setSetup({ project: cwd, error: String(e) });
+      setSetup({ source, project: cwd, error: String(e) });
     }
   }
 
   // Sending changes the selection optimistically, before uploads and the first remote call.
   function take() {
-    if (!state?.ready || state.project !== path || state.ready.server !== active.current) return null;
+    if (!state?.ready || setup?.source !== source || state.project !== path || state.ready.server !== active.current) return null;
     active.current = null;
     setSetup(null);
     return state.ready;
   }
 
-  return { state, start, cancel, take };
+  return { state: setup?.source === source ? state : null, start, cancel, take };
 }

@@ -219,6 +219,10 @@ if config.exists():
 static DRAFTS: LazyLock<Mutex<HashMap<String, oneshot::Sender<bool>>>> =
     LazyLock::new(Default::default);
 
+pub(crate) fn is_draft(id: &str) -> bool {
+    DRAFTS.lock().unwrap().contains_key(id)
+}
+
 /// Transfer ownership from the composer to the session before sending the first prompt.
 pub(crate) fn claim(id: &str) -> bool {
     DRAFTS

@@ -104,7 +104,7 @@ pub async fn init(
     permission_mode: ApprovalPolicy,
     cwd: &str,
     session_cwd: &str,
-    is_new_session: bool,
+    _is_new_session: bool,
     app: &Sink,
     mcp_extension: Option<&std::path::Path>,
 ) -> Result<Session> {
@@ -179,11 +179,7 @@ pub async fn init(
 
     let client = PiClient::new(stdin);
 
-    let seq_start: u64 = if is_new_session {
-        0
-    } else {
-        next_seq_by_session_id(session_id).await?
-    };
+    let seq_start = next_seq_by_session_id(session_id).await?;
     let seq = Arc::new(AtomicU64::new(seq_start));
 
     let status: Arc<Mutex<StatusTracker>> = Arc::new(Mutex::new(StatusTracker::default()));

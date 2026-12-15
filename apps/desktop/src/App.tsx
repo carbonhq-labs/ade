@@ -2,6 +2,7 @@ import TaskControls from "@/components/composer/TaskControls";
 import { useComposerTask } from "@/hooks/useComposerTask";
 import { openCloudSettings, openCloudTask, useCloudAccount, type ProjectSetup } from "@/lib/workspaceCloud";
 import { CloudTaskChat, CloudTaskRows } from "@/components/cloud/CloudTaskChat";
+import { useConversationMove } from "@/components/composer/useConversationMove";
 import CloudSetup from "@/components/composer/CloudSetup";
 import { IS_MAC } from "@/lib/platform";
 import { useCanvasDesktop } from "@/hooks/useCanvasDesktop";
@@ -134,7 +135,7 @@ import {
   pruneGroups,
   type SplitGroup,
 } from "@/lib/groups";
-import ComposerToolbar from "@/components/composer/ComposerToolbar";
+import ComposerToolbar, { AddContext } from "@/components/composer/ComposerToolbar";
 import FloatingComposer from "@/components/chat/FloatingComposer";
 import DictateControl from "@/components/composer/DictateControl";
 import AppShell, { FloatingSidebar } from "@/components/layout/AppShell";
@@ -251,7 +252,7 @@ import { useAgentUpdates } from "@/hooks/useAgentUpdates";
 import LoginExpiredNotice from "@/components/composer/LoginExpiredNotice";
 import AutoContinueNotice from "@/components/composer/AutoContinueNotice";
 import RecoveryNotice from "@/components/composer/RecoveryNotice";
-import type { AgentEvent, Attachment, ChangeSet, IssueQuery, IssueRef, PromptDelivery, SessionIndexItem, SessionSnapshot, WorktreeDisposition } from "@/types/events";
+import type { AgentEvent, Attachment, ChangeSet, Harness, IssueQuery, IssueRef, PromptDelivery, SessionIndexItem, SessionSnapshot, WorktreeDisposition } from "@/types/events";
 import { useSlashCommands } from "@/hooks/useSlashCommands";
 import { useMcpMentions } from "@/hooks/useMcpMentions";
 import { useRecorder } from "@/hooks/useTranscription";
@@ -331,6 +332,8 @@ function App() {
     loadingModels,
     harness,
     setHarness,
+    switchAgent,
+    switchingAgents,
     modelId,
     effort,
     fast,
@@ -339,6 +342,7 @@ function App() {
     permissionMode,
     projects,
     machineProjects,
+    continueSession, moving, mergeProjects,
     cloud,
     projectPath,
     branches,
@@ -599,14 +603,19 @@ function App() {
   // check landing mid-update may already have cleared.
   const agentUpdates = useAgentUpdates();
   const agentLabel = useAgentAvailability(activeServer)?.find((a) => a.harness === harness)?.label ?? harness;
-  const sendHeld = !selectedSessionId && task.held ? task.held : managedTask ? null :
+  const switchingTo = selectedSessionId ? switchingAgents[selectedSessionId] : undefined;
+  const move = useConversationMove({
+    source: selectedSession, harness, projects: machineProjects, busy: busy || queuedMessages.length > 0 || !!switchingTo,
+    moving, continueSession, mergeProjects, settings: () => openSettings("servers"),
+  });
+  const sendHeld = switchingTo ? "Switching agent…" : move.progress ?? (!selectedSessionId && task.held ? task.held : managedTask ? null :
     !selectedSessionId && cloud.state && !cloud.state.ready
       ? cloud.state.error ? "Retry Cloud setup or switch to this computer" : "You can send once setup finishes"
       : agentUpdates.running === harness &&
         activeServer === LOCAL &&
         (!selectedSessionId || harness === "pi" || harness === "fx")
         ? `Updating ${agentLabel}. Send once it finishes.`
-        : null;
+        : null);
   // A new CLI version can ship new models, and every list but Claude's table is
   // cached for the life of the process.
   const updatedHarness = agentUpdates.done;
@@ -1079,9 +1088,12 @@ function App() {
   // assigns to delete-forward in every text field — including the composer this
   // shortcut is for. Enabled always: pressed with nothing downloaded it opens
   // settings, which is the answer the reader needs rather than a dead key.
-  // Off for a remote session, like every Mac-only feature.
+  // Recording and transcription stay on the desktop even when the conversation runs remotely.
   const dictationServer = canvasFile && canvasComposerKey ? serverOfPath(canvasFile.project) : activeServer;
-  useHotkey("dictate", () => void recorder.toggle(), { platformOnly: true, enabled: dictationServer === LOCAL, page: !!canvasComposerKey });
+  const conversationDictation = activeServer === LOCAL || (!!selectedSessionId && "__TAURI_INTERNALS__" in window);
+  useHotkey("dictate", () => void recorder.toggle(), {
+    platformOnly: true, enabled: canvasComposerKey ? dictationServer === LOCAL : conversationDictation, page: !!canvasComposerKey,
+  });
 
   const [worktreePrompt, setWorktreePrompt] = useState<WorktreePrompt | null>(null);
 
@@ -3464,10 +3476,33 @@ function App() {
       onSteer={(sessionId, messageId) => void handleSteerQueued(sessionId, messageId)}
     />
   );
+  const agentPickerFor = (atom: Atom) => {
+    const { sessionId } = atom;
+    const item = atomItems.find(i => i.sessionId === sessionId);
+    const pane = paneState(sessionId);
+    if (!item || item.forkFrom || pane.busy || pane.backgroundTaskCount || pane.queuedMessages.length || switchingAgents[sessionId]) return;
+    return (next: Harness) => {
+      if (next === item.harness) return;
+      const mode = atomPicks[sessionId]?.permissionMode ?? item.permissionMode;
+      void switchAgent(item, next, mode).then(async () => {
+        setAtomPicks(prev => {
+          const picks = { ...prev };
+          delete picks[sessionId];
+          return picks;
+        });
+        await atoms.refresh();
+      }).catch(error => {
+        if (visibleAtom.current === sessionId) setError(String(error));
+      });
+    };
+  };
+
   const atomComposer = (atom: Atom, floating = false) => {
     const item = atomItems.find((i) => i.sessionId === atom.sessionId) ?? null;
     const model = canvasModelFor(LOCAL, item, atomPicks[atom.sessionId]);
     const pane = paneState(atom.sessionId);
+    const pickAgent = agentPickerFor(atom);
+    const switchingTo = switchingAgents[atom.sessionId];
     const pick = (next: CanvasPick) =>
       setAtomPicks((prev) => ({ ...prev, [atom.sessionId]: { ...prev[atom.sessionId], ...next } }));
     const send = (text: string, attachments: Attachment[], annotations: PendingAnnotation[], delivery?: PromptDelivery) => {
@@ -3503,15 +3538,15 @@ function App() {
     };
     return (
       <ChatInput
-        compactToolbar
+        inlineContext={<AddContext onAttach={() => void pickAttachments(attachmentKey(atom.sessionId, atom.folder))} />}
         sessionId={atom.sessionId}
         cwd={atom.folder}
         sessions={sessionIndexItems}
         issueTrackers={integrations.connected}
         issuesConnected={issuesConnected}
         floating={floating}
-        placeholder={pane.busy ? "Queue a follow-up…" : `Message ${atom.name}…`}
-        held={item ? null : "Starting…"}
+        placeholder={`Message ${atom.name}…`}
+        held={!item ? "Starting…" : switchingTo ? "Switching agent…" : null}
         busy={pane.busy}
         modelTakesImages={model.model?.acceptsImages ?? true}
         onSend={send}
@@ -3524,7 +3559,7 @@ function App() {
         toolbar={
           <ComposerToolbar
             {...NO_PLACE}
-            server={LOCAL} projectPath={atom.folder} harness={model.harness} onHarnessChange={() => {}}
+            server={LOCAL} projectPath={atom.folder} harness={model.harness} onHarnessChange={pickAgent ?? (() => {})}
             models={model.models} modelId={model.modelId} effort={model.effort}
             fast={model.fast} fastNote={atom.sessionId === shownAtom?.sessionId ? shownAtomFastNote : fastNotice(getSession(atom.sessionId)?.events ?? [])}
             onFastChange={(fast) => pick({ fast })}
@@ -3533,7 +3568,10 @@ function App() {
             onReloadModels={() => void loadModelsFor(LOCAL, model.harness)}
             onSeedProvider={seedFxModels} loadingModels={false}
             permissionMode={model.permissionMode} onPermissionModeChange={(permissionMode) => pick({ permissionMode })}
-            onAttach={() => void pickAttachments(attachmentKey(atom.sessionId, atom.folder))}
+            conversation={{
+              branch: item ? sessionBranch(item) : null, tokens: item?.tokens, switchingTo,
+              handoffLocked: !pickAgent && !switchingTo,
+            }}
             contextUsage={atom.sessionId === shownAtom?.sessionId ? shownAtomContext : contextUsageOf(getSession(atom.sessionId)?.events ?? [])}
             isNewSession={false} busy={pane.busy} sessionId={atom.sessionId}
           />
@@ -3731,9 +3769,17 @@ function App() {
   // One composer, drawn under the transcript on Chat and in the floating card
   // everywhere else. Draft and tray are module stores, so moving between the
   // two mounts loses nothing.
+  const floatShown = !designOpen && !issuesOpen && !spacesOpen && !fullPageOpen && !settingsOpen && viewTab !== "chat";
+  const canvasFullTab = floatShown && viewTab === "design" && !!selectedCanvas;
+  const conversation = canvasFullTab ? null : shownSession;
+  const contextActions = {
+    onAttach: () => void pickAttachments(attachmentKey(composerKey, composerProject)),
+    onMentionPage: pagesEnabled ? () => setPagePickerOpen(true) : undefined,
+  };
   const composer = (floating: boolean) => (
     <ChatInput
       floating={floating}
+      inlineContext={conversation && <AddContext {...contextActions} />}
       placeholder={!selectedSessionId && pendingIssue ? "Describe an issue. @files. /skills."
         : !floating && !shownSession ? "Ask anything, / for commands, @ for context" : undefined}
       onSend={(message, attachments, annotations, delivery) => {
@@ -3764,7 +3810,7 @@ function App() {
       onCancelQueued={handleCancelQueued}
       onCancelRecording={cancelRecording}
       dictating={recorder.state !== "idle"}
-      dictation={activeServer === LOCAL && dictateControl}
+      dictation={(canvasFullTab ? activeServer === LOCAL : conversationDictation) && dictateControl}
       away={!!canvasComposerKey || !!atomComposerKey}
       queuedCount={queuedMessages.length}
       busy={busy}
@@ -3825,6 +3871,7 @@ function App() {
       }
       pending={
         <>
+        {selectedSessionId && move.pending}
         {!selectedSessionId && cloud.state && <CloudSetup cloud={cloud} />}
         {selectedSessionId && <RecoveryNotice key={`${activeServer}:${selectedSessionId}`} sessionId={selectedSessionId} server={activeServer} busy={busy} />}
         {selectedItem?.continueAt && (
@@ -3892,8 +3939,13 @@ function App() {
           onToggleWorktree={() => setUseWorktree(v => !v)}
           existingCheckout={existingWorktree ? existingWorktree.branch ?? "Detached HEAD" : undefined}
           destinationAbove={!floating && !shownSession}
-          onMentionPage={pagesEnabled ? () => setPagePickerOpen(true) : undefined}
-          onAttach={() => void pickAttachments(attachmentKey(composerKey, composerProject))}
+          {...(conversation ? { conversation: {
+            branch: prBranch ?? sessionBranch(conversation),
+            tokens: selectedItem?.tokens ?? conversation.tokens,
+            machine: move.menu,
+            switchingTo,
+            handoffLocked: !!conversation.forkFrom || !!backgroundTasks.length || !!queuedMessages.length,
+          } } : contextActions)}
           contextUsage={contextUsage}
           sessionId={selectedSessionId}
           isNewSession={!selectedSessionId}
@@ -3989,8 +4041,6 @@ function App() {
       updateManual={updateManual}
     />
   );
-  const floatShown = !designOpen && !issuesOpen && !spacesOpen && !fullPageOpen && !settingsOpen && viewTab !== "chat";
-  const canvasFullTab = floatShown && viewTab === "design" && !!selectedCanvas;
   const floatingComposer = floatShown && (selectedItem || !selectedSessionId) && (
     <FloatingComposer
       canvas={canvasFullTab}
@@ -4625,7 +4675,7 @@ function App() {
             <AtomPanel atom={shownAtom} tasks={atomTasks(shownAtom)}
               open={!boardShown && !settingsOpen && (shownAtomDock.main === "atom" || (shownAtomDock.open && shownAtomDock.active === "atom"))}
               presence={atomPresence(atomStatus(shownAtom.sessionId), !!atoms.activity.get(shownAtom.sessionId)?.thinking, askingSessions.has(shownAtom.sessionId), atomTasks(shownAtom))}
-              agents={atomAgents}
+              agents={atomAgents} onSwitchAgent={agentPickerFor(shownAtom)}
               favorite={shownAtom.favorite} onToggleFavorite={() => toggleFavorite(atoms.inventory?.atoms ?? [], shownAtom, atoms.move)}
               favoriteRefusal={favoritesFull(atoms.inventory?.atoms ?? []) ? FAVORITES_FULL : undefined}
               act={atoms.act} onOpenSession={openInAtoms} />
@@ -4954,6 +5004,7 @@ function App() {
       <PageMentionPicker contextKey={`${composerKey ?? "new"}:${activeServer}`} open={pagePickerOpen} onOpenChange={setPagePickerOpen}
         visibleProjects={space ? spaceProjects.map((p) => p.path) : null} onSelect={referencePage} />
     </MountOnce>}
+    {move.dialog}
     {canvasAttach && <AttachProjectDialog open onClose={() => setCanvasAttach(null)} initialServer={activeServer} projects={projects}
       onAttached={async (server, list) => {
         const path = await handleAttachProject(server, list, space);

@@ -1,37 +1,15 @@
 import React, { useState } from "react";
 import ReactDOM from "react-dom/client";
-import ChatInput from "@/components/ChatInput";
+import LiveComposer from "./composerVariants/LiveComposer";
+import { sessions } from "./composerVariants/fixtures";
 import FloatingComposer from "@/components/chat/FloatingComposer";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import DemoThemeBar from "@/demo/ThemeBar";
-import type { SessionIndexItem } from "@/types/events";
+import type { Harness } from "@/types/events";
 import "../App.css";
 
-(window as unknown as { __TAURI_EVENT_PLUGIN_INTERNALS__: unknown }).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
-  unregisterListener: () => {},
-};
-(window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
-  transformCallback: () => 1,
-  invoke: async (outer: string, outerArgs: Record<string, unknown>) => {
-    const cmd = outer === "server_invoke" ? (outerArgs.cmd as string) : outer;
-    console.log("invoke", cmd, outerArgs);
-    if (cmd.startsWith("plugin:event|")) return 1;
-    if (cmd === "list_open_apps") return [];
-    return null;
-  },
-};
-
-const item = {
-  sessionId: "s-hardcore",
-  title: "Add hardcore game mode",
-  harness: "codex",
-  cwd: "/Users/demo/carbon",
-  projectPath: "/Users/demo/carbon",
-  branch: "worktree-hardcore",
-  pinned: false,
-  archived: false,
-} as unknown as SessionIndexItem;
+const item = { ...sessions[0], title: "Add hardcore game mode" };
 
 const LINES = [
   "I’ll trace how /game starts a run, handles lives and traps, and records a finish.",
@@ -68,7 +46,9 @@ async function resizeCheck(): Promise<string> {
 }
 
 function Demo() {
-  const [busy, setBusy] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [atom, setAtom] = useState(false);
+  const [harness, setHarness] = useState<Harness>(item.harness);
   const [title, setTitle] = useState(item.title);
   const [pinned, setPinned] = useState(false);
   const [narrow, setNarrow] = useState(false);
@@ -82,22 +62,25 @@ function Demo() {
         <DemoThemeBar />
         <Button size="sm" variant="secondary" onClick={() => setBusy(!busy)}>{busy ? "Stop turn" : "Start turn"}</Button>
         <Button size="sm" variant="secondary" onClick={() => setNarrow(!narrow)}>{narrow ? "Wide column" : "Narrow column"}</Button>
+        <Button size="sm" variant="secondary" disabled={fresh} aria-pressed={atom} onClick={() => setAtom(!atom)}>Atom</Button>
         <Button size="sm" variant="secondary" onClick={() => setFresh(!fresh)}>{fresh ? "Session" : "New task"}</Button>
         <Button size="sm" variant="secondary" onClick={() => void resizeCheck().then(note)}>Run resize check</Button>
         <output aria-label="Last action" className="text-ui text-muted-foreground">{log[0]}</output>
       </div>
       {/* Stands in for the Files tab: a column the card floats over. */}
       <div
-        className="content-backdrop relative min-h-0 flex-1 overflow-hidden rounded-lg border border-hairline"
-        style={{ maxWidth: narrow ? 520 : undefined }}
+        className="content-backdrop relative ml-auto min-h-0 w-full flex-1 overflow-hidden rounded-lg border border-hairline"
+        style={{ maxWidth: narrow ? 360 : undefined }}
       >
         <pre className="h-full overflow-auto p-4 font-mono text-xs text-muted-foreground">
           {Array.from({ length: 80 }, (_, i) => `${String(i + 1).padStart(3)}  const floor${i} = buildFloor(${i}, { traps: hardcore ? 3 : 1 });`).join("\n")}
         </pre>
         <FloatingComposer
-          item={fresh ? null : ({ ...item, title, pinned } as SessionIndexItem)}
+          item={fresh ? null : { ...item, title, pinned, harness }}
+          title={atom ? "Atlas" : undefined}
+          goToChat={fresh ? undefined : () => note("Opened chat")}
           busy={!fresh && busy}
-          actions={{
+          actions={atom ? undefined : {
             onRename: (t) => { setTitle(t); note(`renamed to ${t}`); },
             onSetFlags: (f) => { if (f.pinned !== undefined) setPinned(f.pinned); note(`flags ${JSON.stringify(f)}`); },
             onFork: (w) => note(`fork ${w ? "worktree" : "here"}`),
@@ -109,18 +92,9 @@ function Demo() {
             </div>
           )}
           composer={
-            <ChatInput floating busy={!fresh && busy} isNewTask={fresh} sessionId={fresh ? null : item.sessionId} onSend={(m) => note(`sent: ${m}`)}
-              // Stands in for the new-task pickers: labels that never truncate.
-              toolbar={
-                <div data-composer-toolbar className="flex min-w-0 items-center gap-0.5 px-1 text-ui text-muted-foreground">
-                  {["carbonhq", "Worktree", "main", "Full access"].map((l) => (
-                    <span key={l} className="shrink-0 px-2 py-1 whitespace-nowrap">{l}</span>
-                  ))}
-                  <span className="ml-auto flex min-w-0 items-center whitespace-nowrap px-2">Opus 5.5 · High</span>
-                </div>
-              }
-              onStop={() => setBusy(false)}
-              commands={[{ name: "review", description: "Review the diff", source: "builtin" } as never]} />
+            <LiveComposer layout="current" floating atomName={atom && !fresh ? "Atlas" : undefined}
+              initialHarness={harness} state={fresh ? "new" : busy ? "busy" : "idle"} onAgentChange={setHarness}
+              changeState={next => { setFresh(next === "new"); setBusy(next === "busy"); }} />
           }
         />
       </div>
@@ -128,7 +102,9 @@ function Demo() {
   );
 }
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
+const root = ReactDOM.createRoot(document.getElementById("root")!);
+if (import.meta.hot) import.meta.hot.dispose(() => root.unmount());
+root.render(
   <React.StrictMode>
     <TooltipProvider>
       <Demo />

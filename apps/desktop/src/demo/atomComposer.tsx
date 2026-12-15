@@ -4,19 +4,20 @@ import ReactDOM from "react-dom/client";
 import ChatInput from "@/components/ChatInput";
 import { AtomConversation } from "@/components/atoms/AtomConversation";
 import { NO_PLACE } from "@/components/canvases/CanvasComposer";
-import ComposerToolbar from "@/components/composer/ComposerToolbar";
+import ComposerToolbar, { AddContext } from "@/components/composer/ComposerToolbar";
 import DictateControl from "@/components/composer/DictateControl";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import DemoThemeBar from "@/demo/ThemeBar";
 import { LOCAL } from "@/lib/transport";
 import type { RecorderState } from "@/hooks/useTranscription";
-import type { ApprovalPolicy, Effort, Model } from "@/types/events";
+import { models } from "./composerModels";
+import type { ApprovalPolicy, Effort, Harness } from "@/types/events";
 import "../App.css";
 import "@/components/atoms/atoms-workspace.css";
 
 /// The Atom composer as `App` mounts it (`atomComposer`): the real `ChatInput`
-/// with its compact toolbar inside `.atom-conversation`, so the page's own
+/// with its conversation toolbar inside `.atom-conversation`, so the page's own
 /// styles apply. Sends and stops are logged above it. **Run checks** reads back
 /// radii, transitions, the press rule and the focus edge; **Hold send pressed**
 /// applies the send button's own `:active` rules inline for a screenshot.
@@ -29,6 +30,8 @@ import "@/components/atoms/atoms-workspace.css";
   invoke: async (outer: string, outerArgs: Record<string, unknown>) => {
     const cmd = outer === "server_invoke" ? (outerArgs.cmd as string) : outer;
     if (cmd.startsWith("plugin:event|")) return 1;
+    if (cmd === "list_servers" || cmd === "agent_availability") return [];
+    if (cmd === "local_server") return { id: "local", status: "connected" };
     return null;
   },
 };
@@ -83,11 +86,6 @@ async function runChecks(): Promise<string> {
   return lines.join("\n");
 }
 
-const MODELS: Model[] = [
-  { id: "opus", label: "Opus 5.5", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high", arg: "opus", provider: "", acceptsImages: true, secondary: false },
-  { id: "sonnet", label: "Sonnet 5.5", efforts: ["low", "medium", "high"], defaultEffort: "high", arg: "sonnet", provider: "", acceptsImages: true, secondary: false },
-] as Model[];
-
 const WIDTHS = { Full: null, "600px": 600, "480px": 480, "360px": 360, "320px": 320 } as const;
 
 function Demo() {
@@ -97,6 +95,7 @@ function Demo() {
   const [error, setError] = useState(false);
   const [recorder, setRecorder] = useState<RecorderState>("idle");
   const [width, setWidth] = useState<keyof typeof WIDTHS>("Full");
+  const [harness, setHarness] = useState<Harness>("claude_code");
   const [modelId, setModelId] = useState("opus");
   const [effort, setEffort] = useState<Effort | null>("high");
   const [mode, setMode] = useState<ApprovalPolicy>("auto");
@@ -146,10 +145,10 @@ function Demo() {
               </div>
               <div className="atom-composer shrink-0">
                 <ChatInput
-                  compactToolbar
+                  inlineContext={<AddContext onAttach={() => note("attach")} />}
                   sessionId="s-atlas"
                   cwd="/Users/me/.carbon/atoms/a1"
-                  placeholder={busy ? "Queue a follow-up…" : "Message Atlas…"}
+                  placeholder="Message Atlas…"
                   held={held ? "Starting…" : null}
                   busy={busy}
                   onSend={(text) => note(`sent: ${JSON.stringify(text)}`)}
@@ -165,13 +164,19 @@ function Demo() {
                   toolbar={
                     <ComposerToolbar
                       {...NO_PLACE}
-                      server={LOCAL} projectPath="/Users/me/.carbon/atoms/a1" harness="claude_code" onHarnessChange={() => {}}
-                      models={MODELS} modelId={modelId} effort={effort}
+                      server={LOCAL} projectPath="/Users/me/.carbon/atoms/a1" harness={harness}
+                      onHarnessChange={next => {
+                        const model = models[next][0];
+                        setHarness(next);
+                        setModelId(model.id);
+                        setEffort(model.defaultEffort);
+                      }}
+                      models={models[harness]} modelId={modelId} effort={effort}
                       fast={false} fastNote={null} onFastChange={() => {}}
                       onModelChange={(id, e) => { setModelId(id); setEffort(e); }}
                       onRefreshModels={() => {}} onReloadModels={() => {}} onSeedProvider={() => {}} loadingModels={false}
                       permissionMode={mode} onPermissionModeChange={setMode}
-                      onAttach={() => note("attach")}
+                      conversation={{ branch: null, tokens: 98_000 }}
                       contextUsage={{ used: 41_000, max: 200_000 }}
                       isNewSession={false} busy={busy} sessionId="s-atlas"
                     />

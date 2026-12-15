@@ -1,6 +1,6 @@
 import type { CloudPicker } from "@/hooks/useCloud";
 import type { ReactNode } from "react";
-import { FileText, Plus } from "lucide-react";
+import { FileText, GitBranch, Plus } from "lucide-react";
 
 import BranchSwitchDialog from "@/components/composer/BranchSwitchDialog";
 import ContextMeter, { LiveContextMeter } from "@/components/composer/ContextMeter";
@@ -15,6 +15,10 @@ import WorktreeMenu from "@/components/composer/WorktreeMenu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import type { ServerId } from "@/lib/transport";
+import ConversationMachine, { type MachineMenu } from "./ConversationMachine";
+import { compactTokens } from "@/lib/format";
+import { similar, useSessionDerived } from "@/lib/sessionStore";
+import { costLabel, sessionSpend } from "@/lib/apiCost";
 import ShortcutKeys from "@/components/ShortcutKeys";
 import { lockedMidTurn } from "@/lib/liveControls";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -78,12 +82,6 @@ export type ComposerToolbarProps = {
   useWorktree: boolean;
   onToggleWorktree: () => void;
 
-  /// Opens the file picker. The attachments themselves are held in a
-  /// module-level store keyed by session, not passed through here — this row is
-  /// handed to `ChatInput` as an opaque node, so the two cannot share props.
-  onAttach: () => void;
-  onMentionPage?: () => void;
-
   /// How full the model's context is, or `null` before any turn has reported
   /// it. Sits at the far end of the row rather than among the pickers: it
   /// reports rather than sets, and nothing here changes it.
@@ -107,13 +105,11 @@ export type ComposerToolbarProps = {
   /// Extra controls after the attach button, for a surface with an action of
   /// its own — the canvas composer's image generation.
   extra?: ReactNode;
-};
+} & (
+  | { onAttach: () => void; onMentionPage?: () => void; conversation?: never }
+  | { onAttach?: never; onMentionPage?: never; conversation: { branch: string | null; tokens?: number; machine?: MachineMenu; switchingTo?: Harness; handoffLocked?: boolean } }
+);
 
-/// The composer's control row. Model and permission change a running session in
-/// place; project, branch, and worktree decide where it starts and disappear
-/// once it has — a control that can never be used is noise, and the session
-/// header already shows the project and branch. Its own spacing from the card is
-/// the caller's, since only the caller knows which side of it the row sits on.
 export default function ComposerToolbar({
   server,
   harness,
@@ -150,6 +146,7 @@ export default function ComposerToolbar({
   onToggleWorktree,
   onAttach,
   onMentionPage,
+  conversation,
   contextUsage,
   isNewSession,
   busy,
@@ -169,6 +166,8 @@ export default function ComposerToolbar({
       fastNote={fastNote}
       onFastChange={onFastChange}
       isNewSession={isNewSession}
+      switchingTo={conversation?.switchingTo}
+      allowHandoff={!!conversation && !conversation.machine?.progress && !conversation.handoffLocked}
       busy={busy}
       onChange={onModelChange}
       onRefreshModels={onRefreshModels}
@@ -180,37 +179,16 @@ export default function ComposerToolbar({
 
   return (
     // The floating composer reads this to keep its card wide enough for the row.
-    <div data-composer-toolbar className="flex min-w-0 items-center gap-0.5 px-1">
-      {/* No radius override: `icon-sm` already carries the app's rounded-square,
-          and a circle here would be the one round control in a row of them. */}
-      {onMentionPage ? <DropdownMenu>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <DropdownMenuTrigger asChild><Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Add context"
-            className="text-muted-foreground"
-          >
-            <Plus />
-          </Button></DropdownMenuTrigger>
-        </TooltipTrigger>
-        <TooltipContent side="top">
-          Add context
-          <ShortcutKeys ids={["attach"]} />
-        </TooltipContent>
-      </Tooltip>
-      {/* The default width is the trigger's, a lone icon here, so the rows wrapped. */}
-      <DropdownMenuContent align="start" className="w-max">
-        <DropdownMenuItem onSelect={onAttach}><Plus />Attach files<ShortcutKeys ids={["attach"]} className="ml-auto" /></DropdownMenuItem>
-        <DropdownMenuItem onSelect={onMentionPage}><FileText />Reference a Page</DropdownMenuItem>
-      </DropdownMenuContent>
-      </DropdownMenu> : <Tooltip><TooltipTrigger asChild><Button type="button" variant="ghost" size="icon-sm" aria-label="Attach files" className="text-muted-foreground" onClick={onAttach}><Plus /></Button></TooltipTrigger><TooltipContent side="top">Attach files<ShortcutKeys ids={["attach"]} /></TooltipContent></Tooltip>}
-
+    <div data-composer-toolbar data-conversation={conversation ? "" : undefined} className="flex min-w-0 items-center gap-0.5 px-1">
+      {onAttach && <AddContext onAttach={onAttach} onMentionPage={onMentionPage} />}
       {extra}
 
       {!modelLast && model}
+      {conversation && <ConversationMachine key={sessionId} server={server} menu={conversation.machine} />}
+      {conversation?.branch && <span className="conversation-branch inline-flex min-w-0 items-center gap-1 px-1">
+        <GitBranch className="size-3.5 shrink-0" />
+        <span className="truncate" title={conversation.branch}>{conversation.branch}</span>
+      </span>}
 
       {isNewSession && !destinationAbove && (projectPicker ?? (
         <ProjectSelector
@@ -227,16 +205,16 @@ export default function ComposerToolbar({
           harness={harness}
           value={permissionMode}
           onChange={onPermissionModeChange}
-          locked={lockedMidTurn(harness, "stance", busy)}
+          locked={!!conversation?.switchingTo || lockedMidTurn(harness, "stance", busy)}
         />
       )}
       {isAcp(harness) && (
         <AgentModeSelector
-          key={`${server}:${sessionId ?? harness}`}
+          key={`${server}:${harness}:${sessionId}`}
           server={server}
           harness={harness}
           sessionId={sessionId}
-          locked={lockedMidTurn(harness, "stance", busy)}
+          locked={!!conversation?.switchingTo || lockedMidTurn(harness, "stance", busy)}
         />
       )}
 
@@ -263,14 +241,56 @@ export default function ComposerToolbar({
       )}
 
       {(contextUsage || sessionId) && (
-        <div className="ml-auto">
+        <div className="ml-auto flex items-center">
           {!contextUsage && sessionId && harness === "claude_code"
             ? <LiveContextMeter key={`${server}:${sessionId}`} sessionId={sessionId} server={server} busy={busy} />
             : <ContextMeter reading={contextUsage} />}
+          {conversation && <ConversationSpend modelId={modelId} sessionId={sessionId} tokens={conversation.tokens} />}
         </div>
       )}
 
       {modelLast && <div className="ml-auto flex min-w-0 items-center">{model}</div>}
     </div>
+  );
+}
+
+export function AddContext({ onAttach, onMentionPage }: { onAttach: () => void; onMentionPage?: () => void }) {
+  const label = onMentionPage ? "Add context" : "Attach files";
+  const button = (
+    <Button type="button" variant="ghost" size="icon-sm" aria-label={label}
+      className="text-muted-foreground" onClick={onMentionPage ? undefined : onAttach}>
+      <Plus />
+    </Button>
+  );
+  const trigger = (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        {onMentionPage ? <DropdownMenuTrigger asChild>{button}</DropdownMenuTrigger> : button}
+      </TooltipTrigger>
+      <TooltipContent side="top">{label}<ShortcutKeys ids={["attach"]} /></TooltipContent>
+    </Tooltip>
+  );
+  if (!onMentionPage) return trigger;
+  return (
+    <DropdownMenu>
+      {trigger}
+      <DropdownMenuContent align="start" className="w-max">
+        <DropdownMenuItem onSelect={onAttach}><Plus />Attach files<ShortcutKeys ids={["attach"]} className="ml-auto" /></DropdownMenuItem>
+        <DropdownMenuItem onSelect={onMentionPage}><FileText />Reference a Page</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function ConversationSpend({ sessionId, modelId, tokens }: { sessionId: string | null; modelId: string; tokens?: number }) {
+  const spend = useSessionDerived(sessionId, sessionSpend, similar);
+  const cost = costLabel(spend, modelId, tokens);
+  return (
+    <>
+      {tokens != null && <span className="ml-2 whitespace-nowrap tabular-nums">
+        <span className="text-foreground">{compactTokens(tokens)}</span> tokens
+      </span>}
+      {cost != null && <span className="ml-2 whitespace-nowrap tabular-nums">{cost}</span>}
+    </>
   );
 }

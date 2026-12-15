@@ -11,8 +11,7 @@
 //! Four things differ from fx and each is measured, not assumed:
 //!
 //! - **Carbon picks the session id.** `_meta.sessionId` on `session/new` is
-//!   honoured and `session/resume` in a fresh process finds it, so the index id
-//!   *is* the resume handle and `thread_id` stays `None`.
+//!   honoured and `session/resume` in a fresh process finds it.
 //! - **Rules ride `session/new._meta.rules`** and persist onto grok's own
 //!   session record — a resume in a fresh process sending no rules still obeyed
 //!   them. So there is no prompt to append to and nothing to strip on the way
@@ -75,9 +74,7 @@ const SYSTEM_PROMPT: &str = include_str!("system_prompt.md");
 #[derive(Clone, Debug)]
 pub struct GrokSession {
     pub client: RpcClient,
-    /// **Carbon's own id**, which grok adopted — not one grok minted. So this is
-    /// the index's `session_id` and the `--resume` handle both, and no
-    /// `thread_id` slot is needed.
+    /// Grok's resume handle, distinct from the Carbon id after an agent switch.
     pub id: String,
     /// The JSON-RPC id of the `session/prompt` now running, or `None` between
     /// turns. The read loop settles the turn on that id's response.
@@ -107,11 +104,8 @@ pub async fn init(
     // Ahead of the spawn: everything between the spawn and the kill-wrapped
     // `open_session` below has to be infallible, or a `?` returns leaving a
     // child nothing can reach.
-    let seq_start = if is_new_session {
-        0
-    } else {
-        next_seq_by_session_id(session_id).await?
-    };
+    let seq_start = next_seq_by_session_id(session_id).await?;
+    let native_id = crate::store::native_session_id(session_id).await?;
 
     let bin = crate::binpath::grok().await;
     let mut command = crate::binpath::command(&bin);
@@ -183,6 +177,7 @@ pub async fn init(
     let pending: PendingPermissions = Default::default();
 
     let reader = ReaderHandles {
+        native_id: native_id.clone(),
         client: client.clone(),
         session_id: session_id.to_string(),
         session_cwd: session_cwd.to_string(),
@@ -226,7 +221,7 @@ pub async fn init(
 
     let answer = match open_session(
         &client,
-        session_id,
+        &native_id,
         session_cwd,
         permission_mode,
         is_new_session,
@@ -259,7 +254,7 @@ pub async fn init(
 
     let session = GrokSession {
         client,
-        id: session_id.to_string(),
+        id: native_id,
         prompt_id: Arc::new(std::sync::Mutex::new(None)),
     };
     let _ = ready_tx.send(session.clone());
@@ -767,6 +762,7 @@ pub fn cancel(session: &GrokSession) -> Result<()> {
 
 /// The handles the read loop needs that are not per-event state.
 struct ReaderHandles {
+    native_id: String,
     client: RpcClient,
     session_id: String,
     session_cwd: String,
@@ -847,7 +843,7 @@ async fn read_stdout(
                             // and it is announced nowhere but `subagent_spawned`.
                             // Unfiltered, the child's thinking and tool calls are
                             // painted into the parent's chat.
-                            if note.session_id != handles.session_id {
+                            if note.session_id != handles.native_id {
                                 continue;
                             }
                             // Two facts about the session rather than events in

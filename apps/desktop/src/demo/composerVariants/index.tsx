@@ -37,7 +37,7 @@ const moreStates = [
 
 function Demo() {
   const [index, setIndex] = useState(() => Math.max(0, layouts.findIndex(([id]) => id === location.hash.slice(1))));
-  const [state, setState] = useState<Scenario>("new");
+  const [state, setState] = useState<Scenario>(() => location.hash === "#current" ? "idle" : "new");
   const [width, setWidth] = useState(800);
   const extra = moreStates.find(([id]) => id === state);
   function choose(i: number) {

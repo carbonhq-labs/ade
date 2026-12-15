@@ -1,5 +1,5 @@
 import { HARNESS_ORDER } from "@/lib/model";
-import type { Attachment, Harness, Model, Project, SessionIndexItem, SlashCommand } from "@/types/events";
+import type { Attachment, Project, SessionIndexItem, SlashCommand } from "@/types/events";
 
 export const draftKey = "composer-preview";
 const now = new Date().toISOString();
@@ -26,19 +26,7 @@ export const sessions: SessionIndexItem[] = ["Review the sidebar", "Polish keybo
   created: now, modified: now, archived: false, pinned: false, hidden: false, aside: false, continueOff: false,
 }));
 
-function model(id: string, label: string, provider: string, supportsFast = false): Model {
-  return {
-    id, label, provider, supportsFast, arg: id, acceptsImages: true, secondary: false,
-    efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high",
-  };
-}
-const claude = [model("opus", "Opus 5.5", "anthropic", true), model("sonnet", "Sonnet 5.5", "anthropic")];
-const codex = [model("gpt-6.1-sol", "GPT-6.1 Sol", "openai", true), model("gpt-6", "GPT-6", "openai", true)];
-export const models: Record<Harness, Model[]> = {
-  claude_code: claude, codex, fx: [...claude, ...codex], pi: [...codex, ...claude],
-  vibe: [model("devstral", "Devstral", "mistral")],
-  grok: [model("grok-4.7", "Grok 4.7", "xai", true)],
-};
+export { models } from "../composerModels";
 export const commands: SlashCommand[] = [
   ["review", "Review the current changes"],
   ["compact", "Summarize this conversation"],
@@ -91,6 +79,10 @@ Object.assign(window, {
       const matches = (text: string, query: unknown) => text.toLowerCase().includes(String(query ?? "").toLowerCase());
       switch (cmd) {
         case "plugin:event|listen": return 1;
+        case "machine_usage": return { cores: 4, cpu: 0.02, memory: [524288, 16357786], disk: [21810381, 67108864] };
+        case "list_servers": return [{ id: "demo", name: "Cloud", on: true, status: "connected" }];
+        case "local_machine_name": return "Matthieu’s MacBook Pro";
+        case "local_server": return { id: "local", status: "connected" };
         case "agent_availability": return HARNESS_ORDER.map(harness => ({ harness, available: true }));
         case "plugin:dialog|open": return (args.options as { directory?: boolean }).directory ? "/demo/playground" : chooseFiles();
         case "read_attachments": return (args.paths as string[]).map(path => selected.get(path));
