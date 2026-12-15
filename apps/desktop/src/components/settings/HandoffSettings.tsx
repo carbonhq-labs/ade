@@ -101,11 +101,7 @@ export default function HandoffSettings() {
   );
 }
 
-/// The composer with its row risen out of the top edge and a cursor on it,
-/// since "the composer's top edge" says little until it is seen — the Island
-/// tab's pictures for the same reason. Drawn with the row's own buttons and the
-/// composer's own surface, from the reader's config, so a switch, a new button
-/// or a move shows up here as it is made.
+/// The preview uses the real buttons so it reflects each edit immediately.
 function RowPicture({ config }: { config: HandoffConfig }) {
   const buttons = config.flatMap((entry) => {
     if (entry.kind === "builtin") {

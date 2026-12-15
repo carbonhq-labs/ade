@@ -8,16 +8,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import DemoThemeBar from "@/demo/ThemeBar";
 import { file, play, swell, type Voice } from "@/demo/swell";
 import "../App.css";
-import sendUrl from "../../../island/Island/send.wav?url";
 
-/// A builder for dictation's start and stop sounds. Start only says the mic is
-/// open; stop says the words landed. Each is a few notes in the send sound's
-/// family — sines swelling in, optionally sliding into pitch, detuned for
-/// shimmer, with an echo — and every knob is a slider. Releasing a slider
-/// plays what it changed. The config persists in local storage, and Copy hands
-/// over the JSON a picked sound gets rendered to a wav from. Judge in Safari,
-/// the app's engine.
-///
+/// Audition start and stop tones in Safari. Copy exports the settings for WAV rendering.
 /// Nothing built here was picked: dictation kept Handy's marimba pair (2026-10-22).
 
 type Sound = {
@@ -141,7 +133,6 @@ const build =
     });
   };
 
-const SEND = file(sendUrl);
 const ms = (v: number) => `${Math.round(v * 1000)}ms`;
 const pct = (v: number) => `${Math.round(v * 100)}%`;
 
@@ -266,7 +257,6 @@ function Demo() {
   const inUse = () => {
     playOne("start");
     playOne("stop", 1.2);
-    play(SEND, latest.current.volume, 1.9);
   };
   const copy = () => {
     void navigator.clipboard.writeText(JSON.stringify(config, null, 2));
@@ -297,9 +287,6 @@ function Demo() {
         </Button>
         <Button size="sm" variant="outline" onClick={() => play(file(stopUrl), config.volume)}>
           Current stop
-        </Button>
-        <Button size="sm" variant="outline" onClick={() => play(SEND, config.volume)}>
-          Send
         </Button>
       </div>
 

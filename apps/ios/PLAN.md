@@ -42,7 +42,7 @@ For build, test and wire-maintenance steps, read [README.md](README.md).
 - **Dictation**, transcribed on the Mac: the phone records a 16kHz mono WAV,
   uploads it through `POST /upload` and calls `transcribe_upload`. Only the
   Mac's server has that command, and its welcome frame says `dictation: true`,
-  so the mic is drawn nowhere else. Both composers carry it, and the Island's
+  so the mic is drawn nowhere else. Both composers carry it, and the
   voice orb takes the row while it records.
 
 Left out: push, attachment picking in the composer, the Diff/Files/Browser views,
@@ -103,8 +103,7 @@ Rationale and the screens it was judged on are in #631.
   alert.
 - **Orbs.** [Orb.swift](Carbon/Orb.swift) is the one place app states map to
   the package's: working, delegating (gyro), background (spiral), reconnecting
-  (lighthouse, fast), loading. Dictation is the Island's `VoiceOrb`, shared by
-  path from `apps/island/Island` the way the Island shares this app's client,
+  (lighthouse, fast), loading. Dictation uses the local `VoiceOrb`,
   driven by the recorder's meter.
 
 **Screens are checked by `DesignTests`**, which walks every screen and failure

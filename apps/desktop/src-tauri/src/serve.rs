@@ -734,9 +734,6 @@ struct Hello {
     token: String,
     #[serde(default)]
     host: Option<HostOffer>,
-    /// `"island"` from Carbon Island, which [`island_used`] counts by.
-    #[serde(default)]
-    client: Option<String>,
     /// The client reports the sessions it starts here itself — the reader's
     /// app on another machine — so this server must not count them too.
     #[serde(default)]
@@ -1278,8 +1275,6 @@ async fn connection(
     // through the tunnel or a `carbon-serve` listener too, neither of them hosts.
     let counts = hello.as_ref().is_some_and(|h| h.counts);
     let hello = hello.filter(|_| hosts);
-    // The local listener alone, like the host offer: the island runs on this Mac.
-    let island = hello.as_ref().is_some_and(|h| h.client.as_deref() == Some("island"));
     let offer = hello.and_then(|h| h.host);
     if let Some(offer) = offer {
         *host() = Some(Host { connection, browser: offer.browser, frames: replies.clone(), waiting: HashMap::new() });
@@ -1351,14 +1346,8 @@ async fn connection(
         let watch = (call.cmd == "watch_docs").then(|| canvas_watch.clone());
         tokio::spawn(crate::analytics::CLIENT_COUNTS.scope(counts, async move {
             let _permit = permit;
-            let args = tag_dictation(&call.cmd, call.args, island);
-            let reply = match dispatch(&call.cmd, args, sink, watch, figma_credentials).await {
-                Ok(ok) => {
-                    if island {
-                        island_used(&call.cmd);
-                    }
-                    json!({ "id": call.id, "ok": ok })
-                }
+            let reply = match dispatch(&call.cmd, call.args, sink, watch, figma_credentials).await {
+                Ok(ok) => json!({ "id": call.id, "ok": ok }),
                 Err(err) => json!({ "id": call.id, "err": err }),
             };
             if !*replies.closed.borrow() {
@@ -1378,44 +1367,6 @@ async fn connection(
     drop(replies);
     let _ = writer.await;
     failed.map_or(Ok(()), |e| Err(e.into()))
-}
-
-/// Dictation forwarded to the app carries `via`, set here off the hello and
-/// never taken from the caller, so only the island's connection counts as the
-/// island in `transcribe_audio`'s report.
-#[cfg(feature = "desktop")]
-fn tag_dictation(cmd: &str, args: Value, island: bool) -> Value {
-    if !crate::transcription::HOSTED.contains(&cmd) {
-        return args;
-    }
-    let mut args = match args {
-        Value::Object(args) => args,
-        _ => serde_json::Map::new(),
-    };
-    args.remove("via");
-    if island {
-        args.insert("via".into(), json!("island"));
-    }
-    Value::Object(args)
-}
-
-#[cfg(not(feature = "desktop"))]
-fn tag_dictation(_: &str, args: Value, _: bool) -> Value {
-    args
-}
-
-/// What the island did, counted off its connection rather than a per-call
-/// argument, and on the call succeeding. Each is also activity: somebody
-/// working through the island all day with Carbon's window hidden is using Carbon.
-fn island_used(cmd: &str) {
-    let feature = match cmd {
-        "island_opened" => "island_open",
-        "send_msg" => "island_send",
-        "respond_permission" | "answer_questions" => "island_card",
-        _ => return,
-    };
-    crate::analytics::track("feature_used", json!({ "feature": feature }));
-    crate::analytics::track_active_day();
 }
 
 /// A reply from the host, handed to the call waiting on it.
@@ -1586,17 +1537,10 @@ async fn dispatch_core(cmd: &str, args: Value, sink: Sink, canvas_watch: Option<
     ) {
         return dispatch_mac(cmd, args, sink).await;
     }
-    // The recorder and model live in the app, so a client with no microphone
-    // of its own — the Island — dictates through the app's.
+    // The recorder and model live in the app.
     #[cfg(feature = "desktop")]
     if crate::transcription::HOSTED.contains(&cmd) {
         return host_call(cmd, args).await.unwrap_or_else(|| Err(json!("Open Carbon to dictate.")));
-    }
-    // The Island's title opens its session in the app's window, which only the
-    // app can raise, and the island opens on the session that window shows.
-    #[cfg(feature = "desktop")]
-    if matches!(cmd, "show_session" | "selected_session") {
-        return host_call(cmd, args).await.unwrap_or_else(|| Err(json!("Carbon's window is closed.")));
     }
     // A `carbon-serve` updates itself; the Mac's server follows the app instead.
     #[cfg(not(feature = "desktop"))]
@@ -1749,9 +1693,6 @@ async fn dispatch_core(cmd: &str, args: Value, sink: Sink, canvas_watch: Option<
         track_feature(feature: String, target: Option<crate::BrowserTarget>) => ok(crate::track_feature(feature, target));
         track_render_error(code: Option<u32>, frames: Vec<String>) => ok(crate::track_render_error(code, frames));
         track_active_day() => ok(crate::analytics::track_active_day());
-        // The panel opening, which nothing else reaches the server for; counted
-        // by `island_used` off the connection, so the call itself does nothing.
-        island_opened() => ok(());
 
         // Git and files.
         list_worktrees(cwd: String) => git::list_worktrees(&cwd).await;
@@ -1801,15 +1742,6 @@ async fn dispatch_core(cmd: &str, args: Value, sink: Sink, canvas_watch: Option<
         read_attachments(paths: Vec<String>) => ok(crate::attachments::read_attachments(paths).await);
         list_drafts() => crate::drafts::list_drafts().await;
         save_draft(draft: Value) => crate::drafts::save_draft(draft).await;
-        // The island's ⌘S. Unlike `save_draft`, which the app's own autosave
-        // calls on every pause in typing, it says so: nothing else tells the app.
-        create_draft(draft: Value) => {
-            let saved = crate::drafts::save_draft(draft).await;
-            if saved.is_ok() {
-                sink.emit(crate::drafts::DRAFTS_CHANGED, ()).ok();
-            }
-            saved
-        };
         delete_draft(id: String) => crate::drafts::delete_draft(id).await;
         read_doc(path: String) => crate::docs::read_doc(path).await;
         list_pages(query: Option<String>, project_path: Option<String>, trashed: Option<bool>) => crate::pages::list_pages(query, project_path, trashed).await;
@@ -2227,15 +2159,6 @@ mod tests {
         std::fs::write(&file, "").unwrap();
         assert!(!tunnel_origin("", &file), "an empty file names nothing");
         std::fs::remove_file(&file).ok();
-    }
-
-    #[cfg(feature = "desktop")]
-    #[test]
-    fn dictation_via_comes_from_the_connection() {
-        let forged = json!({ "via": "island", "path": "/x.wav" });
-        assert_eq!(tag_dictation("retry_transcription", forged.clone(), false), json!({ "path": "/x.wav" }));
-        assert_eq!(tag_dictation("stop_transcription", Value::Null, true), json!({ "via": "island" }));
-        assert_eq!(tag_dictation("send_msg", forged.clone(), false), forged);
     }
 
     #[test]

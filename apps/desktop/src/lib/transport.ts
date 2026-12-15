@@ -148,10 +148,10 @@ function unwrapArgs(args: Rec): { args: Rec; server: ServerId | null } {
   return { args: out, server };
 }
 
-/// Commands that name a session but act on this Mac — its browser tabs, its
-/// banners, the island's pick — and so never follow the session to its server.
+/// Commands that name a session but act on this Mac — its browser tabs and
+/// banners — and so never follow the session to its server.
 const onThisMac = (cmd: string): boolean =>
-  cmd.startsWith("browser_") || cmd === "notify_session" || cmd === "set_app_selection";
+  cmd.startsWith("browser_") || cmd === "notify_session";
 
 /// What the app answers itself: the browser, dictation, banners, the updater,
 /// the server list, opening apps and terminals. Every other local command goes
@@ -228,20 +228,6 @@ export const APP_COMMANDS = new Set([
   "dismiss_quit",
   "list_open_apps",
   "open_in_app",
-  "configure_island",
-  "island_running",
-  "set_app_selection",
-  "island_done",
-  "island_prefs",
-  "set_island_pref",
-  "island_panel",
-  "island_dictation",
-  "island_ink_snapshot",
-  "island_ink_save",
-  "island_capture_start",
-  "island_capture_image",
-  "island_capture_save",
-  "island_capture_cancel",
   "open_login_terminal",
   "run_agent_login",
   "update_agent_in_terminal",

@@ -16,9 +16,7 @@ open Carbon.xcodeproj
 
 [`project.yml`](project.yml) is the source of the generated project. It names
 the Swift package revision, deployment target, schemes and signing settings.
-Do not hand-edit or commit the generated `.xcodeproj`. The app also compiles
-the Island's `VoiceOrb.swift` and Metal source by relative path, so retain the
-repository layout when opening it.
+Do not hand-edit or commit the generated `.xcodeproj`.
 
 To compile without device signing, choose an installed simulator:
 
@@ -47,9 +45,7 @@ an answerable request.
 
 [`Images.swift`](Carbon/Images.swift) loads prompt, tool-result and Markdown
 images. Archived paths are owner-local and load from that server's `/file`
-using a Bearer header. Keep the server id in image cache keys. The iOS client
-and Island share some source files by path; check both callers before changing
-shared types or platform conditionals.
+using a Bearer header. Keep the server id in image cache keys.
 
 ## Validation
 

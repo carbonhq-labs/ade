@@ -288,13 +288,9 @@ struct Capture {
     buf: Vec<f32>,
     /// Samples of `buf` already handed to [`Tap::pull`].
     pulled: usize,
-    /// Set by [`Tap::take`] until the live decoder has closed the stretch the
-    /// take ended. A pull in that gap would read the *next* stretch's first
-    /// samples into the stream being finalized.
-    held: bool,
 }
 
-/// A handle on a recording's buffer, for the stop, the cut and the live decoder.
+/// A handle on a recording's buffer, for the stop and the live decoder.
 #[derive(Clone)]
 pub struct Tap {
     capture: Arc<Mutex<Capture>>,
@@ -313,22 +309,12 @@ impl Tap {
         self.capture.lock().unwrap().buf.extend_from_slice(samples);
     }
 
-    /// Raw samples captured since the last pull. Empty while a take is held.
+    /// Raw samples captured since the last pull.
     pub fn pull(&self) -> Vec<f32> {
         let Ok(mut c) = self.capture.lock() else { return Vec::new() };
-        if c.held {
-            return Vec::new();
-        }
         let new = c.buf[c.pulled..].to_vec();
         c.pulled = c.buf.len();
         new
-    }
-
-    /// Lets pulls read the next stretch.
-    pub fn release(&self) {
-        if let Ok(mut c) = self.capture.lock() {
-            c.held = false;
-        }
     }
 
     /// Empties the buffer: the stretch as 16kHz mono, `None` where it held
@@ -338,7 +324,6 @@ impl Tap {
         let captured = std::mem::take(&mut c.buf);
         let unpulled = captured[c.pulled.min(captured.len())..].to_vec();
         c.pulled = 0;
-        c.held = true;
         drop(c);
 
         if captured.iter().all(|s| s.abs() < SILENCE_PEAK) {
@@ -456,14 +441,6 @@ impl Recording {
     pub fn close(self) -> Tap {
         drop(self.stream);
         self.tap
-    }
-
-    /// What has been said so far, taken out of the buffer with the microphone
-    /// left open, so the next stretch starts empty. The Island cuts here to put
-    /// a screenshot between two stretches of speech without losing a word to a
-    /// stop and a start. Silence answers `None`, as [`Recording::finish`] does.
-    pub fn cut(&self) -> Result<(Option<Vec<f32>>, Vec<f32>)> {
-        self.tap.take()
     }
 }
 
@@ -756,10 +733,8 @@ mod tests {
         assert_eq!(pieced, resample(audio, 48_000));
     }
 
-    /// A take hands over only what no pull read, and holds pulls off until the
-    /// stretch it ended is closed — or the next stretch leaks into it.
     #[test]
-    fn a_take_hands_over_the_unpulled_tail_and_holds_pulls() {
+    fn a_take_hands_over_the_unpulled_tail() {
         let tap = Tap::new(1, TARGET_RATE);
         tap.push(&[0.5; 10]);
         assert_eq!(tap.pull().len(), 10);
@@ -768,11 +743,6 @@ mod tests {
         let (audio, unpulled) = tap.take().unwrap();
         assert_eq!(audio.unwrap().len(), 14);
         assert_eq!(unpulled.len(), 4);
-
-        tap.push(&[0.5; 3]);
-        assert!(tap.pull().is_empty(), "held until released");
-        tap.release();
-        assert_eq!(tap.pull().len(), 3);
     }
 
     /// Nothing the detector calls speech is no reason to send nothing.

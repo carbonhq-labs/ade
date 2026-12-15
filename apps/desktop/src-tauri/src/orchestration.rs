@@ -1163,28 +1163,6 @@ pub async fn answer_host(cmd: &str, args: serde_json::Value) -> Result<serde_jso
             crate::wake::mirror(id, args["waking"] == true, failure, stamp);
             Ok(serde_json::Value::Null)
         }
-        "show_session" => {
-            let id = args["sessionId"]
-                .as_str()
-                .ok_or("show_session wants a sessionId")?;
-            let app = crate::transcription::app().ok_or("Carbon is not ready yet.")?;
-            crate::notifications::activate(app, id);
-            Ok(serde_json::Value::Null)
-        }
-        // Only while the window has focus: the island opens on Carbon's pick when
-        // tapped over Carbon, and asking here rather than by bundle id there also
-        // covers `tauri dev`, whose bare binary has none.
-        "selected_session" => {
-            use tauri::Manager;
-            let app = crate::transcription::app().ok_or("Carbon is not ready yet.")?;
-            let focused = app
-                .get_webview_window("main")
-                .and_then(|w| w.is_focused().ok())
-                .unwrap_or(false);
-            Ok(serde_json::json!(focused
-                .then(crate::apps::app_selection)
-                .flatten()))
-        }
         "close_session" => {
             #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux", windows)))]
             if let Some(id) = args["sessionId"].as_str() {

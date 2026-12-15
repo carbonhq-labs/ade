@@ -150,10 +150,7 @@ fn hold(queue: &mut Vec<QueuedMessage>, message: QueuedMessage) {
     queue.insert(at, message);
 }
 
-/// Tells every client what a session still holds. `send_msg` answers only the
-/// sender, so without this a prompt queued from the island or `carbon session
-/// send` showed nowhere until its flush. Emitted under the lock, so two
-/// changes racing each other can never arrive in the wrong order.
+/// Only the sender receives the send reply. Publish under the queue lock so every client sees changes in order.
 pub async fn publish_queue(session_id: &str, queued: &QueuedMessages, app: &Sink) {
     let held = queued.lock().await;
     let event = QueueChangedEvent {

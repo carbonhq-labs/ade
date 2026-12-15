@@ -58,17 +58,13 @@ Run Carbon in a graphical desktop session. The current Linux desktop needs **X11
 Install these through your distribution's package manager. Package names vary by distribution:
 
 - **GTK 3** and **WebKitGTK 4.1** runtime libraries for the desktop shell.
-- **Python 3**, **PyGObject** (`python3-gi`), **GI Cairo bindings** (`python3-gi-cairo`) and **python3-websocket** for the Linux desktop integration.
 - **fontconfig** for font discovery.
 - **xclip** on X11, or **wl-clipboard** on Wayland, for clipboard integration.
-- **scrot** for X11 screenshots. On Wayland, use a desktop screenshot portal or **grim** and **slurp**.
 - **pactl** from **pulseaudio-utils** for muting speakers during dictation.
 - **ffmpeg** for media capture and processing.
 - For an AppImage, your distribution's **FUSE 2** compatibility library if launching reports a missing `libfuse.so.2`.
 
-Debian package names such as `python3-gi-cairo` and `python3-websocket` may have different equivalents on RPM distributions. A package installing successfully does not confirm that every desktop helper is installed. Start the app from a terminal if it fails to open, and check its error output for missing libraries or tools.
-
-On X11, hold Shift and draw during dictation to insert an annotated screenshot between spoken phrases. On Wayland, use Capture to annotate a still. If your desktop doesn’t offer a shortcut picker, bind `/usr/bin/python3 ~/.carbon/island-linux.py --toggle` and `/usr/bin/python3 ~/.carbon/island-linux.py --capture` after launching Carbon and enabling Island. Settings shows the commands for your Carbon home.
+A package installing successfully does not confirm that every desktop helper is installed. Start the app from a terminal if it fails to open, and check its error output for missing libraries or tools.
 
 If Chromium waits on first launch, check for a desktop keyring prompt. If no compatible installer is available, use the [server setup](/server) from an existing Carbon client.
 

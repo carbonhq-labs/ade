@@ -1,6 +1,6 @@
 import { readLocalStorage } from "@/hooks/useLocalStorage";
 
-/// Settings → Personalization's Sounds switch for the window and Island notification chimes.
+/// Settings → Personalization's Sounds switch for the window.
 ///
 /// Its own module so `tick.ts` can read it without importing `sound.ts`, whose
 /// load builds `Audio` elements a test environment does not have.

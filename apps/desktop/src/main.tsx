@@ -6,7 +6,6 @@ import FirstLaunch from "@/components/onboarding/FirstLaunch";
 import CrashScreen from "@/components/CrashScreen";
 import { trackActiveDay } from "@/lib/analytics";
 import { onFocusChange } from "@/lib/focus";
-import { applyIsland, applyIslandNotificationSound } from "@/lib/island";
 import { startSurveys } from "@/lib/surveys";
 import { startAgentUpdateChecks } from "@/hooks/useAgentUpdates";
 import { applyZoom } from "@/lib/zoom";
@@ -29,7 +28,6 @@ onFocusChange((focused) => {
 // It refuses itself under CARBON_NO_ANALYTICS, so this is unconditional.
 void startSurveys();
 startAgentUpdateChecks();
-void applyIslandNotificationSound().then(() => applyIsland());
 // The webview opens at 100% whatever the reader left it at.
 applyZoom();
 applyStoredFont();

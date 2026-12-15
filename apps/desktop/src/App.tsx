@@ -430,10 +430,6 @@ function App() {
   useEffect(() => {
     if (selectedSessionId) setOpenDraftId(null);
   }, [selectedSessionId]);
-  // Carbon Island opens on this session when tapped over Carbon's window.
-  useEffect(() => {
-    void invoke("set_app_selection", { sessionId: selectedSessionId }).catch(() => {});
-  }, [selectedSessionId]);
   // `carbon draft rm` or `start` can take the open draft away; leave it then.
   useEffect(() => {
     if (openDraftId && !drafts.some((d) => d.id === openDraftId)) setOpenDraftId(null);

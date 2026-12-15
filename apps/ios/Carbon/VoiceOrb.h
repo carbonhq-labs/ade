@@ -1,5 +1,3 @@
-// Shared by every orb shader: the shipped one in VoiceOrb.metal and the Orb
-// Lab's candidates, which include this by path.
 #pragma once
 #include <metal_stdlib>
 #include <SwiftUI/SwiftUI_Metal.h>

@@ -8,7 +8,6 @@ on:
       - '.github/scripts/*linux*'
       - 'apps/desktop/**'
       - 'apps/cli/**'
-      - 'apps/island/linux/**'
       - 'apps/web/src/lib/linux-download.ts'
       - 'pnpm-lock.yaml'
   workflow_dispatch:
@@ -62,7 +61,7 @@ jobs:
       - name: Install packaging dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential libclang-dev clang cmake ninja-build libnss3 xvfb xauth sway xwayland dbus-daemon python3-gi python3-gi-cairo gir1.2-gtk-3.0 python3-websocket libxss1 libgbm1 libx11-xcb1 pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libasound2-dev rpm libarchive-tools libsodium-dev pulseaudio pulseaudio-utils libasound2-plugins espeak-ng
+          sudo apt-get install -y build-essential libclang-dev clang cmake ninja-build libnss3 xvfb xauth sway xwayland dbus-daemon python3-websocket libxss1 libgbm1 libx11-xcb1 pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libasound2-dev rpm libarchive-tools libsodium-dev pulseaudio pulseaudio-utils libasound2-plugins espeak-ng
           cd "$RUNNER_TEMP"
           curl -fsSL --retry 3 https://codeload.github.com/jedisct1/minisign/tar.gz/refs/tags/0.11 -o minisign.tar.gz
           echo "74c2c78a1cd51a43a6c98f46a4eabefbc8668074ca9aa14115544276b663fc55  minisign.tar.gz" | sha256sum -c
@@ -76,9 +75,6 @@ jobs:
           python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
           cd apps/web
           pnpm test:download
-      - name: Test GTK companion
-        working-directory: apps/island/linux
-        run: xvfb-run -a /usr/bin/python3 -B -m unittest
       - name: Build native CLI sidecar
         run: bash apps/desktop/scripts/linux-packaging/build-cli.sh '${{ matrix.target }}'
       - name: Set the Linux beta version in this checkout
@@ -115,7 +111,7 @@ jobs:
           docker run --rm -v "$bundle/deb:/packages:ro" -v "$scripts:/tests:ro" ubuntu:24.04 bash -ec '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update
-            apt-get install -y --no-install-recommends /packages/*.deb
+            apt-get install -y --no-install-recommends /packages/*.deb python3-websocket
             name=$(dpkg-deb -f /packages/*.deb Package)
             dpkg --verify "$name"
             carbon-cli --version
@@ -128,7 +124,7 @@ jobs:
           scripts="$PWD/apps/desktop/scripts/linux-packaging"
           bundle="$PWD/apps/desktop/src-tauri/target/$TARGET/release/bundle"
           docker run --rm -v "$bundle/rpm:/packages:ro" -v "$scripts:/tests:ro" fedora:43 bash -ec '
-            dnf install -y --setopt=install_weak_deps=False /packages/*.rpm
+            dnf install -y --setopt=install_weak_deps=False /packages/*.rpm python3-websocket-client
             rpm -V "$(rpm -qp --qf "%{NAME}" /packages/*.rpm)"
             carbon-cli --version
             python3 -B /tests/test-server.py /usr/bin/carbon-desktop

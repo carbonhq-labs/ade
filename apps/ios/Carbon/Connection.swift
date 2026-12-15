@@ -51,15 +51,10 @@ final class Connection {
     }
 
     let serverId: UUID
-    private(set) var url: String
+    let url: String
     private(set) var token: String
-    /// Reads the address afresh before each connect, for a server whose port
-    /// moves on every restart — the Island's This Mac. `nil` keeps the first.
-    var refresh: (() -> (url: String, token: String)?)?
     /// Whether the server can transcribe a phone's dictation; its welcome frame says.
     private(set) var dictation = false
-    /// Named in the hello; `"island"` is what the server counts the Island's use by.
-    var client: String?
     /// Every event frame, whole, with its name. Decoded by the store, which knows the type.
     var onEvent: (String, Data) -> Void = { _, _ in }
     var onState: (State) -> Void = { _ in }
@@ -111,7 +106,6 @@ final class Connection {
         task?.cancel(with: .goingAway, reason: nil)
         drop("Reconnecting")
         stopped = false
-        if let fresh = refresh?() { (url, token) = fresh }
         guard let address = socketURL(url) else {
             stopped = true
             onState(.failed(.badAddress))
@@ -134,8 +128,7 @@ final class Connection {
 
     private func run(_ t: URLSessionWebSocketTask, _ gen: Int) async {
         do {
-            var fields: [String: JSON] = ["v": JSON(serveProtocol), "token": .string(token), "figmaCredentials": .bool(true)]
-            if let client { fields["client"] = .string(client) }
+            let fields: [String: JSON] = ["v": JSON(serveProtocol), "token": .string(token), "figmaCredentials": .bool(true)]
             let hello = try JSONEncoder().encode(fields)
             try await t.send(.string(String(decoding: hello, as: UTF8.self)))
             let welcome = try await receive(t)

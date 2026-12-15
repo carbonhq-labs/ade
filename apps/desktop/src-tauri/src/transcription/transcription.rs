@@ -114,7 +114,7 @@ pub struct TranscriptionState {
     live: Mutex<Option<Live>>,
     engine: Engine,
     /// What [`stop_on_sleep`] made of a recording it closed, waiting for that
-    /// client's stop: the window's first, the Island's second. One each, so a
+    /// client's stop: the window's first, the server's second. One each, so a
     /// later sleep under the other client cannot overwrite it.
     interrupted: [Mutex<Option<Interruption>>; 2],
     /// Held by a start from its ownership check to its open.
@@ -333,19 +333,14 @@ pub enum StartRefusal {
 pub async fn start_transcription(
     state: State<'_, TranscriptionState>,
 ) -> Result<Option<StartRefusal>, String> {
-    // Held across the check and the open, so an Island start landing at the same
-    // moment waits rather than both passing an empty recorder and one replacing
-    // the other.
     let _starting = state.starting.lock().await;
-    // Refused rather than taken over, as the Island refuses the window's: the
-    // Island would go on drawing a recording that had been moved out from under it.
     if HOST_OWNS.load(std::sync::atomic::Ordering::SeqCst) && state.recording.lock().await.is_some() {
-        return Err("The Island is dictating. Stop it there first.".into());
+        return Err("Another client is dictating. Stop dictation there first.".into());
     }
     open_recorder(&state, false).await
 }
 
-/// Opens the microphone for the window, or for the Island where `host`.
+/// Clear an earlier interruption only for the client starting this recording.
 async fn open_recorder(
     state: &TranscriptionState,
     host: bool,
@@ -409,10 +404,9 @@ async fn open_recorder(
 static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
 
 /// The dictation commands the server hands to the app, for [`answer_host`].
-pub const HOSTED: [&str; 6] = [
+pub const HOSTED: [&str; 5] = [
     "start_transcription",
     "stop_transcription",
-    "cut_transcription",
     "transcription_level",
     "cancel_transcription",
     "retry_transcription",
@@ -428,40 +422,9 @@ pub fn app() -> Option<&'static AppHandle> {
     APP.get()
 }
 
-/// Whether the recorder holds the Island's recording rather than the app's own.
-/// There is one recorder and two clients, so neither may stop or read the
-/// other's: a start from the app hands it back to the app.
 static HOST_OWNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-#[cfg(target_os = "linux")]
-static ISLAND_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-#[cfg(target_os = "linux")]
-static ISLAND_POLLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// If the companion crashes, its meter stops polling before it can close the microphone.
-#[cfg(target_os = "linux")]
-async fn watch_island_recording(app: AppHandle, generation: u64) {
-    use std::sync::atomic::Ordering::SeqCst;
-    use tauri::Manager;
-
-    let state = app.state::<TranscriptionState>();
-    while HOST_OWNS.load(SeqCst) {
-        let polls = ISLAND_POLLS.load(SeqCst);
-        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-        let _starting = state.starting.lock().await;
-        if ISLAND_GENERATION.load(SeqCst) != generation || !HOST_OWNS.load(SeqCst) || state.recording.lock().await.is_none() {
-            return;
-        }
-        if ISLAND_POLLS.load(SeqCst) == polls && HOST_OWNS.swap(false, SeqCst) {
-            let _ = cancel_transcription(app.state()).await;
-            return;
-        }
-    }
-}
-
-/// Dictation asked for through the server rather than the webview — the
-/// Island's route, since it holds no microphone or model of its own.
-/// `None` where `cmd` is not dictation.
+/// Handles server dictation without taking over a recording started in the window.
 pub async fn answer_host(cmd: &str, args: &serde_json::Value) -> Option<Result<serde_json::Value, String>> {
     use std::sync::atomic::Ordering::SeqCst;
     use tauri::Manager;
@@ -477,53 +440,32 @@ pub async fn answer_host(cmd: &str, args: &serde_json::Value) -> Option<Result<s
         // Held across the check and the open; see `start_transcription`.
         let _starting = state.starting.lock().await;
         let owns = HOST_OWNS.load(SeqCst);
-        // An Island recording found here is one the Island lost — it starts only
-        // when idle, so a restarted Island would otherwise be locked out for good.
         if !owns && state.recording.lock().await.is_some() {
             return Some(Err("Carbon is already dictating.".into()));
         }
         let started = open_recorder(&state, true).await;
-        // A refused start replaced nothing, so a lost recording it found is
-        // still the Island's to stop.
         HOST_OWNS.store(owns || matches!(started, Ok(None)), SeqCst);
-        #[cfg(target_os = "linux")]
-        if matches!(started, Ok(None)) {
-            let generation = ISLAND_GENERATION.fetch_add(1, SeqCst) + 1;
-            if args["via"] == "island" {
-                tauri::async_runtime::spawn(watch_island_recording(app.clone(), generation));
-            }
-        }
         return Some(started.and_then(json));
     }
     let owns = HOST_OWNS.load(SeqCst);
-    // Set by the server off the connection that asked, never by the caller.
-    let via = if args["via"] == "island" { "island" } else { "app" };
     Some(match cmd {
-        // Ahead of the ownership check: the window may have started since the
-        // sleep, and the Island's interrupted words are still the Island's.
         "stop_transcription" => match take_interrupted(&state, true).await {
             Some(outcome) => json(outcome),
             None if !owns => Err("Dictation moved to Carbon's window.".into()),
             None => {
                 HOST_OWNS.store(false, SeqCst);
-                finish_recording(&state, true, via).await.and_then(json)
+                finish_recording(&state, true).await.and_then(json)
             }
         },
-        "cut_transcription" if !owns => Err("Dictation moved to Carbon's window.".into()),
-        "cut_transcription" => cut_transcription(&state, via).await.and_then(json),
         "transcription_level" if !owns => json(0.0),
-        "transcription_level" => {
-            #[cfg(target_os = "linux")]
-            ISLAND_POLLS.fetch_add(1, SeqCst);
-            transcription_level(state).await.and_then(json)
-        }
+        "transcription_level" => transcription_level(state).await.and_then(json),
         "cancel_transcription" if !owns => json(()),
         "cancel_transcription" => {
             HOST_OWNS.store(false, SeqCst);
             cancel_transcription(state).await.and_then(json)
         }
         _ => match args["path"].as_str() {
-            Some(path) => retry(&state, path.to_string(), via).await.and_then(json),
+            Some(path) => retry(&state, path.to_string()).await.and_then(json),
             None => Err("retry_transcription wants a path".into()),
         },
     })
@@ -537,7 +479,7 @@ pub async fn answer_host(cmd: &str, args: &serde_json::Value) -> Option<Result<s
 ///
 /// `heard` is what the live decode made of the same audio, used where the
 /// model that heard it is still the one selected. `via` is who dictated —
-/// `app`, `island` or `phone` — for the report alone.
+/// `app` or `phone` — for the report alone.
 async fn transcribe_audio(
     state: &TranscriptionState,
     audio: Vec<f32>,
@@ -602,15 +544,13 @@ async fn transcribe_audio(
 pub async fn stop_transcription(
     state: State<'_, TranscriptionState>,
 ) -> Result<TranscribeOutcome, String> {
-    finish_recording(&state, false, "app").await
+    finish_recording(&state, false).await
 }
 
-/// The stop, for the window or for the Island where `host`. A recording the
-/// Mac's sleep closed answers first: the client is stopping what it started.
+/// Return any recording closed by sleep before touching the current one.
 async fn finish_recording(
     state: &TranscriptionState,
     host: bool,
-    via: &'static str,
 ) -> Result<TranscribeOutcome, String> {
     if let Some(outcome) = take_interrupted(state, host).await {
         return Ok(outcome);
@@ -663,47 +603,10 @@ async fn finish_recording(
         None => None,
     };
 
-    Ok(transcribe_audio(&state, audio, saved, heard, via).await)
+    Ok(transcribe_audio(&state, audio, saved, heard, "app").await)
 }
 
-/// Transcribes what has been said so far and leaves the microphone open: the
-/// Island's screenshot, taken mid-sentence, lands between the words before it
-/// and the words after. A stop and a start would lose what was said between
-/// the two. Nothing recording, or only silence, answers `Empty` — a cut with no
-/// words before it is ordinary, not a microphone fault.
-async fn cut_transcription(state: &TranscriptionState, via: &'static str) -> Result<TranscribeOutcome, String> {
-    let (captured, pending) = {
-        let recording = state.recording.lock().await;
-        let Some(recording) = recording.as_ref() else {
-            return Ok(TranscribeOutcome::Empty);
-        };
-        let (captured, unpulled) = recording.cut().map_err(|e| e.to_string())?;
-        // Sent under the recording's lock, so a stop's take — and its message
-        // to the worker — lands after this cut's, never between the two.
-        // Told even about a silent stretch, so the next starts a fresh stream.
-        let pending = state.live.lock().await.as_ref().map(|live| live.cut(unpulled, captured.is_some()));
-        (captured, pending)
-    };
-    let Some(audio) = captured else {
-        return Ok(TranscribeOutcome::Empty);
-    };
-    // Parked before the worker is waited on, as the stop does.
-    let saved = match recordings::save(&audio).await {
-        Ok(path) => Some(path),
-        Err(e) => {
-            eprintln!("[recording save err] {e:#}");
-            None
-        }
-    };
-    let heard = match pending {
-        Some(pending) => pending.heard().await,
-        None => None,
-    };
-
-    Ok(transcribe_audio(state, audio, saved, heard, via).await)
-}
-
-/// Runs a kept recording through the model again.
+/// Runs a saved recording through the model again.
 ///
 /// The path is the one a failing outcome handed out, and [`recordings::read`]
 /// is what refuses anything outside the recordings directory — this opens a file
@@ -714,15 +617,14 @@ pub async fn retry_transcription(
     state: State<'_, TranscriptionState>,
     path: String,
 ) -> Result<TranscribeOutcome, String> {
-    retry(&state, path, "app").await
+    retry(&state, path).await
 }
 
-/// [`retry_transcription`] for the window or, through the server, the island.
-async fn retry(state: &TranscriptionState, path: String, via: &'static str) -> Result<TranscribeOutcome, String> {
+async fn retry(state: &TranscriptionState, path: String) -> Result<TranscribeOutcome, String> {
     let path = PathBuf::from(path);
     let audio = recordings::read(&path).await.map_err(|e| format!("{e:#}"))?;
 
-    Ok(transcribe_audio(state, audio, Some(path), None, via).await)
+    Ok(transcribe_audio(state, audio, Some(path), None, "app").await)
 }
 
 /// Transcribes a WAV another machine uploaded through `/upload` — a phone's
@@ -844,7 +746,7 @@ fn suspend(app: &AppHandle) {
 /// stream closes inside the notification, before the machine goes down. The
 /// resample and the save follow on a task, held for the owning client's stop,
 /// which answers with a Retry; `transcription_interrupted` tells the window to
-/// ask, and the Island asks when the reader presses stop.
+/// ask for the interrupted recording.
 #[cfg(target_os = "macos")]
 pub fn stop_on_sleep(app: &AppHandle) {
     use std::ptr::NonNull;
@@ -1070,14 +972,7 @@ mod bench {
             })
         };
 
-        // An Island cut a third of the way in, mid-pause, then the rest.
-        let third = captured.len() / 3 / 1920 * 1920;
-        play(captured[..third].to_vec(), tap.clone()).await.unwrap();
-        let t = Instant::now();
-        let (_, unpulled) = tap.take().unwrap();
-        let cut = live.cut(unpulled, true).heard().await.expect("cut decoded live");
-        eprintln!("cut: {:?}\n  {}", t.elapsed(), cut.text.unwrap());
-        play(captured[third..].to_vec(), tap.clone()).await.unwrap();
+        play(captured, tap.clone()).await.unwrap();
 
         let t = Instant::now();
         let (_, unpulled) = tap.take().unwrap();

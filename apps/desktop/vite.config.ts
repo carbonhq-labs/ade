@@ -94,9 +94,6 @@ export default defineConfig(async ({ command }) => ({
   // would inline that chunk into the worker's own script; `es` keeps it a
   // separate file the worker fetches once it has booted.
   worker: { format: "es" as const },
-  build: process.platform === "win32" || process.env.TAURI_ENV_PLATFORM === "windows" ? {
-    rolldownOptions: { input: [url("./index.html"), url("./island-windows.html")] },
-  } : undefined,
 
   test: {
     // `.claude/worktrees` holds live agent worktrees — full checkouts of this

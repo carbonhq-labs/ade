@@ -41,7 +41,6 @@ import { isAcp } from "@/lib/acpAgents";
 import { pendingAgentOptions, reconcileAgentOptions, rememberAgentOptions, isAgentOptionExplicit } from "@/lib/agentOptions";
 import { lockedMidTurn } from "@/lib/liveControls";
 import { defaultModel, fxListFor, isUnsetModel, landedFxModel, rememberedModel, seededFxModel, usableEffort, usableFxModel, usableModel } from "@/lib/model";
-import { islandOn } from "@/lib/island";
 import { notifyOS } from "@/lib/notify";
 import { setOlderLoader } from "@/lib/olderPages";
 import { honoursMode, stanceFor } from "@/lib/permission";
@@ -415,11 +414,7 @@ export function useSessions() {
     // current — and a stale non-empty set survives there across a restart. Only
     // an event this run writes here, which is what makes it honest.
     const [tasksBySession, setTasksBySession] = useState<Record<string, BackgroundTask[]>>({});
-    // sessionId → prompts typed during a running turn, oldest first, still
-    // waiting for the backend to hand them to the CLI. Mirrors the queue in
-    // `Session`, which is the authority and says so on every `queue_changed`,
-    // since a prompt queued from the island or the CLI reaches no send here. Nothing is persisted on either side, so both die with the
-    // process and neither can come back stale.
+    // CLI prompts also reach this queue, so mirror the backend’s queue_changed events.
     const [queuedBySession, setQueuedBySession] = useState<Record<string, QueuedPrompt[]>>({});
 
     // Read across the cancel's await, so it comes from a ref rather than the
@@ -3358,7 +3353,7 @@ const canAnnounce = (sessionId: string): boolean => {
   return allowedInSpace(projectsRef.current, space, projectPath);
 };
 
-const announce = (sessionId: string, kind: NoticeKind, label: string, inIsland = true): boolean => {
+const announce = (sessionId: string, kind: NoticeKind, label: string): boolean => {
   const item = sessionIndexItemsRef.current.find((i) => i.sessionId === sessionId);
 
   // A session in another space keeps running; it just has no channel here.
@@ -3372,24 +3367,6 @@ const announce = (sessionId: string, kind: NoticeKind, label: string, inIsland =
 
   if (!isWindowFocused()) {
     if (quiet || !prefs.desktop) return false;
-    // A card is the island's to raise while it runs: its pill counts what waits
-    // and answers it in place, so a banner beside it says the same thing twice.
-    // The island watches This Mac alone, so a remote session keeps its banner.
-    if (kind === "asking" && serverOfSession(sessionId) === LOCAL && inIsland) {
-      void islandOn().then((on) => on || notifyOS(sessionId, kind, label, title));
-      return false;
-    }
-    // A finished turn is the island's done pill, which names the session and
-    // offers Open in app, so the banner would say it twice. A failed hand-off
-    // falls back to the banner rather than saying nothing.
-    if (kind === "completed" && serverOfSession(sessionId) === LOCAL) {
-      void islandOn().then((on) =>
-        on
-          ? invoke("island_done", { sessionId }).catch(() => notifyOS(sessionId, kind, label, title))
-          : notifyOS(sessionId, kind, label, title),
-      );
-      return false;
-    }
     // Same order as the card: the verb first, because *what is wanted* is the
     // one thing not on screen anywhere else. The session title follows as the
     // body — a banner lands in a stack beside every other app's, so it has to
@@ -3718,7 +3695,7 @@ useEffect(() => {
     noteSession(payload.sessionId, server);
     const fresh = payload.requests.some((request) => request.state === "pending" && !seen.has(request.id));
     for (const request of payload.requests) seen.add(request.id);
-    if (fresh) announce(payload.sessionId, "asking", "Needs a secret", false);
+    if (fresh) announce(payload.sessionId, "asking", "Needs a secret");
     if (!payload.requests.some((request) => request.state === "pending") && !asksBySessionRef.current[payload.sessionId]?.length) {
       dismissNotice(payload.sessionId, "asking");
     }

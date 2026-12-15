@@ -76,7 +76,7 @@ export default function QuitDialog() {
           <AlertDialogTitle>Quit Carbon?</AlertDialogTitle>
           <AlertDialogDescription>
             {IS_WINDOWS_DESKTOP
-              ? "Hide to tray keeps Island available. Quit leaves sessions and terminals running. Quit completely stops them."
+              ? "Hide to tray keeps Carbon running in the background. Quit leaves sessions and terminals running. Quit completely stops them."
               : "Sessions and terminals keep running in the background. Quit completely stops local sessions and your terminal tabs."}
           </AlertDialogDescription>
           {stopError && <p role="alert" className="text-sm text-destructive">{stopError}</p>}

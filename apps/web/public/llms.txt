@@ -20,7 +20,7 @@
 - Agents can start peer sessions and send them messages with the `carbon` CLI. The Crew panel shows child sessions, status, and requests that need attention. A review session can work from the source session's committed branch in its own worktree.
 - Session tools include a terminal, per-turn diffs, the working tree, commit history, and a file browser. The GitHub pull request view shows checks, review threads, and merge controls. The Issues workspace can browse, filter, create, and link Linear and GitHub issues. It can start a session from an issue.
 - Automations run saved prompts once or on a schedule. Each run starts a fresh session in the project's checkout, and its result appears in run history. The app and the CLI can manage the same schedules.
-- Settings include provider accounts, MCP servers, skills, keyboard shortcuts, themes, notifications, and custom composer buttons. Carbon Island is a native macOS companion for dictation, screenshots, session replies, and responding to permission and question cards from other apps.
+- Settings include provider accounts, MCP servers, skills, keyboard shortcuts, themes, notifications, and custom composer buttons.
 
 ### Browser, Design, and Spaces
 
@@ -38,7 +38,7 @@
 - Connect to another Mac or standalone server by address and token. Remote access can use OpenTunnel. The SwiftUI client for iPhone and iPad pairs with a Carbon server and runs sessions on that server. Pair via QR code or enter the address and token.
 - The `carbon` command talks to the owning server over a local Unix socket. A release app installs it at `~/.local/bin/carbon` and installs its agent skill. Command groups cover sessions, drafts, automations, issues, Pages, canvas, browser, sharing, secrets, servers, connected machines, agent capabilities, and models. Start with `carbon --help` or `carbon <group> --help`.
 - The owning server stores its transcripts, attachments, project metadata, Pages, and settings under `~/.carbon` by default. `CARBON_HOME` selects a different home. Agent CLIs also keep their own data. Back up Carbon and the agent's own history to preserve both.
-- Dictation in the Mac app and Carbon Island runs on the Mac. The iPhone client sends recordings to the connected Mac for transcription. Model providers receive prompts and context through their agent CLIs. GitHub, Linear, remote access, public sharing, and other integrations make network requests for the actions you use.
+- Dictation in the Mac app runs on the Mac. The iPhone client sends recordings to the connected Mac for transcription. Model providers receive prompts and context through their agent CLIs. GitHub, Linear, remote access, public sharing, and other integrations make network requests for the actions you use.
 - The Mac app sends basic usage and error telemetry. Analytics excludes prompt content, transcripts, source code, file paths, and error messages. Set `CARBON_NO_ANALYTICS` when launching Carbon to disable it. The standalone Linux server sends no analytics.
 - One-use secret hand-offs pass a value to an approved command, file, or browser form through a private request card. Carbon keeps the value out of saved transcripts and logs.
 
@@ -46,7 +46,7 @@
 
 - `apps/desktop` is the Tauri 2 desktop app. The frontend is React and TypeScript with Vite. Its Rust core launches and resumes agent processes, normalizes their events, stores transcripts as JSON Lines, and streams updates to clients. The desktop embeds Chromium through the Chromium Embedded Framework (CEF).
 - `apps/cli` builds the Rust `carbon` CLI. `crates/carbon-proto` defines the orchestration types shared by the CLI and the server. Remote clients use an authenticated WebSocket protocol. Reconnect restores persisted events and current server state, including pending requests.
-- `apps/ios` is the SwiftUI client built with XcodeGen. `apps/island` is the native macOS companion. `apps/web` is the Next.js website, and `apps/docs` is the Blume documentation site mounted at `/docs`.
+- `apps/ios` is the SwiftUI client built with XcodeGen. `apps/web` is the Next.js website, and `apps/docs` is the Blume documentation site mounted at `/docs`.
 - For development, install workspace dependencies with `pnpm install --frozen-lockfile`. From the repository root, `pnpm app` starts the desktop app, `pnpm web` starts the website, and `pnpm docs` starts the docs. See the engineering guides below for native setup and subsystem checks.
 
 ## Project and downloads
@@ -114,7 +114,6 @@
 - [Issue settings](https://carbonhq.sh/docs/settings/issues.md): Connect GitHub or Linear, browse issues, and create saved views.
 - [Composer buttons](https://carbonhq.sh/docs/settings/composer.md): Reorder built-in actions and add custom prompts.
 - [Dictation](https://carbonhq.sh/docs/settings/dictation.md): Download a speech model, choose a microphone, and dictate.
-- [Carbon Island](https://carbonhq.sh/docs/settings/island.md): Use session controls and answer requests over other Mac apps.
 - [Notifications](https://carbonhq.sh/docs/settings/notifications.md): Configure macOS banners, in-app cards, and status indicators.
 - [Personalization](https://carbonhq.sh/docs/settings/personalization.md): Themes, color mode, zoom, side panel placement, and sounds.
 - [Keyboard shortcuts](https://carbonhq.sh/docs/settings/shortcuts.md): Default shortcuts and how to change them.

@@ -23,8 +23,8 @@ final class Store {
     private(set) var serverState: [UUID: Connection.State] = [:]
     private(set) var items: [SessionKey: SessionItem] = [:]
     private(set) var transcripts: [SessionKey: Transcript] = [:]
-    private(set) var asks: [SessionKey: [AgentEvent]] = [:] { didSet { asksChanged() } }
-    private(set) var secrets: [SessionKey: [SecretHandoff]] = [:] { didSet { asksChanged() } }
+    private(set) var asks: [SessionKey: [AgentEvent]] = [:]
+    private(set) var secrets: [SessionKey: [SecretHandoff]] = [:]
     private(set) var queued: [SessionKey: [Queued]] = [:]
     private(set) var projects: [UUID: [Project]] = [:]
     /// Each repo's PR marks by branch, as `pr_marks` last answered.
@@ -45,17 +45,12 @@ final class Store {
     private(set) var agentOptionsRevision: [UUID: Int] = [:]
     private(set) var recoveryRevision: [SessionKey: Int] = [:]
 
-    /// For a client that reacts beside drawing: the Island opens itself on a card.
-    @ObservationIgnored var asksChanged: () -> Void = {}
     @ObservationIgnored private let path = NWPathMonitor()
     @ObservationIgnored private var reading: Set<UUID> = []
     @ObservationIgnored private var statuses: [SessionKey: StatusEvent] = [:]
     @ObservationIgnored private var connections: [UUID: Connection] = [:]
     @ObservationIgnored private var marksAt: [ProjectKey: Date] = [:]
     @ObservationIgnored private var marking: Set<ProjectKey> = []
-    /// `dropTranscripts` calls so far, and the session the last one kept, so a read out across a drop knows.
-    @ObservationIgnored private var drops = 0
-    @ObservationIgnored private var kept: SessionKey?
 
     init() {
         if let data = UserDefaults.standard.data(forKey: "servers"),
@@ -63,14 +58,6 @@ final class Store {
             servers = saved
         }
         for s in servers { start(s) }
-        watchNetwork()
-    }
-
-    /// One server, read through `read` at every connect rather than the
-    /// Keychain — the Island's This Mac, whose port and token are files.
-    init(local s: Server, read: @escaping () -> (url: String, token: String)?) {
-        servers = [s]
-        start(s, read: read, client: "island")
         watchNetwork()
     }
 
@@ -176,13 +163,11 @@ final class Store {
         UserDefaults.standard.set(try? JSONEncoder().encode(servers), forKey: "servers")
     }
 
-    private func start(_ s: Server, read: (() -> (url: String, token: String)?)? = nil, client: String? = nil) {
+    private func start(_ s: Server) {
         // No token saved connects anyway: the server refuses it, which draws as
         // a refused token, and that state is where a new one is pasted.
-        let token = read?()?.token ?? Keychain.get(s.id.uuidString) ?? ""
+        let token = Keychain.get(s.id.uuidString) ?? ""
         let c = Connection(serverId: s.id, url: s.url, token: token)
-        c.refresh = read
-        c.client = client
         c.onState = { [weak self] state in
             guard let self else { return }
             serverState[s.id] = state
@@ -318,16 +303,6 @@ final class Store {
         }
     }
 
-    /// Lets go of every transcript held but `kept`'s. The Island's close: held, each
-    /// grew by every event its session sent, and a day of them stayed in memory.
-    func dropTranscripts(keeping kept: SessionKey?) {
-        transcripts = transcripts.filter { $0.key == kept }
-        transcriptErrors = [:]
-        olderErrors = [:]
-        drops += 1
-        self.kept = kept
-    }
-
     /// Starts following a transcript without marking the session read.
     func load(_ key: SessionKey) async {
         if transcripts[key] == nil { await reload(key) }
@@ -346,7 +321,6 @@ final class Store {
     private func reload(_ key: SessionKey) async {
         guard let c = connections[key.server] else { return }
         let before = transcripts[key]?.ids ?? []
-        let drop = drops
         do {
             let recovered: SessionRecovery?
             do {
@@ -359,8 +333,7 @@ final class Store {
                 let snap: Snapshot? = try await c.call("get_session_by_id", ["sessionId": .string(key.id), "turns": 8])
                 recovered = snap.map { SessionRecovery(events: $0.events, olderBefore: $0.olderBefore, reset: true) }
             }
-            // Dropped while the read was out: writing it back would hold it, growing, until the next drop.
-            guard let recovered, drop == drops || key == kept else { return }
+            guard let recovered else { return }
             transcripts[key] = (transcripts[key] ?? Transcript()).recovering(recovered, held: before)
             transcriptErrors[key] = nil
         } catch {
@@ -600,15 +573,3 @@ enum Keychain {
         SecItemDelete(query(account) as CFDictionary)
     }
 }
-
-#if ISLAND_DEMO
-extension Store {
-    /// The island demo's cases: sessions and the cards they wait on, with no
-    /// server behind them. In this file, since both maps are `private(set)`.
-    func seed(_ server: UUID, items: [SessionItem], asks: [AgentEvent], prs: [String: [String: PrMark]] = [:]) {
-        for item in items { self.items[SessionKey(server: server, id: item.sessionId)] = item }
-        for ask in asks { self.asks[SessionKey(server: server, id: ask.sessionId), default: []].append(ask) }
-        for (path, byBranch) in prs { marks[ProjectKey(server: server, path: path)] = byBranch }
-    }
-}
-#endif

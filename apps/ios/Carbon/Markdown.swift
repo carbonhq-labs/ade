@@ -1,9 +1,5 @@
 import SwiftUI
 
-// The block half of a message's markdown, shared with the island by path:
-// each app draws the blocks its own way, inline runs through `inlineMarkdown`,
-// and a table through `MarkdownTable`, which takes the font and ink around it.
-
 enum MarkdownBlock {
     case prose(String), code(String), heading(Int, String), quote(String), rule
     case list([(marker: String, text: String, indent: Int)])

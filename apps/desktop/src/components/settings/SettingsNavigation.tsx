@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import {
   GitPullRequest, Activity, CircleUser, ListChecks, Bell, Building2, ChartColumn, Cloud, CreditCard, FolderGit2, Users, Blocks, Boxes, Info, Cpu, Keyboard, KeyRound, Layers, MessageSquareText,
-  Mic, Monitor, Newspaper, Paintbrush, Plug, Search, Server, X,
+  Mic, Newspaper, Paintbrush, Plug, Search, Server, X,
 } from "lucide-react";
 
 import { useRovingGroup } from "@/components/ThemeSwatches";
@@ -10,12 +10,11 @@ import { useChromium } from "@/lib/browser";
 import { DIGIT_CHORDS } from "@/lib/digitChords";
 import { FONT_SLOTS } from "@/lib/fontSize";
 import { BUILTIN_HANDOFF } from "@/lib/handoff";
-import { HAS_ISLAND } from "@/lib/island";
 import { managedCloud, useCloudAccount, useCloudPlan } from "@/lib/workspaceCloud";
 import { useServers } from "@/lib/servers";
 import { SHORTCUTS, SHORTCUT_GROUPS } from "@/lib/shortcuts";
 
-const pages = [
+export const SETTINGS_TABS = [
   { id: "cloudAccount", label: "My account", Icon: CircleUser, group: "", rows: ["Display name", "Plans and workspaces", "Password", "Sessions"] },
   { id: "appearance", label: "Personalization", Icon: Paintbrush, group: "",
     rows: ["Appearance", "Theme", "Mode", "Typography", "Main font", ...FONT_SLOTS.map(s => s.label), "Zoom", "Workspace", "Auto-hide side tabs outside Chat", "Issue details position", "Sounds", "Sidebar pages"] },
@@ -24,7 +23,6 @@ const pages = [
   { id: "notifications", label: "Notifications", Icon: Bell, group: "", rows: ["Desktop notifications", "Task titles", "In-app alerts", "Task sound", "Custom sound", "Task finished", "Needs input", "Local tasks", "Remote tasks"] },
   { id: "shortcuts", label: "Shortcuts", Icon: Keyboard, group: "", rows: ["Search shortcuts"] },
   { id: "transcription", label: "Transcription", Icon: Mic, group: "", rows: ["Model", "Input", "Microphone", "Mute while recording"] },
-  { id: "island", label: "Island", Icon: Monitor, group: "", rows: ["Carbon Island", "Activation", "Shortcut", "Open with", "Screenshot key", "Display", "Position", "Layout", "Messages"] },
   { id: "accounts", label: "Accounts", Icon: KeyRound, group: "Agents & tools", rows: ["Count Claude Code and Codex runs outside Carbon", "GitHub"] },
   { id: "agents", label: "Agents", Icon: Cpu, group: "Agents & tools", rows: ["Filter agents", "Add agent"] },
   { id: "mcp", label: "MCP", Icon: Plug, group: "Agents & tools", rows: ["Add server"] },
@@ -44,8 +42,7 @@ const pages = [
   { id: "about", label: "About", Icon: Info, group: "Carbon", rows: ["Software", "Updates", "Beta updates", "What's new", "Support", "Feedback"] },
 ] as const;
 
-export type SettingsTab = (typeof pages)[number]["id"];
-export const SETTINGS_TABS = pages.filter(page => HAS_ISLAND || page.id !== "island");
+export type SettingsTab = (typeof SETTINGS_TABS)[number]["id"];
 
 function useVisibleTabs() {
   const { w } = useCloudAccount();
