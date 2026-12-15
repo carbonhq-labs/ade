@@ -75,6 +75,65 @@ GOOGLE_CLIENT_SECRET=
 
 Run `pnpm start` in apps/cloud. Use the same frontend command as the demo. Set `DATABASE_URL` to use a separate Postgres database. Without it this mode persists data in cloud.sqlite. The listener defaults to loopback. Only override `HOST` behind a private network boundary. It cannot load the demo checkout. To smoke-test a disposable real small VM with a simulated Anthropic response, run `node check-boat.mjs --bill-boat`. It stops, resumes and deletes the test machine. Inspect Boat usage after any interrupted test.
 
+## Give an integration scoped API access
+
+In **Settings → Workspace → General → API keys**, choose **New key**. Select the fewest permissions you need, review the account and project, then copy the key to a secret manager before dismissing it. The service stores only a digest. Each key acts as the person who issued it in one workspace. Keys expire after 1, 7, 30 or 90 days. Revoke old keys to rotate them or free one of the 20 slots per person per workspace. Only your signed-in account can manage your keys. The local demo simulates compute. The hosted preview has no API access. Keep the private worker behind a trusted network and use HTTPS outside loopback.
+
+| Permission | HTTP route | Access |
+| --- | --- | --- |
+| `tasks:create` | `POST /api/v1/tasks` | Start a private task in the approved project with the selected agent, connection and size. |
+| `tasks:events` | `GET /api/v1/tasks/{id}/events` | Stream activity for a task or Atom you can access in that project. Owner-only events stay private. |
+| `tasks:reply` | `POST /api/v1/tasks/{id}/replies` | Send a follow-up to a running task or Atom you own in that project with the approved agent and connection. No automatic wake or approval of agent requests. |
+| `usage:read` | `GET /api/v1/usage` | Read the **whole workspace's** plan and balance, without individual usage rows. |
+
+Task permissions require exactly one project. Every request checks current membership, plan and grants; the machine owner must still have project access too. Losing membership invalidates your keys. Losing project access invalidates keys tied to that project, including any usage permission on the same key. Restoring those grants does not restore the keys. A disabled plan blocks requests but you can still revoke keys. Revocation stops new requests, not work already sent. Stop the machine in Carbon to end that work.
+
+**Write keys can spend money.** They allow an agent to run code with the project's environment, including variables, on the issuer's behalf. Normal machine-minute weights and workspace limits apply. Model charges are separate. The daily limit (1–100 creations and replies combined per key, UTC) counts admitted requests, including uncertain deliveries. It is not a spending cap. A new key is needed if the approved model or GitHub connection, project setup, uploaded copy, branch or creation rate no longer matches. A reply uses the running machine's existing rate. Keys cannot manage connections, change sharing, publish a PR or mint other keys.
+
+### Example client
+
+With Node 24, set `CARBON_CLOUD_URL` to the private service origin and supply `CARBON_API_KEY` from a secret manager. **This example starts a machine and sends a second prompt.** Try it on the local demo first. To use an existing task instead, copy the full ID from **Activity**.
+
+```js
+import { randomUUID } from "node:crypto";
+
+async function api(path, body) {
+  const response = await fetch(new URL("/api/v1/" + path, process.env.CARBON_CLOUD_URL), {
+    method: body ? "POST" : "GET", redirect: "error",
+    headers: { Authorization: `Bearer ${process.env.CARBON_API_KEY}`, "Content-Type": "application/json" },
+    body: body && JSON.stringify(body),
+  });
+  if (!response.ok) throw new Error(`Cloud ${response.status}: ${(await response.json()).message}`);
+  return response.json();
+}
+
+console.log(await api("usage"));
+const start = { requestId: randomUUID(), prompt: "Check the project's test commands." };
+const { taskId } = await api("tasks", start);
+console.log(taskId);
+const followUp = { requestId: randomUUID(), prompt: "Summarize any missing prerequisites.", delivery: "queue" };
+console.log(await api(`tasks/${taskId}/replies`, followUp));
+```
+
+Persist each `requestId` and body **before** sending if you need recovery. Use a fresh lowercase UUID for each new write. A prompt is required and limited to 16,000 characters. Do not send credentials. Only replies accept `delivery`: `queue`, `steer` or omit it for the agent default. No other fields or query parameters are accepted. The response is `{taskId, requestId, deduped}`: `201` for creation, `202` for a reply, `200` for a previously accepted write. This acknowledges dispatch, not completion.
+
+After a timeout, retry with the same body and ID, including after key rotation. The workspace and issuing member share the request-ID namespace. A definite allocation failure before any send can release the slot after cleanup. An ambiguous send never runs again automatically. Check Carbon before taking further action on `409` (changed, outstanding or unconfirmed work). `401` means invalid, revoked or expired key, `402` plan or allowance, `403` insufficient access, `429` daily limit or stream capacity.
+
+### Follow activity without opening chat
+
+Send the bearer header to the events route. Use a streaming HTTP client rather than a browser `EventSource`, which cannot supply that header. For example, with `TASK_ID` set to the full ID:
+
+```sh
+curl -NsS --fail-with-body -H "Authorization: Bearer $CARBON_API_KEY" \
+  -H "Last-Event-ID: ${LAST_ID:-0}" "$CARBON_CLOUD_URL/api/v1/tasks/$TASK_ID/events"
+```
+
+The response is `text/event-stream`. Each `activity` frame has a numeric `id` and a JSON `data` line containing `id`, `machine`, `kind`, `label`, `created` (Unix seconds), `actor` (member ID or null) and `alert` (`completed`, `asking`, `failed` or null). Events include machine state, message delivery, agent results and other [task activity](#follow-a-cloud-task-or-atom), **not transcript text, tool output or live tokens**. Reading a stream does not mark inbox items read, wake a machine or extend a reservation.
+
+Reconnect with the last processed ID in `Last-Event-ID` to receive strictly newer events for that machine. Omit it or use `0` to replay from the start. IDs can have gaps. Each page of up to 100 rows and each one-second poll rechecks access. A lost grant ends an open stream; reconnect to get the HTTP error. Expect heartbeat comments every 15 seconds, disconnect after two idle minutes or 15 minutes total, and a five-second limit on blocked writes. At most eight streams per user and 64 per service.
+
+Usage returns `workspace`, `plan`, `periodStart`, `periodEnd` (Unix seconds) and `unit: "weighted_seconds"`. `limit` is the monthly allowance, `used` is elapsed weighted time, `reserved` **includes** used time and outstanding reservations, and `available` is the remaining unreserved allowance. Divide by 60 to get weighted minutes.
+
 ## Publish a private task to GitHub
 
 Publishing is optional on the private machine service. The hosted collaboration preview, local demo and standalone Boat integration do not use it. **The Polar checkout is a sandbox, but GitHub writes are real.** Start with a disposable repository. Use one machine service per database.
@@ -178,6 +237,7 @@ Only private, compatible machines restore a cache. No uploaded folders, lazy che
 | [Subagents](https://docs.capy.ai/subagents) and [Captains](https://docs.capy.ai/captains) · 2026-12-15 | `crewWorkflow.test.mjs`: a Cloud Atom proposes a plan, an owner approves a reader and a private writer, answers decisions and returns reports. HTTP fixtures cover access loss, sleep and worker restarts. Local tests exercise the guest reader and real headless transcript with simulated replies. | One owner-approved level, one current batch. Readers inspect selected files only. Results are text, not shared files or automatic patches. No live Boat or model verification for delegation. |
 | [Drive](https://docs.capy.ai/drive) and [thread files](https://docs.capy.ai/threads) · 2026-12-15 | `artifacts.test.mjs`: private and shared files, task and project grants, history, restore and revocation across service restarts. `artifactCapture.test.mjs` runs the guest reader locally with binary data. | Explicit copies, not mounted folders, agent instructions, file sync or public links. Text and common raster previews only. Simulated Boat calls; no live capture or production storage test. |
 | [Threads](https://docs.capy.ai/threads) and [desktop notifications](https://docs.capy.ai/desktop) · 2026-12-15 | `taskActivity.test.mjs` covers two users, nested grants, sleep, handoff and restarts. `carbonActivity.test.mjs` exercises a local headless server with a simulated agent. Desktop tests cover preferences, grouped alerts, read state and navigation. | Main conversations only. Polling can miss short-lived requests or long gaps. No mobile push, email, live Boat or native banner verification. Scoped API access is separate. |
+| [API authentication](https://docs.capy.ai/api-reference/authentication), [events](https://docs.capy.ai/api-reference/streaming), [creation](https://docs.capy.ai/api-reference/threads/create-thread), [replies](https://docs.capy.ai/api-reference/messages/send-message) and [usage](https://docs.capy.ai/api-reference/usage/get-usage-balance) · 2026-12-15 | `taskApi.test.mjs` and `apiEvents.test.mjs`: scoped personal keys, private launch, resumable activity, replies, revocation, restart and weighted usage. Desktop fixtures cover consent and one-time copy. | Carbon HTTP contract, not an SDK-compatible clone. No service identities, transcript or token streaming, attachment writes or per-key money caps. Local headless and simulated provider verification only. |
 | Deployment | Demo saves recipes without executing them. Hosted preview blocks compute. Private worker uses Boat. | Production activation remains separate. Run the preview migration before deploying. |
 
 After explicit billing approval only, run `node check-setup-boat.mjs --bill-boat` from `apps/cloud` with the CLI signed in. This creates two disposable small machines sequentially with 600-second TTLs and one temporary saved snapshot. It checks a generated disk marker and a loopback service without a model key or customer repository. Check the printed labels, snapshot name and provider usage after any interruption.

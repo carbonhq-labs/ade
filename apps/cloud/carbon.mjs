@@ -96,6 +96,7 @@ export async function chat(conn, machine, prompt, task, delivery, crewTurn) {
   let sent;
   if (prompt) {
     requireThat(target.harness === (machine.harness ?? "claude_code"), "This task uses another model connection.", 409);
+    await machine.beforeReply?.();
     sent = await send(conn, target.sessionId, target.cwd, prompt, false, target.harness, target.model, target, delivery);
   }
   const result = await transcript(conn, machine, target, sessions, crewTurn);

@@ -1,0 +1,135 @@
+import { createHmac, hkdfSync } from "node:crypto";
+import { apiEvents } from "./apiEvents.mjs";
+import { apiKeys } from "./apiKeys.mjs";
+import { credential } from "./artifactPolicy.mjs";
+import { canRun, field, now, Refusal, requireThat } from "./plans.mjs";
+import { recordActivity } from "./settings.mjs";
+
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const unavailable = "Task unavailable.";
+
+function message(data, reply) {
+  const fields = reply ? ["requestId","prompt","delivery"] : ["requestId","prompt"];
+  requireThat(data && typeof data === "object" && !Array.isArray(data) &&
+    Object.keys(data).every(key => fields.includes(key)), "Unexpected request fields.");
+  requireThat(typeof data.requestId === "string" && uuid.test(data.requestId), "Use a lowercase UUID for requestId.");
+  const prompt = field(data.prompt, "prompt", 16000);
+  requireThat(prompt.isWellFormed() && !credential.test(prompt), "Remove possible credentials from the prompt.");
+  requireThat(data.delivery === undefined || ["queue","steer"].includes(data.delivery), "Choose queue or steer.");
+  return { prompt, requestId: data.requestId, delivery: data.delivery };
+}
+
+export function taskApi(store, fleet, models, catalog, authSecret) {
+  const { one, run, paid, atomic } = store;
+  const { manage, authenticate } = apiKeys(store, models, catalog);
+  const events = apiEvents(store);
+  const identity = hkdfSync("sha256", authSecret, "", "carbon/api-request/v1", 32);
+
+  async function target({ key, w, member, policy }, id, write = false) {
+    const m = await fleet.access(w.id, member, id, write);
+    requireThat(m.project === key.project && ["task","atom"].includes(m.kind) &&
+      !["deleted","deleting"].includes(m.state), unavailable, 403);
+    if (write) {
+      requireThat(m.harness === policy.harness && m.modelProvider === policy.modelProvider, unavailable, 403);
+      requireThat(catalog.sizes.some(s => s.id === m.size && s.weight === m.weight && canRun(w.plan, s)),
+        "Machine size unavailable.", 403);
+    }
+    return m;
+  }
+
+  async function write(check, id, { requestId, prompt, delivery }) {
+    const { key, member, w, policy } = await check();
+    const user = await one(`SELECT id,name FROM "user" WHERE id=?`, member);
+    requireThat(user, "Account unavailable.", 403);
+    const fingerprint = createHmac("sha256", identity)
+      .update(JSON.stringify([key.project, id, prompt, delivery])).digest("hex");
+    const request = [w.id, member, requestId];
+    const prior = await one("SELECT * FROM api_writes WHERE workspace=? AND member=? AND request=?", ...request);
+    if (prior) {
+      requireThat(prior.digest === fingerprint, "This requestId was used for different work.", 409);
+      await target(await check(), prior.machine, true);
+      requireThat(prior.accepted, "Delivery is unconfirmed. Check the task in Carbon before sending anything else.", 409);
+      return { taskId: prior.machine, requestId, deduped: true };
+    }
+    if (id) await target({ key, member, w, policy }, id, true);
+    const api = {
+      check,
+      async admit(m) {
+        const current = await check(true);
+        if (id) {
+          const live = await target(current, id, true);
+          requireThat(live.state === "running" && live.session === m.session && live.deadline > now(), "Task changed.", 409);
+        }
+        const at = now();
+        const result = await run(`INSERT INTO api_writes(workspace,member,request,issuer,digest,created,machine)
+          VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, ...request, key.id, fingerprint, at, m.id);
+        requireThat(result.changes, "Request already submitted. Retry with the same requestId.", 409);
+        const { count } = await one("SELECT COUNT(*) AS count FROM api_writes WHERE issuer=? AND created>=?", key.id, at - at % 86400);
+        requireThat(Number(count) <= policy.dailyLimit, "Daily API write limit reached.", 429);
+        const { model, github } = policy.consent;
+        await run("INSERT INTO api_pins VALUES(?,?,?) ON CONFLICT DO NOTHING", m.id, model, github);
+        const pin = await one("SELECT * FROM api_pins WHERE machine=?", m.id);
+        requireThat(pin.model === model && pin.github === github, "Wait for the previous API work to settle.", 409);
+      },
+      async release(machine) {
+        await run("DELETE FROM api_writes WHERE workspace=? AND member=? AND request=? AND machine=? AND accepted=0", ...request, machine);
+      },
+      async accept(machine) {
+        await run("UPDATE api_writes SET accepted=1 WHERE workspace=? AND member=? AND request=? AND machine=?", ...request, machine);
+        await recordActivity(store, id ? "apiTaskReply" : "apiTaskCreate", member, { workspace: w.id });
+      },
+    };
+    if (id) {
+      await fleet.apiReply(w, user, { id, prompt, delivery }, api);
+    } else {
+      const result = await fleet.apiCreate(w, user, {
+        name: prompt, kind: "task", audience: "private", project: key.project,
+        harness: policy.harness, modelProvider: policy.modelProvider, size: policy.size,
+        expectedSetup: policy.consent.setup, expectedCopy: policy.consent.copy,
+      }, api);
+      id = result.id;
+    }
+    await target(await check(), id, true);
+    return { taskId: id, requestId, deduped: false };
+  }
+
+  async function handle(req, res, path, read, json) {
+    requireThat(catalog.apiAccess, "API access is unavailable.", 403);
+    requireThat(req.url === path, "Use the API path without query parameters.");
+    const auth = scope => authenticate(req.headers.authorization, scope);
+    if (path === "/api/v1/usage" && req.method === "GET") {
+      const check = auth("usage:read");
+      return json(await atomic(async () => {
+        const { w } = await check(true);
+        const plan = paid(w);
+        const { used, reserved } = await store.allowance(w);
+        const limit = plan.minutes * 60;
+        return { workspace: w.id, plan: plan.id, periodStart: w.period, periodEnd: w.expires, unit: "weighted_seconds",
+          limit, used, reserved, available: Math.max(0, limit - reserved) };
+      }));
+    }
+    const route = /^\/api\/v1\/tasks\/([^/]+)\/(events|replies)$/.exec(path);
+    const id = route?.[1];
+    if (id) requireThat(uuid.test(id), unavailable, 404);
+    if (route?.[2] === "events" && req.method === "GET") {
+      const check = auth("tasks:events");
+      return events.stream(req, res, async () => {
+        const context = await check();
+        await target(context, id);
+        return { machine: id, user: context.member, workspace: context.w.id };
+      });
+    }
+    requireThat(req.method === "POST" && (path === "/api/v1/tasks" || route?.[2] === "replies"), "Unknown API route.", 404);
+    const check = auth(id ? "tasks:reply" : "tasks:create");
+    requireThat(/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? ""), "Send JSON.", 415);
+    const data = message(JSON.parse((await read(req, 100 * 1024)).toString("utf8")), !!id);
+    try {
+      const receipt = await write(check, id, data);
+      json(receipt, receipt.deduped ? 200 : id ? 202 : 201);
+    } catch (error) {
+      if (error instanceof Refusal) throw error;
+      throw new Refusal(502, "Delivery could not be confirmed. Retry only with the same requestId.");
+    }
+  }
+  return { handle, manage, close: events.close };
+}

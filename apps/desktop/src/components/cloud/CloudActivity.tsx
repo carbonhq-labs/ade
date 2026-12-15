@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Activity, Bell, CheckCheck, ChevronRight, CircleAlert, CircleCheck, CircleHelp, Inbox } from "lucide-react";
+import { Activity, Bell, Check, CheckCheck, ChevronRight, CircleAlert, CircleCheck, CircleHelp, Copy, Inbox } from "lucide-react";
 import { Dialog as Primitive } from "radix-ui";
 import Segmented from "@/components/Segmented";
 import { Button } from "@/components/ui/button";
@@ -63,10 +63,25 @@ function ActivityDialog({ w, overview, m, compact }: Props) {
       <div className="flex items-baseline gap-2 pr-7">
         <DialogTitle>{title}</DialogTitle>
         <DialogDescription className="truncate">{m ? subject(w, m) : safe(w.name, "Workspace")}</DialogDescription>
+        {m && overview.apiAccess && <CopyTaskId id={m.id} />}
       </div>
       <Updates w={w} overview={overview} m={m} close={() => setOpen(false)} />
     </DialogContent>
   </Dialog>;
+}
+
+function CopyTaskId({ id }: { id: string }) {
+  const [status, setStatus] = useState("");
+  const label = status || "Copy task ID";
+  return <Tooltip>
+    <TooltipTrigger asChild>
+      <Button type="button" size="icon-xs" variant="ghost" className="self-center" aria-label={label} onClick={async () => {
+        try { await navigator.clipboard.writeText(id); setStatus("Copied"); }
+        catch { setStatus("Couldn’t copy task ID"); }
+      }}>{status === "Copied" ? <Check /> : <Copy />}</Button>
+    </TooltipTrigger>
+    <TooltipContent>{label}</TooltipContent>
+  </Tooltip>;
 }
 
 function useFeed(w: Workspace, m: Machine | undefined, pending: boolean) {

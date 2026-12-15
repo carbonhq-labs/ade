@@ -46,6 +46,8 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         return models.read(m.creator, provider, provider === "github" ? config.connection : config.modelConnection);
       }
       const pins = crewPins && ["task","atom"].includes(current.kind) ? await crewPins(m.id) : [];
+      const apiPin = await one("SELECT model,github FROM api_pins WHERE machine=?", m.id);
+      if (apiPin) pins.push(apiPin);
       if (pendingCompletion && tools && current.kind !== "setup") {
         const event = await one(`SELECT e.approval FROM schedule_runs r JOIN schedule_events e ON e.id=r.id
           WHERE r.machine=? AND r.finished IS NULL AND r.state IN ('Starting','Sending','Running','Failed')`, m.id);
@@ -94,6 +96,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       }
       await one("SELECT id FROM workspaces WHERE id=?" + store.lock, m.workspace);
       await activity?.remove(m.id);
+      await run("DELETE FROM api_pins WHERE machine=?", m.id);
       await run("UPDATE artifacts SET machine=NULL,shared=0,revision=revision+1 WHERE machine=?", m.id);
       await work.remove(m.id);
       if (tools) {
@@ -138,9 +141,10 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       if (!live?.working && !live?.waiting) await stop(m);
     });
   }
-  function checkpoint(m) {
+  function checkpoint(m, api) {
     const limit = clock() + 6 * 3600;
     return async () => {
+      await api?.check();
       const current = await access(m.workspace, m.creator, m.id);
       requireThat(current.state === "starting" && m.deadline > clock() && clock() < limit, "Setup reservation expired.", 409);
       requireThat(!await configApi.invalid(m.id), "Environment changed during setup.", 409);
@@ -148,15 +152,16 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       return m.deadline;
     };
   }
-  async function provision(m, repo) {
+  async function provision(m, repo, api) {
     const save = async provider => {
       m.provider = provider;
       await run("UPDATE machines SET provider=? WHERE id=?", provider, m.id);
     };
-    if (m.config) m.config.checkpoint = checkpoint(m);
+    if (m.config) m.config.checkpoint = checkpoint(m, api);
     const launch = async () => {
       await m.config?.checkpoint();
       if (m.session && crewPins) m.recoverCrew = (await crewPins(m.id)).length > 0;
+      if (m.session) m.recoverApi = !!await one("SELECT 1 FROM api_pins WHERE machine=?", m.id);
       return driver.start(m, repo, m.deadline, credential(m), save, credential(m, "github"));
     };
     try { return await launch(); }
@@ -195,7 +200,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       } finally { await stop(m, true); }
     });
   }
-  async function start(w, uid, data, fresh, review = false, automation) {
+  async function start(w, uid, data, fresh, review = false, automation, api) {
     const { m, deadline } = await atomic(async () => {
       w = await store.access(w.id, uid, false, true);
       const projectId = fresh ? data.project : (await access(w.id, uid, field(data.id, "machine"))).project;
@@ -236,6 +241,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         await data.linkMachine(id);
       }
       if (automation) await automation(id);
+      if (api) await api.admit(m);
       return { m, deadline: await lease.reserve(w, m) };
     });
     return exclusive(m.id, async () => {
@@ -259,6 +265,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
           m.beforeInitialSend = async session => {
             initialPrompt = await atomic(async () => {
               if (automation) await automation();
+              await api?.check(true);
               const saved = await run("UPDATE machines SET session=? WHERE id=? AND state='starting'", session, m.id);
               requireThat(saved.changes, "Startup cancelled.", 409);
               return lease.journal(m.id, m.prompt, session);
@@ -270,7 +277,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
           await work.reconcile(m);
           delete m.beforeResume;
         };
-        const session = await provision(m, repo);
+        const session = await provision(m, repo, api);
         await m.beforeResume?.();
         if (!fresh) await lease.restoreQueue(m);
         await access(w.id, uid, m.id);
@@ -283,6 +290,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
           if (initialPrompt) await lease.accepted(initialPrompt);
           await lease.touch(m.id);
           await activity?.begin(m, session, fresh, uid);
+          await api?.accept(m.id);
         });
         return { id: m.id };
       } catch (error) {
@@ -291,15 +299,18 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
           ? "Startup cancelled. Resume when ready." : initialPrompt
           ? "First message unconfirmed. Resume and check the conversation before resending."
           : "Could not resume this machine. Check its connections and try again.");
-        if (automation && !m.provider && !initialPrompt && cancelled === "starting" && [502,503,504].includes(error.status)) {
-          await run('UPDATE usage SET "end"=started WHERE machine=?', m.id);
+        if ((automation || api) && !m.provider && !initialPrompt && cancelled === "starting" && [502,503,504].includes(error.status)) {
+          await atomic(async () => {
+            await run('UPDATE usage SET "end"=started WHERE machine=?', m.id);
+            await api?.release(m.id);
+          });
           error.beforeDispatch = true;
         }
         throw error;
       }
     });
   }
-  async function act(w, user, action, data, internalReview = false, beforeSend, crewTurn) {
+  async function act(w, user, action, data, internalReview = false, beforeSend, crewTurn, api) {
     requireThat(!driver.disabled, "Cloud machines are disabled in this preview.", 503);
     if (action === "create" || action === "resume") return start(w, user.id, data, action === "create");
     const id = field(data.id, "machine");
@@ -379,10 +390,18 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         }
         const text = field(data.prompt, "message", 16000);
         requireThat(data.delivery === undefined || ["queue","steer"].includes(data.delivery), "Choose queue or steer.");
-        const record = await lease.journal(id, text, task);
+        const journal = () => lease.journal(id, text, task);
+        const record = api ? await atomic(async () => {
+          await api.admit(m);
+          return journal();
+        }) : await journal();
+        if (api) m.beforeReply = api.check;
         result = await driver.chat(m, `[${user.name}] ${text}`, data.task, data.delivery);
-        await lease.accepted(record, result.queuedId);
-        if (!beforeSend) await activity?.record(id, result.queuedId ? "queued" : "message", { actor: user.id });
+        await atomic(async () => {
+          await lease.accepted(record, result.queuedId);
+          if (!beforeSend) await activity?.record(id, result.queuedId ? "queued" : "message", { actor: user.id });
+          await api?.accept(id);
+        });
       } else {
         requireThat(action === "read", "Unknown operation.");
         requireThat(!driver.connected || driver.connected(id), "Reconnecting to the machine.", 503);
@@ -453,6 +472,9 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       await driver.reconnect(m, credential(m));
       pulse = await driver.pulse(m);
     }
+    if (pulse.working === false && !pulse.waiting && !pulse.queued?.length) {
+      await run("DELETE FROM api_pins WHERE machine=?", m.id);
+    }
     if (shutdown) {
       if (!job && !pulse.working && !pulse.waiting && !(l.awake > at)) return "Service stopped. Resume to continue from disk.";
       return;
@@ -498,6 +520,8 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       await changed?.(w.id, id);
     })),
     backgroundTask: (w, user, data, check) => start(w, user.id, data, true, false, check),
+    apiCreate: (w, user, data, api) => start(w, user.id, data, true, false, undefined, api),
+    apiReply: (w, user, data, api) => act(w, user, "send", data, false, undefined, undefined, api),
     crewObserve: (w, user, id, turn) => act(w, user, "read", { id }, false, undefined, turn),
     crewSend: (w, user, data, check, turn) => act(w, user, "send", data, false, check, turn),
     crewRead: async (m, data, check) => {

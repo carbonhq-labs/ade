@@ -1,5 +1,6 @@
 import WorkspaceSetup from "@/components/cloud/WorkspaceSetup";
 import { Reviews } from "./Reviews";
+import { CloudApiKeys } from "./CloudApiKeys";
 import { Workflow, Report } from "./CloudPreferences";
 import { TrackerSources } from "@/components/cloud/TrackerSources";
 import { useState } from "react";
@@ -8,7 +9,7 @@ import Workspace, { visibilityOptions } from "@/components/cloud/Workspace";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select-field";
-import { openCloudSettings, external, loadOverview, request, selectWorkspace, useCloudAccount, type ProjectSetup, type Workspace as Team } from "@/lib/workspaceCloud";
+import { openCloudSettings, external, loadOverview, request, selectWorkspace, useCloudAccount, type Overview, type ProjectSetup, type Workspace as Team } from "@/lib/workspaceCloud";
 
 type Section = "General" | "Members" | "Projects" | "Machines" | "Billing" | "Usage" | "Issues" | "Activity" | "Reviews";
 
@@ -41,7 +42,7 @@ export default function WorkspaceSettings({ section, projectSetup }: { section: 
       })}><RefreshCw className={busy ? "animate-spin" : ""} /></Button>
     </div>
     {error && <p role="alert" className="px-4 text-destructive">{error}</p>}
-    {section === "General" ? <General key={w.id} w={w} change={change} /> :
+    {section === "General" ? <General key={w.id} w={w} overview={overview} change={change} /> :
       !plan ? <div data-setting="Plan" className="settings-card grid justify-items-start gap-3 p-4">
         <p>{w.owner ? "This workspace has no active subscription." : "Ask the owner to renew workspace access."}</p>
         {w.owner && (w.billing ? <Button onClick={() => run(async () => {
@@ -59,7 +60,7 @@ export default function WorkspaceSettings({ section, projectSetup }: { section: 
   </fieldset>;
 }
 
-function General({ w, change }: { w: Team; change: (action: string, data: object) => void }) {
+function General({ w, overview, change }: { w: Team; overview: Overview; change: (action: string, data: object) => void }) {
   const [copied, setCopied] = useState(false);
   const [confirm, setConfirm] = useState<string>();
   const action = w.owner ? "Delete workspace" : "Leave workspace";
@@ -100,6 +101,7 @@ function General({ w, change }: { w: Team; change: (action: string, data: object
         <p className="text-muted-foreground">Review access when you create a project or Atom. Existing access stays the same. Check task access in the composer before sending.</p>
       </div>
     </section>}
+    <CloudApiKeys w={w} overview={overview} />
     <section className="settings-section" data-setting={action}>
       <h2>{action}</h2>
       <div className="settings-card grid justify-items-start gap-3 p-4">

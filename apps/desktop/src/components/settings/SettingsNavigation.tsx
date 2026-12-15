@@ -68,6 +68,7 @@ function Results({ query, onPick, hasTracker }: { query: string; onPick: PickRes
       (row !== "Issue tracker" || hasTracker) && (row !== "Browser" || chromium)
     );
     if (page.id === "workspace") {
+      if (overview?.apiAccess && !overview.preview) rows.push("API keys");
       rows.push(w?.owner ? "Delete workspace" : "Leave workspace");
       if (!w?.plan) rows.splice(rows.indexOf("Sharing defaults"), 1);
     }

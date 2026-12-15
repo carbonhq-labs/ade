@@ -1,6 +1,7 @@
 import { reviewSchema } from "./reviews.mjs";
 import { artifactSchema, revokeArtifacts } from "./artifacts.mjs";
 import { taskActivitySchema, revokeTaskAccess } from "./taskActivity.mjs";
+import { apiKeySchema, revokeProjectKeys } from "./apiKeys.mjs";
 import { settingsSchema, workflow } from "./settings.mjs";
 import { database } from "./database.mjs";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -69,6 +70,7 @@ export function open(file, databaseUrl) {
     ${settingsSchema}
     ${artifactSchema}
     ${taskActivitySchema(postgres)}
+    ${apiKeySchema}
     ${reviewSchema}
   `);
     if (!postgres) {
@@ -144,6 +146,7 @@ export function open(file, databaseUrl) {
       await run("DELETE FROM invites WHERE workspace=?", id);
       await revokeArtifacts(connection, id);
       await revokeTaskAccess(connection, id);
+      await revokeProjectKeys(connection, id);
     });
   }
   async function allowed(item, uid) {
@@ -165,7 +168,10 @@ export function open(file, databaseUrl) {
         }
       }
       await run(item.kind === "transcript" ? "UPDATE transcripts SET audience=? WHERE id=?" : item.kind ? "UPDATE machines SET audience=? WHERE id=?" : "UPDATE projects SET audience=? WHERE id=?", audience, id);
-      if (!item.kind) await revokeArtifacts(connection, w.id);
+      if (!item.kind) {
+        await revokeArtifacts(connection, w.id);
+        await revokeProjectKeys(connection, w.id);
+      }
       if (item.kind !== "transcript") await revokeTaskAccess(connection, w.id);
     });
   }

@@ -69,6 +69,8 @@ const serialize = ({ seen, ...event }) => {
   return { ...event, label, alert, unread: seen === 0 };
 };
 
+export { select as taskEventSelect, serialize as serializeTaskEvent };
+
 export function taskActivity(store, driver, enabled) {
   const { all, one, run, atomic } = store;
   async function record(machine, kind, { actor = null, source = randomUUID(), created = now() } = {}) {
@@ -76,7 +78,7 @@ export function taskActivity(store, driver, enabled) {
     const key = createHash("sha256").update(source).digest("hex");
     return atomic(async () => {
       const m = await one(`SELECT creator FROM machines WHERE id=? AND kind IN ('task','atom')
-        AND state NOT IN ('deleted','deleting')`, machine);
+        AND state NOT IN ('deleted','deleting')` + (store.postgres ? " FOR NO KEY UPDATE" : ""), machine);
       if (!m) return;
       const event = await one(`INSERT INTO task_events(machine,source,kind,created,actor,private)
         VALUES(?,?,?,?,?,?) ON CONFLICT(machine,source) DO NOTHING RETURNING id`,
