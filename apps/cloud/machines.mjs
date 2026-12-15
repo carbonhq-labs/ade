@@ -277,6 +277,10 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
           ? "Startup cancelled. Resume when ready." : initialPrompt
           ? "First message unconfirmed. Resume and check the conversation before resending."
           : "Could not resume this machine. Check its connections and try again.");
+        if (automation && !m.provider && !initialPrompt && cancelled === "starting" && [502,503,504].includes(error.status)) {
+          await run('UPDATE usage SET "end"=started WHERE machine=?', m.id);
+          error.beforeDispatch = true;
+        }
         throw error;
       }
     });
@@ -351,7 +355,8 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       } else if (action === "send") {
         if (automation) {
           const chat = await driver.chat(m);
-          requireThat(m.kind === "atom" && !chat.working && !chat.asks?.length, "Atom busy.", 409);
+          requireThat(m.kind === "atom", "Choose an Atom.", 409);
+          if (chat.working || chat.asks?.length) throw Object.assign(new Refusal(409, "Atom busy."), { beforeDispatch: true });
           await automation();
         }
         const text = field(data.prompt, "message", 16000);
@@ -467,10 +472,12 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
   }
   return { act, sweep, testTask, finishTask, discardStopped, annotate: lease.annotate, jobEnabled, access, touch: lease.touch,
     requireSettled,
-    share: (w, uid, id, audience, users) => withStableAccess(id, async () => {
+    share: (w, uid, id, audience, users, changed) => withStableAccess(id, () => atomic(async () => {
+      await store.access(w.id, uid, false, true);
       await requireSettled(id);
-      return store.share(w, uid, id, audience, users);
-    }),
+      await store.share(w, uid, id, audience, users);
+      await changed?.(w.id, id);
+    })),
     automationTask: (w, user, data, check) => start(w, user.id, data, true, false, check),
     automationSend: (w, user, data, check) => act(w, user, "send", data, false, check),
     reviewTurn: (w, user, id, prompt) => act(w, user, prompt ? "send" : "read", { id, prompt }, true),

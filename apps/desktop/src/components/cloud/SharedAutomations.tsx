@@ -206,14 +206,15 @@ function EnableSchedule({ w, job, overview, enable }: {
 }) {
   const needsSetup = !job.atom && overview.projectSetup && job.project;
   const project = needsSetup ? w.projects.find(p => !p.archived && p.id === job.project) : undefined;
-  const { review, expectedSetup } = useSetupReview(w, project, overview.user.id, job.id);
-  const approval = useApproval(w, overview, job, job.trigger, { expectedSetup, state: job.state, cap: job.cap });
+  const { review, expectedSetup, repositories } = useSetupReview(w, project, overview.user.id, job.id);
+  const expectedBranch = expectedSetup === 0 ? repositories?.[0]?.branch : undefined;
+  const approval = useApproval(w, overview, job, job.trigger, { expectedSetup, expectedBranch, state: job.state, cap: job.cap });
   const blocked = (!!needsSetup && expectedSetup === undefined) || approval.blocked;
   return <form className="grid min-w-0 gap-2" onSubmit={event => {
     event.preventDefault();
     if (blocked) return;
     const slackSecret = new FormData(event.currentTarget).get("slackSecret");
-    enable({ ...(needsSetup && { expectedSetup }), ...(approval.consent && { consent: approval.consent }), ...(slackSecret && { slackSecret }) });
+    enable({ ...(needsSetup && { expectedSetup, expectedBranch }), ...(approval.consent && { consent: approval.consent }), ...(slackSecret && { slackSecret }) });
   }}>
     {needsSetup && (review ?? <p role="alert">This project is unavailable.</p>)}
     {approval.review}
@@ -249,8 +250,9 @@ function Editor({ w, overview, copy, create, cancel }: {
   const projects = w.projects.filter(p => !p.archived && (p.creator !== overview.user.id || p.creator === runner ||
     p.audience === "workspace" || (p.audience === "specific" && p.users.includes(runner))));
   const needsSetup = !atom && overview.projectSetup && project;
-  const { review, expectedSetup } = useSetupReview(w, needsSetup ? projects.find(p => p.id === project) : undefined, overview.user.id, runner);
-  const approval = useApproval(w, overview, target, trigger, { runner, project, expectedSetup, cap, interval, concurrency, retries });
+  const { review, expectedSetup, repositories } = useSetupReview(w, needsSetup ? projects.find(p => p.id === project) : undefined, overview.user.id, runner);
+  const expectedBranch = expectedSetup === 0 ? repositories?.[0]?.branch : undefined;
+  const approval = useApproval(w, overview, target, trigger, { runner, project, expectedSetup, expectedBranch, cap, interval, concurrency, retries });
   const blocked = (!!needsSetup && expectedSetup === undefined) || (self && approval.blocked) || (!!atom && !machine)
     || (fromEvent(trigger) && !external(overview)) || (!modern && trigger.type !== "interval");
   return <form className="grid grid-cols-[minmax(0,1fr)] gap-3" onSubmit={event => {
@@ -258,7 +260,7 @@ function Editor({ w, overview, copy, create, cancel }: {
     if (blocked) return;
     const { name, prompt, slackSecret } = Object.fromEntries(new FormData(event.currentTarget));
     const values = { name, prompt, runner, ...target, interval, cap: Number(cap),
-      ...(needsSetup && { project, expectedSetup }), ...(modern && { trigger, concurrency, retries }),
+      ...(needsSetup && { project, expectedSetup, expectedBranch }), ...(modern && { trigger, concurrency, retries }),
       ...(self && approval.consent && { consent: approval.consent }) };
     const key = JSON.stringify(values);
     if (last.current?.key !== key) last.current = { key, id: crypto.randomUUID() };

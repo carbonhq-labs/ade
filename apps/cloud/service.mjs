@@ -198,6 +198,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     if (action === "projectSettings") return store.atomic(async () => {
       await store.access(id, uid, false, true);
       await projectSettings(store, w, uid, data, catalog);
+      if (data.branch !== undefined || data.archived) await scheduler.resourceChanged(id, field(data.id, "project"));
     });
     if (action.startsWith("transcript")) return transcript(store, w, uid, action, data);
     if (action === "reviewSettings") return reviewer.dispatch(w, uid, data);
@@ -278,9 +279,10 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
       });
     }
     if (action === "share") {
-      await fleet.share(w, uid, field(data.id, "resource"), data.audience, data.users);
-      await delivery?.pause("workspace=? AND (id=? OR (project=? AND creator!=?))", id, data.id, data.id, uid);
-      await fleet.sweep(false, false, { workspace: id, project: data.id });
+      const resource = field(data.id, "resource");
+      await fleet.share(w, uid, resource, data.audience, data.users, scheduler.resourceChanged);
+      await delivery?.pause("workspace=? AND (id=? OR (project=? AND creator!=?))", id, resource, resource, uid);
+      await fleet.sweep(false, false, { workspace: id, project: resource });
       return;
     }
     return fleet.act(w, user, action, data);

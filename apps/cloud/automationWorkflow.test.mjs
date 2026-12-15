@@ -41,6 +41,7 @@ async function setup(t, mode = {}) {
     setup: true, requiresModel: true, disabled: mode.disabled, sizes: f.sizes,
     async github() { throw new Error("Unexpected GitHub request"); },
     async start(m, repo, deadline, key, save) {
+      await f.beforeAllocation?.(m);
       await save("bx_" + randomUUID());
       f.credential = key;
       await f.beforeSend?.(m);
@@ -457,4 +458,126 @@ test("an Atom in transit stays active and retries without reserving a second mac
   await f.tick();
   assert.equal(f.sent.length, 1);
   assert.equal(f.starts.length, 1);
+});
+
+test("changing an unversioned branch cancels queued work and rejects stale setup approval", async t => {
+  const f = await setup(t);
+  const runner = await f.signup("runner");
+  await runner.call("join", await f.call("invite"));
+  const consent = await f.connect(runner);
+  const { id: project } = await f.call("project", { repo: "owner/repo", audience: "workspace" });
+  await f.call("projectSettings", { id: project, branch: "main" });
+  const { id } = await f.create({ runner: runner.id, project, consent: undefined });
+  const accept = { id, consent, expectedSetup: 0, expectedBranch: "main" };
+  const job = await runner.call("scheduleEnable", accept);
+  await f.hook(job, "[deploy] on main");
+  await f.call("projectSettings", { id: project, branch: "other" });
+  await f.tick();
+  assert.equal(f.starts.length, 0);
+  const paused = await f.job(id);
+  assert.equal(paused.state, "Paused");
+  assert.equal(paused.queued, 0);
+  await runner.call("scheduleEnable", accept, 409);
+  await runner.call("scheduleEnable", { ...accept, expectedBranch: "other" });
+  await f.tick();
+  assert.equal(f.starts.length, 0);
+});
+
+for (const destination of ["project", "atom"]) {
+  test(`briefly revoking a ${destination} grant retires the signature and queued events`, async t => {
+    const f = await setup(t);
+    const runner = await f.signup("runner");
+    await runner.call("join", await f.call("invite"));
+    const consent = await f.connect(runner);
+    const owner = destination === "atom" ? runner.call : f.call;
+    const resource = destination === "atom"
+      ? await owner("create", { kind: "atom", size: "small", name: "Inbox" })
+      : await owner("project", { repo: "owner/repo" });
+    const share = audience => owner("share", { id: resource.id, audience, users: [] });
+    await share("workspace");
+    const { id } = await f.create({ runner: runner.id, [destination]: resource.id, consent: undefined });
+    const job = await runner.call("scheduleEnable", { id, consent, expectedSetup: 0 });
+    await f.hook(job, "[deploy] before revoke");
+    await share("private");
+    await share("workspace");
+    await f.hook(job, "[deploy] after revoke", randomUUID(), 404);
+    const state = await f.job(id);
+    assert.equal(state.state, "Paused");
+    assert.equal(state.history[0].state, "Cancelled");
+    const row = await f.database().one("SELECT signing,approval FROM schedule_policies WHERE schedule=?", id);
+    assert.equal(row.signing, null);
+    assert.equal(row.approval, null);
+    f.working = false;
+    await f.tick();
+    assert.equal(f.starts.length, destination === "atom" ? 1 : 0);
+    assert.equal(f.sent.length, 0);
+  });
+}
+
+test("a legacy-shaped interval cannot accept a new model connection without consent", async t => {
+  const f = await setup(t);
+  const runner = await f.signup("runner");
+  await runner.call("join", await f.call("invite"));
+  const consent = await f.connect(runner);
+  const { id } = await f.create({ runner: runner.id, trigger: undefined, consent: undefined });
+  await runner.call("scheduleEnable", { id }, 409);
+  await runner.call("scheduleEnable", { id, consent });
+  const replacement = await f.connect(runner);
+  await runner.call("scheduleEnable", { id }, 409);
+  await runner.call("scheduleEnable", { id, consent }, 409);
+  await runner.call("scheduleEnable", { id, consent: replacement });
+  assert.equal((await f.job(id)).state, "Active");
+});
+
+test("an unreadable queued event cannot block a healthy schedule or spend a run", async t => {
+  const f = await setup(t);
+  const bad = await f.create({ cap: 1 });
+  const good = await f.create();
+  await f.hook(bad, "[deploy] unavailable");
+  await f.hook(good, "[deploy] healthy");
+  await f.database().run("UPDATE schedule_events SET context='invalid' WHERE schedule=?", bad.id);
+  await f.tick();
+  assert.equal(f.starts.length, 1);
+  assert(f.starts[0].prompt.includes("healthy"));
+  const [failed] = (await f.job(bad.id)).history;
+  assert.equal(failed.state, "Cancelled");
+  assert.match(failed.reason, /decrypt/);
+  assert.equal((await f.hook(bad, "[deploy] recovered")).status, "accepted");
+});
+
+test("a confirmed allocation failure releases the cap and retries the same event only after cleanup", async t => {
+  const f = await setup(t);
+  const job = await f.create({ retries: 1, cap: 1 });
+  await f.hook(job, "[deploy] retry allocation");
+  f.beforeAllocation = () => { throw Object.assign(new Error("Unavailable"), { status: 502 }); };
+  await f.tick();
+  const [first] = (await f.job(job.id)).history;
+  assert.equal(first.state, "Retrying");
+  assert.equal(f.starts.length, 0);
+  assert.equal((await f.call("usage"))[0].seconds, 0);
+  f.beforeAllocation = null;
+  await f.database().run("UPDATE schedule_events SET ready=0");
+  await f.tick();
+  assert.equal(f.starts.length, 1);
+  assert(f.starts[0].prompt.includes("[deploy] retry allocation"));
+  const [last] = (await f.job(job.id)).history;
+  assert.equal(last.id, first.id);
+  assert.equal(last.attempt, 2);
+  assert.equal(last.state, "Running");
+});
+
+test("a busy Atom on wake retries without another resume or prompt", async t => {
+  const f = await setup(t);
+  const { id: atom } = await f.call("create", { kind: "atom", name: "Inbox", size: "small" });
+  await f.call("stop", { id: atom });
+  const job = await f.create({ atom, retries: 1, cap: 1 });
+  await f.hook(job, "[deploy] wake");
+  await f.tick();
+  assert.equal((await f.job(job.id)).history[0].state, "Retrying");
+  assert.equal(f.sent.length, 0);
+  f.working = false;
+  await f.database().run("UPDATE schedule_events SET ready=0");
+  await f.tick();
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.starts.length, 2);
 });

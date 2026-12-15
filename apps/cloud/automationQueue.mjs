@@ -102,22 +102,30 @@ export function automationQueue(store, authSecret) {
       if (policy.concurrency === "skip") return finish(id, "Skipped", "Already running.");
       return;
     }
+    let text;
+    try { text = open(id, event.context); }
+    catch { return finish(id, "Cancelled", "The queued event could not be decrypted."); }
     await run("UPDATE schedule_runs SET machine=?,state='Checking' WHERE id=?", job.atom, id);
     await run("UPDATE schedule_events SET reason=NULL,attempt=attempt+1 WHERE id=?", id);
-    return { ...event, text: open(id, event.context) };
+    return { ...event, text };
   }
   async function start(job, id, approval) {
     const at = now();
     requireThat(!await capped(job, at), "Daily run limit reached.", 409);
     const result = await run("UPDATE schedule_runs SET state='Starting',started=? WHERE id=? AND state='Checking'", at, id);
     requireThat(result.changes, "Automation cancelled.", 409);
-    await run("UPDATE schedule_events SET context=NULL,approval=? WHERE id=?", approval ? JSON.stringify(approval) : null, id);
+    await run("UPDATE schedule_events SET approval=? WHERE id=?", approval ? JSON.stringify(approval) : null, id);
   }
   async function retry(event, policy, reason) {
-    if (event.attempt >= policy.retries) return finish(event.id, "Skipped", reason);
     await atomic(async () => {
-      const result = await run("UPDATE schedule_runs SET state='Retrying',machine=NULL WHERE id=? AND state='Checking'", event.id);
-      if (result.changes) await run("UPDATE schedule_events SET reason=?,ready=? WHERE id=?",
+      const job = await one("SELECT state FROM schedules WHERE id=?" + store.lock, event.schedule);
+      const current = await one("SELECT generation FROM schedule_policies WHERE schedule=?", event.schedule);
+      if (job?.state !== "Active" || current?.generation !== policy.generation) {
+        return finish(event.id, "Cancelled", "Automation paused or authorization changed.");
+      }
+      if (event.attempt >= policy.retries) return finish(event.id, "Skipped", reason);
+      const result = await run("UPDATE schedule_runs SET state='Retrying',machine=NULL WHERE id=? AND state IN ('Checking','Starting')", event.id);
+      if (result.changes) await run("UPDATE schedule_events SET approval=NULL,reason=?,ready=? WHERE id=?",
         reason, now() + 15 * 2 ** event.attempt, event.id);
     });
   }
