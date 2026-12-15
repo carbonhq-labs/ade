@@ -16,9 +16,15 @@ export const managedCloud = !!endpoint;
 export type Person = { email?: string; id: string; name: string };
 export type TaskLabels = { folders: string[]; tags: string[] };
 export type Transcript = Resource & { name: string; updated: number };
+export type CloudUpdate = {
+  id: number; machine: string; kind: string; label: string; created: number; actor: string | null;
+  alert: "completed" | "asking" | "failed" | null; unread: boolean;
+};
+export type CloudFeed = { unread: number; latest: CloudUpdate[]; cursor: number };
 export type Resource = { labels?: TaskLabels; id: string; creator: string; audience: "private" | "specific" | "workspace"; users: string[] };
 export type Project = Resource & { repo: string; name?: string; branch?: string; size?: string; instructions?: string; archived?: number; updated?: number; fileCount?: number; copyVersion?: string | null; setupVersion?: number | null };
 export type Machine = Resource & {
+  unread?: number;
   pull?: { number: number; status: string };
   lease?: {
     heartbeat: number; activity: number; awakeUntil: number | null; reason: string | null;
@@ -34,6 +40,7 @@ export type Job = {
 export type PendingPrompt = { id: string; text: string; state: "queued" | "uncertain" | "interrupted" };
 export type Provider = "anthropic" | "openai" | "xai" | "mistral" | "vercel" | "github";
 export type Catalog = {
+  taskActivity?: boolean;
   artifacts?: boolean; artifactCapture?: boolean;
   inspection?: boolean; portPreviews?: boolean; handoff?: boolean; delegation?: boolean;
   preview?: boolean; compute?: boolean; publishing?: boolean; lifecycle?: boolean; jobs?: boolean;
@@ -44,6 +51,7 @@ export type Catalog = {
   providers: string[]; local: boolean; demo: boolean;
 };
 export type Workspace = {
+  feed?: CloudFeed;
   admin?: boolean; workflow?: { prefix: string; states: string[]; labels: string[] };
   id: string; name: string; owner: boolean; plan: string | null; billing: boolean;
   transcripts?: Transcript[];
@@ -92,7 +100,7 @@ function publish(overview?: Overview, selected = "", signup = account.signup) {
     const current = account.overview;
     if (!current) return;
     const workspaces = current.workspaces.map(w => w.plan && w.expires && w.expires * 1000 <= Date.now()
-      ? { ...w, plan: null, members: [], projects: [], machines: [], transcripts: [], invites: [], sources: [] } : w);
+      ? { ...w, plan: null, feed: undefined, members: [], projects: [], machines: [], transcripts: [], invites: [], sources: [] } : w);
     publish({ ...current, workspaces }, account.selected);
     if (!workspaces.some(w => w.plan) && !current.local) {
       active = "";
@@ -122,6 +130,10 @@ function currentWorkspace({ overview, selected }: typeof account) {
 
 export function hasWorkspace(user: string, workspace: string) {
   return account.overview?.user.id === user && account.overview.workspaces.some(w => w.id === workspace && !!w.plan);
+}
+
+export function activeCloudWorkspace(user: string) {
+  return account.overview?.user.id === user ? currentWorkspace(account) : undefined;
 }
 
 export function requireCanvasAccess(user: string, workspace: string) {

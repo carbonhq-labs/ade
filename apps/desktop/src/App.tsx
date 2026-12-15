@@ -237,6 +237,7 @@ import {
   showJumpBadges,
 } from "@/lib/digitChords";
 import { dismissNotice, getNotices, pushNotice } from "@/hooks/useNotices";
+import { useCloudNotifications } from "@/hooks/useCloudNotifications";
 import { checkChangelog, markChangelogSeen, type Release } from "@/lib/changelog";
 import WhatsNewCard from "@/components/WhatsNewCard";
 import { useFeatureFlags } from "@/hooks/useFeatureFlags";
@@ -1336,6 +1337,7 @@ function App() {
   const sidebarDrawn = usePaneWidth("sidebar");
 
   const sessionToolsVisible = !issuesOpen && !designOpen && !settingsOpen && !spacesOpen && !fullPageOpen;
+  const takeCloudNotice = useCloudNotifications(navGen, sessionToolsVisible && cloudTask ? cloudTask.id : undefined);
   const panelShown = sessionToolsVisible && !!dock.active;
   const visibleTool = (tab: PanelTab) => sessionToolsVisible && (dock.active === tab || viewTab === tab);
   const showPanel = useCallback((tab: PanelTab, id = selectedSessionId) => {
@@ -2754,17 +2756,18 @@ function App() {
     await openFromNotice(target);
   };
 
+  const activateNotice = (id: string) => {
+    if (!takeCloudNotice(id)) goToSession(() => void openNotice(id));
+  };
   // A ref, since the listener is registered once and the handler reads state.
-  const openFromNoticeRef = useRef(openNotice);
-  openFromNoticeRef.current = openNotice;
+  const openFromNoticeRef = useRef(activateNotice);
+  openFromNoticeRef.current = activateNotice;
   // The reader clicked a desktop banner. Rust has already raised the window.
   useEffect(() => {
     const unlisten = listen<string>("notification_activated", (event) => {
-      goToSession(() => void openFromNoticeRef.current(event.payload));
+      openFromNoticeRef.current(event.payload);
     });
     return () => void unlisten.then((f) => f());
-    // `goToSession` only closes pages through stable setters.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   /// Declares a space, and reports it only where one is actually made.
@@ -3964,7 +3967,7 @@ function App() {
   );
   const homeSidebar = (
     <Sidebar
-      cloudTasks={cloudTeam?.plan && cloudTeam.machines.some(m => m.kind === "task") ?
+      cloudTasks={cloudTeam?.plan && (cloudTeam.feed || cloudTeam.machines.some(m => m.kind === "task")) ?
         <CloudTaskRows w={cloudTeam} search={search} selected={cloudTaskId} /> : null}
       items={searchedSessions}
       search={search}
@@ -4981,7 +4984,7 @@ function App() {
     {/* Outside `AppShell` on purpose: it is fixed to the window rather than
         placed in the layout, and the shell has no slot that isn't a pane. */}
     <NoticeStack
-      onSelect={(id) => goToSession(() => void openNotice(id))}
+      onSelect={activateNotice}
       onOpenDrafts={() => {
         setDesignOpen(false);
         setShowArchived(false);

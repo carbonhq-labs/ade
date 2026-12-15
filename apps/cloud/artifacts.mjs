@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, randomUUID } from "node:crypto";
 import { field, now, Refusal, requireThat } from "./plans.mjs";
 import { credential, maxFile, sensitive } from "./artifactPolicy.mjs";
+import { resourceAccess as access } from "./visibility.mjs";
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const limit = 64 * 1024 * 1024;
@@ -49,9 +50,6 @@ function upload(content) {
   return validate(bytes);
 }
 
-const access = (table, member) => `(${table}.creator=${member} OR ${table}.audience='workspace' OR
-  (${table}.audience='specific' AND EXISTS (SELECT 1 FROM grants g WHERE g.resource=${table}.id AND g."user"=${member})))`;
-
 const orphaned = `(NOT EXISTS (SELECT 1 FROM members WHERE members.workspace=artifacts.workspace AND "user"=artifacts.creator)
   OR (project IS NOT NULL AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id=artifacts.project AND ${access("p", "artifacts.creator")})))`;
 
@@ -59,7 +57,7 @@ export async function revokeArtifacts(store, workspace) {
   await store.run(`UPDATE artifacts SET shared=0,revision=revision+1 WHERE workspace=? AND ${orphaned}`, workspace);
 }
 
-export function artifacts(store, fleet, authSecret, capture) {
+export function artifacts(store, fleet, authSecret, capture, activity) {
   const { one, all, run, atomic } = store;
   const key = hkdfSync("sha256", authSecret, "", "carbon/artifacts/v1", 32);
   const identity = hkdfSync("sha256", authSecret, "", "carbon/artifact-requests/v1", 32);
@@ -220,6 +218,7 @@ export function artifacts(store, fleet, authSecret, capture) {
       if (action === "artifactShare") {
         requireThat(typeof data.shared === "boolean", "Choose artifact access.");
         await run("UPDATE artifacts SET shared=?,revision=revision+1 WHERE id=?", Number(data.shared), a.id);
+        if (a.machine && !a.shared && data.shared) await activity?.record(a.machine, "artifact", { actor: uid });
         return get(workspace, uid, a.id);
       }
       requireThat(action === "artifactDelete", "Unknown artifact action.");

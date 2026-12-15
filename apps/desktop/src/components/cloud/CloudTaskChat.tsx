@@ -6,6 +6,7 @@ import { canPublish, loadOverview, openCloudTask, request, useCloudAccount, type
 import { MachineControls, machineActivity } from "./MachineControls";
 import { CloudCrew } from "./CloudCrew";
 import { CloudArtifacts } from "./CloudArtifacts";
+import { CloudActivity } from "./CloudActivity";
 import { TaskDelivery } from "./TaskDelivery";
 import { Access, Conversation } from "./Workspace";
 
@@ -14,13 +15,17 @@ export function CloudTaskRows({ w, search, selected }: { w: Workspace; search: s
   const info = organization();
   const tasks = w.machines.filter(m => m.kind === "task" && [m.name, ...m.labels?.folders ?? [], ...m.labels?.tags ?? []]
     .join(" ").toLowerCase().includes(search.trim().toLowerCase())).sort((a, b) => Number(!!info[b.id]?.pinned) - Number(!!info[a.id]?.pinned));
-  if (!tasks.length) return null;
+  if (!tasks.length && (!overview?.taskActivity || search)) return null;
   return <section aria-label="Cloud tasks" className="mb-2 grid min-w-0 grid-cols-1 gap-px text-ui">
-    <h3 className="truncate px-2 py-1 text-xs text-muted-foreground">{w.name} · Cloud</h3>
+    <div className="flex min-w-0 items-center justify-between gap-1">
+      <h3 className="truncate px-2 py-1 text-xs text-muted-foreground">{w.name} · Cloud</h3>
+      {overview && <CloudActivity w={w} overview={overview} compact />}
+    </div>
     {tasks.map(m => <button key={m.id} type="button" className="flex min-w-0 items-center gap-2 rounded-full px-2 py-1.5 text-left hover:bg-sidebar-accent/50 aria-pressed:bg-sidebar-accent"
       aria-pressed={m.id === selected} onClick={() => openCloudTask.emit(m.id)}>
       {info[m.id]?.pinned ? <Pin className="size-3.5 shrink-0" /> : <Cloud className="size-3.5 shrink-0" />}
-      <span className="mr-auto truncate">{m.name}</span>
+      <span className={`mr-auto truncate ${m.unread ? "font-semibold" : ""}`}>{m.name}</span>
+      {!!m.unread && <span aria-label={`${m.unread} unread updates`} className="rounded-full bg-muted px-1.5 text-xs tabular-nums">{m.unread}</span>}
       {m.pull && <span className="shrink-0 text-xs text-muted-foreground">#{m.pull.number} · {m.pull.status}</span>}
       {m.state !== "running" && <span className="text-xs text-muted-foreground">{m.state}</span>}
       {overview?.lifecycle && m.state === "running" && (m.lease?.waiting || m.lease?.working || m.lease?.job) &&
@@ -63,6 +68,7 @@ export function CloudTaskChat({ w, m, overview, close }: { w: Workspace; m: Mach
         {overview.lifecycle && machineActivity(m) && <p className="text-muted-foreground">{machineActivity(m)}</p>}
         {delivery}
         {m.state === "stopped" && <>
+          <CloudActivity w={w} overview={overview} m={m} />
           <CloudArtifacts w={w} overview={overview} m={m} />
           <CloudCrew workspace={w.id} m={m} overview={overview} />
           <MachineControls workspace={w.id} m={m} overview={overview} />

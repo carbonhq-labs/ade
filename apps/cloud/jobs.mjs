@@ -28,7 +28,7 @@ function uncertain() {
   throw error;
 }
 
-export function jobs(store, driver, authSecret, clock = now) {
+export function jobs(store, driver, authSecret, clock = now, activity) {
   const { one, all, run } = store;
   const key = hkdfSync("sha256", authSecret, "", "carbon/jobs/v1", 32);
   const aad = (job, column) => Buffer.from(JSON.stringify([job.machine, job.id, column]));
@@ -77,18 +77,28 @@ export function jobs(store, driver, authSecret, clock = now) {
     });
     try {
       const pid = field(await driver.startJob(m, execute ?? command, timeout), "job process", 512);
-      const saved = await run("UPDATE machine_jobs SET pid=?,state='running' WHERE machine=? AND id=? AND state='starting'", pid, m.id, id);
-      if (!saved.changes) uncertain();
+      await store.atomic(async () => {
+        const saved = await run("UPDATE machine_jobs SET pid=?,state='running' WHERE machine=? AND id=? AND state='starting'", pid, m.id, id);
+        if (!saved.changes) uncertain();
+        await activity?.record(m.id, "job_running", { source: `job:${id}:start` });
+      });
     } catch { uncertain(); }
     if (clock() >= started + timeout) await tick(m);
   }
   async function finish(row, state, exitCode = null, output = null) {
-    await run(`UPDATE machine_jobs SET state=?,finished=?,"exitCode"=?,output=COALESCE(?,output),pid=NULL,requested=NULL
-      WHERE machine=? AND id=? AND finished IS NULL`, state, clock(), exitCode, output, row.machine, row.id);
+    await store.atomic(async () => {
+      const saved = await run(`UPDATE machine_jobs SET state=?,finished=?,"exitCode"=?,output=COALESCE(?,output),pid=NULL,requested=NULL
+        WHERE machine=? AND id=? AND finished IS NULL`, state, clock(), exitCode, output, row.machine, row.id);
+      if (saved.changes) await activity?.record(row.machine, "job_" + state, { source: `job:${row.id}:end` });
+    });
   }
   async function markInterrupted(id) {
-    return one(`UPDATE machine_jobs SET state='interrupted',finished=?,requested='interrupted'
-      WHERE machine=? AND finished IS NULL RETURNING machine,id,pid`, clock(), id);
+    return store.atomic(async () => {
+      const row = await one(`UPDATE machine_jobs SET state='interrupted',finished=?,requested='interrupted'
+        WHERE machine=? AND finished IS NULL RETURNING machine,id,pid`, clock(), id);
+      if (row) await activity?.record(id, "job_interrupted", { source: `job:${row.id}:end` });
+      return row;
+    });
   }
   async function interrupt(m) {
     const row = await markInterrupted(m.id);

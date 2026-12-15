@@ -20,17 +20,17 @@ export default function WorkspaceDialog() {
 }
 
 function WorkspaceActions() {
-  const [launch, setLaunch] = useState<Launch>();
+  const [launch, setLaunch] = useState<(Launch & { serial: number })>();
   const { ready, w } = useCloudAccount();
   useEffect(() => cloudDialog.subscribe(action => {
-    if (ready || action.machine) setLaunch(action);
+    if (ready || action.machine) setLaunch(previous => ({ ...action, serial: (previous?.serial ?? 0) + 1 }));
   }), [ready]);
   useEffect(() => openCloudTask.subscribe(() => setLaunch(undefined)), []);
   useEffect(() => openCloudSettings.subscribe(() => setLaunch(undefined)), []);
   if (!launch || (!ready && !w?.machines.some(machine => machine.id === launch.machine))) return null;
   return <Dialog open onOpenChange={open => { if (!open) setLaunch(undefined); }}>
     <DialogContent aria-describedby={undefined} className="flex max-h-[92dvh] w-[94vw] max-w-[835px] motion-reduce:animate-none [&_button]:rounded-full [&_button]:transition-colors [&_button:active]:scale-none! [&_button:active]:translate-none! flex-col gap-0 overflow-y-auto p-0 text-ui">
-      <Content launch={launch} />
+      <Content key={launch.serial} launch={launch} />
     </DialogContent>
   </Dialog>;
 }

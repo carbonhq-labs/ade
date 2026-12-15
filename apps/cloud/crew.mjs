@@ -22,7 +22,7 @@ const pending = "('Starting','Sending','Running','Revoked')";
 const interrupted = "Delivery was interrupted. Check the destination before starting another task.";
 const stale = "The account, machine rate or project setup changed. Review the plan again.";
 
-export function crews(store, fleet, models, catalog, authSecret) {
+export function crews(store, fleet, models, catalog, authSecret, activity) {
   const { one, run, all, atomic } = store;
   const key = hkdfSync("sha256", authSecret, "", "carbon/crew/v1", 32);
   const identity = hkdfSync("sha256", authSecret, "", "carbon/crew-request/v1", 32);
@@ -49,8 +49,15 @@ export function crews(store, fleet, models, catalog, authSecret) {
   }
   async function update(item, changes) {
     const { id, parent, position, mode, state, machine, turn, updated, ...data } = { ...item, ...changes };
-    const saved = await run(`UPDATE crew_items SET state=?,machine=?,turn=?,updated=?,content=?
-      WHERE id=? AND state=? AND turn=?`, state, machine, turn, now(), seal(id, parent, data), id, item.state, item.turn);
+    const saved = await atomic(async () => {
+      const result = await run(`UPDATE crew_items SET state=?,machine=?,turn=?,updated=?,content=?
+        WHERE id=? AND state=? AND turn=?`, state, machine, turn, now(), seal(id, parent, data), id, item.state, item.turn);
+      const kind = { Decision: "crew_decision", Completed: "crew_completed", Failed: "crew_failed", Interrupted: "crew_failed" }[state];
+      if (result.changes && kind && ["reader","writer"].includes(mode)) {
+        await activity?.record(parent, kind, { source: `crew:${turn}:${state}` });
+      }
+      return result;
+    });
     if (saved.changes) Object.assign(item, changes);
     return !!saved.changes;
   }
@@ -144,6 +151,7 @@ export function crews(store, fleet, models, catalog, authSecret) {
       for (const [index, task] of tasks.entries()) {
         await insert(m.id, index + 1, task.mode, task.dependsOn.length ? "Waiting" : "Queued", { ...task, pin });
       }
+      await activity?.record(m.id, "crew_started", { actor: m.creator });
     } else if (action === "crewPlan") {
       const pin = await consent(m, data);
       await run("DELETE FROM crew_items WHERE parent=? AND mode='plan'", m.id);

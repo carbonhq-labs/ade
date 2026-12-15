@@ -7,13 +7,13 @@ import { leases } from "./leases.mjs";
 import { jobs } from "./jobs.mjs";
 import { checkPort, handoff, pendingHandoff, reconcileHandoff } from "./machineTools.mjs";
 
-export function machines(store, driver, models, configApi, { checkout, authSecret, clock = now, builds, pendingCompletion, tools, pauseDelivery, crewPins, removeCrew }) {
+export function machines(store, driver, models, configApi, { checkout, authSecret, clock = now, builds, pendingCompletion, tools, pauseDelivery, crewPins, removeCrew, activity }) {
   const { one, all, run, atomic, allowed } = store;
   const busy = new Map();
   const changingAccess = new Set();
   const testing = new Set();
   const lease = leases(store, driver, authSecret, clock);
-  const work = jobs(store, driver, authSecret, clock);
+  const work = jobs(store, driver, authSecret, clock, activity);
   const jobEnabled = !!driver.startJob && !driver.disabled && !driver.simulated;
 
   async function project(workspace, uid, id) {
@@ -79,15 +79,21 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     await saveLabels(store, w.id, id, data.labels);
     return id;
   }
-  async function stop(m, remove = false, reason = "Machine stopped. Resume to continue from disk.") {
+  async function stop(m, remove = false, reason = "Machine stopped. Resume to continue from disk.", kind = "stopped", actor) {
     await run("UPDATE machines SET state=? WHERE id=?", remove ? "deleting" : "stopping", m.id);
+    if (!remove && m.state === "running" && kind !== "halted") await activity?.beforeDisconnect(m);
     driver.forget?.(m.id);
     if (jobEnabled) await work.interrupt(m).catch(() => console.error("Could not interrupt job before stopping machine", m.id));
     const expired = m.provider || m.state === "starting" || m.state === "deleting" ? await driver.stop(m, remove) : null;
     await atomic(async () => {
       await lease.release(m, reason, remove, expired);
-      if (!remove) return run("UPDATE machines SET state='stopped',deadline=NULL WHERE id=?", m.id);
+      if (!remove) {
+        await run("UPDATE machines SET state='stopped',deadline=NULL WHERE id=?", m.id);
+        if (m.state !== "stopped") await activity?.record(m.id, kind, { actor });
+        return;
+      }
       await one("SELECT id FROM workspaces WHERE id=?" + store.lock, m.workspace);
+      await activity?.remove(m.id);
       await run("UPDATE artifacts SET machine=NULL,shared=0,revision=revision+1 WHERE machine=?", m.id);
       await work.remove(m.id);
       if (tools) {
@@ -276,6 +282,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
           if (m.project) await configApi.ready(m);
           if (initialPrompt) await lease.accepted(initialPrompt);
           await lease.touch(m.id);
+          await activity?.begin(m, session, fresh, uid);
         });
         return { id: m.id };
       } catch (error) {
@@ -315,7 +322,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     async function perform() {
       const m = await access(w.id, user.id, id, ownerOnly);
       requireThat(m.state !== "deleted" && m.kind !== "setup" && (m.kind === "review") === internalReview, "Machine unavailable.", 404);
-      if (action === "delete" || action === "stop") return stop(m, action === "delete");
+      if (action === "delete" || action === "stop") return stop(m, action === "delete", undefined, "stopped", user.id);
       if (tools && !["read", "presence", "jobList", "pending", "machineSetup"].includes(action)) await requireSettled(id);
       if (action === "machineSetup" || action === "taskVariable") {
         requireThat(m.project, "Select a project machine.", 409);
@@ -360,6 +367,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       } else if (action === "control") {
         requireThat(driver.control, "Conversation controls unavailable.", 409);
         result = await driver.control(m, data.task, data);
+        if (["permission", "answer"].includes(data.op)) await activity?.record(id, "answered", { actor: user.id });
         if (data.op === "cancelQueued" || (data.op === "steerQueued" && result.queued && !result.queued.some(q => q.id === data.messageId)))
           await run("DELETE FROM pending_prompts WHERE machine=? AND queued=?", id, data.messageId);
       } else if (action === "send") {
@@ -374,6 +382,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         const record = await lease.journal(id, text, task);
         result = await driver.chat(m, `[${user.name}] ${text}`, data.task, data.delivery);
         await lease.accepted(record, result.queuedId);
+        if (!beforeSend) await activity?.record(id, result.queuedId ? "queued" : "message", { actor: user.id });
       } else {
         requireThat(action === "read", "Unknown operation.");
         requireThat(!driver.connected || driver.connected(id), "Reconnecting to the machine.", 503);
@@ -464,7 +473,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       else if (error instanceof Refusal && [402,403].includes(error.status)) reason = "Workspace or project access changed.";
       else reason = "Could not confirm the machine or its reservation. Check the work before resuming.";
     }
-    if (reason) await stop(m, m.kind === "review", reason);
+    if (reason) await stop(m, m.kind === "review", reason, shutdown ? "stopped" : reason.startsWith("Asleep") ? "asleep" : "halted");
   }
   async function sweep(shutdown = false, periodic = false, scope = {}) {
     const filters = ["workspace", "creator", "project", "modelProvider"].filter(key => scope[key] != null);
