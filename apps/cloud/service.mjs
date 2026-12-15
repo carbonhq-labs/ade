@@ -17,6 +17,7 @@ import { automations } from "./automations.mjs";
 import { crews, crewSchema } from "./crew.mjs";
 import { artifacts } from "./artifacts.mjs";
 import { taskActivity } from "./taskActivity.mjs";
+import { taskApi } from "./taskApi.mjs";
 import { shared } from "./shared.mjs";
 import { machines } from "./machines.mjs";
 import { deliveries, deliverySchema } from "./delivery.mjs";
@@ -98,12 +99,13 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     ? previewGateway({ url, store, fleet, driver, environment }) : null;
   const collaborate = await shared(store, fleet);
   const catalog = { preview: !!previewCode, compute: !driver.disabled, publishing, lifecycle: !driver.disabled, jobs: fleet.jobEnabled,
-    artifacts: true, artifactCapture: setupEnabled && !!driver.captureArtifact, taskActivity: activityEnabled,
+    artifacts: true, artifactCapture: setupEnabled && !!driver.captureArtifact, taskActivity: activityEnabled, apiAccess: activityEnabled,
     checkoutReviews: setupEnabled && !!driver.reviewCheckout, automationEvents: setupEnabled && !!driver.requiresModel, delegation,
     inspection: setupEnabled && !!driver.inspect, handoff: setupEnabled && !!driver.capture && !!driver.restore, portPreviews: !!ports,
     projectSetup: true, setupBuilds: setupEnabled && driver.savedSnapshots !== false,
     agents: driver.simulated ? { claude_code: agents.claude_code } : agents, plans, sizes: driver.sizes ?? sizes,
     providers: Object.keys(social), local: !!driver.simulated, demo: !!polar.demo };
+  const api = taskApi(store, fleet, models, catalog, authSecret);
   const scheduler = await automations(store, fleet, catalog, { models, authSecret, url });
   const crew = crews(store, fleet, models, catalog, authSecret, activity);
   const artifact = artifacts(store, fleet, authSecret, catalog.artifactCapture, activity);
@@ -154,6 +156,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     const id = field(data.workspace, "workspace");
     const w = await store.access(id, uid, ["checkout", "portal", "sync", "role", "rename", "sharingDefault", "deleteWorkspace", "issueSource", "workflow"].includes(action));
     w.admin = w.owner === uid || await store.admin(id, uid);
+    if (["apiKeyList","apiKeyCreate","apiKeyRevoke"].includes(action)) return api.manage(action, id, uid, data);
     if (["invite", "revoke", "remove", "activity"].includes(action)) requireThat(w.admin, "Only workspace admins can do that.", 403);
     if (action === "checkout") return billingApi.checkout(id, data.plan);
     if (action === "sync") {
@@ -328,13 +331,15 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
       if (origin) {
         requireThat(origins.includes(origin) || origin === url, "Unknown origin.", 403);
         res.setHeader("Access-Control-Allow-Origin", origin);
-        res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Carbon-Preview");
+        res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Last-Event-ID, X-Carbon-Preview");
         res.setHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
         res.setHeader("Access-Control-Expose-Headers", "set-auth-token");
         res.setHeader("Vary", "Origin");
       }
       if (req.method === "OPTIONS") return res.writeHead(204).end();
       const path = new URL(req.url, url).pathname;
+      if (path.startsWith("/api/v1/")) return await api.handle(req, res, path, read, json);
+      requireThat(!/^Bearer\s+sk-carbon-/i.test(req.headers.authorization ?? ""), "Sign in again.", 401);
       if (path === "/health") {
         await store.one("SELECT 1 FROM workspaces LIMIT 1");
         return json({ ok: true });
@@ -392,6 +397,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
       await recordActivity(store, action, session.user.id, data, result).catch(() => console.error("Couldn’t record workspace event"));
       json(result);
     } catch (error) {
+      if (res.headersSent) return res.end();
       if (error instanceof Refusal) return json({ message: error.message }, error.status);
       if (error instanceof SyntaxError) return json({ message: "Invalid request." }, 400);
       console.error("Cloud request failed", error.name, error.code ?? error.statusCode ?? "");
@@ -437,6 +443,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
   let closing;
   async function shutdown() {
     clearInterval(timer);
+    await api.close();
     if (ports?.server.listening) await new Promise(resolve => ports.server.close(resolve));
     await new Promise(resolve => server.close(resolve));
     await Promise.all([...cleanups, collecting, crewWork, crewCompletion, reviewWork, reviewCompletion, deliveryWork, scheduleWork, scheduleCompletion, setupWork, builds.close()]);

@@ -102,6 +102,8 @@ const actions = {
   artifactCreate: "Saved an artifact", artifactReplace: "Saved an artifact version", artifactRestore: "Restored an artifact version",
   artifactShare: "Changed artifact access", artifactDelete: "Deleted an artifact",
   artifactPurge: "Deleted artifacts whose authors lost access",
+  apiKeyCreate: "Created an API key", apiKeyRevoke: "Revoked an API key",
+  apiTaskCreate: "Started a task through the API", apiTaskReply: "Sent a reply through the API",
 };
 export async function recordActivity(store, action, actor, data, result) {
   if (action === "reviewSettings" && data.enabled === undefined) {

@@ -40,6 +40,7 @@ export type Job = {
 export type PendingPrompt = { id: string; text: string; state: "queued" | "uncertain" | "interrupted" };
 export type Provider = "anthropic" | "openai" | "xai" | "mistral" | "vercel" | "github";
 export type Catalog = {
+  apiAccess?: boolean;
   taskActivity?: boolean;
   artifacts?: boolean; artifactCapture?: boolean;
   inspection?: boolean; portPreviews?: boolean; handoff?: boolean; delegation?: boolean;

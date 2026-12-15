@@ -150,7 +150,7 @@ export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = c
   }
   async function start(m, repo, deadline, credential, save, github) {
     const config = m.config;
-    if (!config?.build && !(m.session && m.recoverCrew)) requireThat(await credential(), "The owner must connect this provider first.", 409);
+    if (!config?.build && !(m.session && (m.recoverCrew || m.recoverApi))) requireThat(await credential(), "The owner must connect this provider first.", 409);
     const ttl = remaining(deadline);
     const checkpoint = async () => {
       deadline = await config.checkpoint?.() ?? deadline;
