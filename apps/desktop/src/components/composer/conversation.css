@@ -1,0 +1,134 @@
+.conversation-composer {
+  & .composer-card {
+    border: 1px solid var(--border);
+    border-radius: 23px;
+    background: var(--composer);
+    transition: border-color 150ms ease-out;
+  }
+  & .composer-card:focus-within {
+    border-color: color-mix(in oklab, var(--ring) 45%, transparent);
+  }
+  & .composer-input-row {
+    align-items: center;
+    padding: 8px 8px 8px 12px;
+  }
+  & .composer-text [contenteditable] {
+    font-size: calc(var(--text-prompt) + 1px);
+    line-height: 1.4;
+    &::before { max-width: calc(100% - 8px); opacity: .75; }
+  }
+  & [data-composer-actions] button, & [data-composer-toolbar] button { border-radius: 9999px; }
+  @media (prefers-reduced-motion: no-preference) {
+    & [data-composer-actions] button {
+      transition: color 150ms ease-out, background-color 150ms ease-out, scale 150ms ease-out;
+      &:enabled:active { scale: .96; }
+    }
+  }
+  & [data-composer-actions] {
+    &[data-mic-primary] .lucide-mic rect { fill: currentColor; }
+    & button:is([type="submit"], [aria-label="Stop"], [aria-label="Stop and transcribe"]):enabled,
+    &[data-mic-primary] button[aria-label="Dictate"], & [aria-label="Transcribing"] {
+      color: var(--background);
+      background: var(--foreground);
+      box-shadow: var(--shadow-button);
+      &:hover { background: color-mix(in oklab, var(--foreground) 88%, var(--background)); }
+    }
+  }
+  & .conversation-footer { container: conversation-toolbar / inline-size; }
+  & [data-composer-toolbar] {
+    flex-wrap: wrap;
+    padding: 0 10px;
+    color: var(--muted-foreground);
+    font-size: var(--text-ui);
+    font-weight: 500;
+    & > :where(button, div) { max-width: 100%; }
+    & .conversation-branch { max-width: 22%; }
+    @container conversation-toolbar (max-width: 530px) {
+      & .conversation-branch { max-width: 16%; }
+      & > button { padding-inline: 4px; }
+    }
+    @container conversation-toolbar (max-width: 440px) {
+      row-gap: 0;
+      &::before { content: ""; flex-basis: 100%; order: 1; }
+      & .conversation-machine, & .conversation-branch, & > .ml-auto { order: 2; }
+      & .conversation-machine { height: 22px; }
+      & .conversation-branch { flex: 1; max-width: 42%; }
+      & [data-composer-model] { max-width: 62%; }
+    }
+    & [data-composer-model] {
+      min-width: 0;
+      gap: 6px;
+      & > span:first-of-type {
+        color: var(--foreground);
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      &::after {
+        content: "";
+        width: 5px;
+        height: 5px;
+        margin: 2px 2px 0 4px;
+        border-top: 1.5px solid;
+        border-left: 1.5px solid;
+        rotate: 45deg;
+        opacity: .6;
+      }
+    }
+  }
+}
+
+[data-floating-conversation] {
+  border-radius: 1.375rem;
+  background: color-mix(in oklab, var(--composer) 60%, var(--background));
+  & .floating-heading {
+    & button { border-radius: 9999px; }
+    & > button.absolute { border-radius: 1.375rem 1.375rem 0 0; }
+  }
+  & .conversation-composer {
+    & .composer-card {
+      border: 0;
+      background: transparent;
+    }
+    & .composer-input-row { padding: 3px 10px 8px; }
+    & .composer-text [contenteditable] {
+      line-height: 1.3;
+      min-height: 2.5lh;
+      max-height: min(var(--composer-cap), 22vh);
+    }
+    & .floating-controls {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 0 8px 8px;
+      & > button { border-radius: 9999px; }
+    }
+    & .conversation-footer {
+      container-name: floating-toolbar;
+      min-width: 0;
+      flex: 1;
+    }
+    & [data-composer-toolbar] {
+      padding: 0;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+      & .conversation-branch { min-width: 50px; }
+      @container floating-toolbar (max-width: 480px) {
+        & > button { padding-inline: 3px; }
+        & [data-composer-model] { gap: 4px; }
+        & .conversation-branch { padding-inline: 2px; }
+      }
+      @container floating-toolbar (max-width: 450px) {
+        &, & > button { font-size: var(--text-xs); }
+        & .ml-auto > .ml-2 { margin-left: 4px; }
+        & .ml-auto > [role="img"] { padding-inline: 2px; }
+      }
+    }
+    & [data-mic-primary] { margin-left: 6px; }
+  }
+  &[data-floating-conversation="expanded"] {
+    container-type: size;
+    & .composer-input-row { padding-top: 8px; }
+    & .composer-text [contenteditable] { max-height: min(var(--composer-cap), 32cqh); }
+  }
+}

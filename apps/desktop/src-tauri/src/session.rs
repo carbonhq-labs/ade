@@ -764,6 +764,102 @@ pub enum Checkout<'a> {
     Existing(&'a str),
 }
 
+async fn resolve_pick(
+    harness: Harness, model: &ModelId, effort: Option<Effort>, fast: bool,
+) -> Result<(Option<Model>, Option<Effort>, bool)> {
+    // Resolved against whichever table can name it. The two single-vendor
+    // harnesses have one written here; pi's list is answered by the machine,
+    // so its models are looked up in what the probe last reported.
+    //
+    // `None` is legal for pi alone and means "let pi decide" — its own
+    // settings already name a model, and Carbon naming one it might have no
+    // key for is the worst possible first run.
+    let model_spec = match harness {
+        Harness::Pi => crate::harness::pi::models::find(model).await,
+        Harness::Fx => crate::harness::fx::models::find(model).await,
+        // grok's too: its list rides the handshake, so a model xAI shipped
+        // after this build still spawns.
+        Harness::Grok => crate::harness::grok::models::find(model).await,
+        // Codex's list is the machine's answer too now, with the table
+        // behind it — so a model shipped after this build still spawns.
+        Harness::Codex => crate::harness::codex::models::find(model).await,
+        Harness::Vibe | Harness::Acp(_) => crate::harness::agents::find_model(harness, model),
+        _ => Some(find_model(model).with_context(|| format!("unknown model {model}"))?),
+    };
+
+    // A model belongs to exactly one harness, and the pair reaches here from
+    // two places that each know only half of it — the composer's stored
+    // defaults and the `carbon` CLI's own flags — so nothing upstream makes
+    // them agree. Refused rather than quietly repaired: a session running on
+    // a model nobody picked is the failure that looks like success.
+    //
+    // The unset sentinel is exempt: it names no model, so there is nothing
+    // to be wrong about, and refusing it would refuse pi's own default.
+    // Codex answers the wider question itself: the lookup above
+    // searched what Codex reported *and* the table, where `runs_on`
+    // knows only the table and would refuse a model newer than this
+    // build.
+    // An ACP agent likewise judges its own ids, which may well be
+    // `opus` — a name `runs_on` would read as Claude Code's.
+    let runnable = match harness {
+        Harness::Codex | Harness::Acp(_) => model_spec.is_some(),
+        _ => runs_on(model, harness),
+    };
+
+    if !model.is_unset() && !runnable {
+        let named = model_spec
+            .as_ref()
+            .map(|m| m.label.clone())
+            .unwrap_or_else(|| model.to_string());
+        bail!("{named} is not a {} model", harness.label());
+    }
+
+    // Vibe validates thinking against the selected model after opening the session.
+    let effort = if harness == Harness::Vibe {
+        effort
+    } else {
+        model_spec.as_ref().and_then(|spec| resolve_effort(spec, effort))
+    };
+
+    // Clamped to what this harness *and this model* have a route to, and
+    // clamped **here** so the index records what the child was told rather
+    // than what was asked for. A `true` sitting on an entry that cannot
+    // honour it is not a cosmetic lie: it draws a lit switch over a session
+    // running at ordinary speed, and `carbon new` hands it down to every
+    // same-harness child the session spawns.
+    //
+    // Both halves are needed and the composer is not one of them. It runs
+    // the same narrowing in `fastFor`, but `carbon new --fast --model haiku`
+    // never goes near it — the orchestration socket reaches this function
+    // directly, which is the whole reason the rule is restated on this side.
+    //
+    // `None` means no model was named at all, since a model that *is* named
+    // and cannot run here already bailed above. fx is the one harness where
+    // that is ordinary and still fast: it applies fast mode per model itself
+    // and publishes no list of which, so "let fx decide" is as able to run
+    // fast as any named model. `standsWithNoModel` in `fastMode.ts` is the
+    // same reading, stated there because neither side can call the other.
+    let fast = fast
+        && harness.caps().fast_mode.offered()
+        && model_spec
+            .as_ref()
+            .map_or(harness == Harness::Fx, |spec| spec.supports_fast);
+    Ok((model_spec, effort, fast))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentPick {
+    from: Harness,
+    harness: Harness,
+    model: ModelId,
+    effort: Option<Effort>,
+    permission_mode: ApprovalPolicy,
+    fast: bool,
+    #[serde(default)]
+    options: std::collections::BTreeMap<String, String>,
+}
+
 impl SessionManager {
     /// This session's slot, made on first use. Slots are never removed: one is
     /// a few words, and removing it under a send still holding it would strand
@@ -982,83 +1078,7 @@ impl SessionManager {
             && get_session_index_item(session_id).await?.is_some_and(|item| item.model == model) {
             ModelId::default()
         } else { model };
-        // Resolved against whichever table can name it. The two single-vendor
-        // harnesses have one written here; pi's list is answered by the machine,
-        // so its models are looked up in what the probe last reported.
-        //
-        // `None` is legal for pi alone and means "let pi decide" — its own
-        // settings already name a model, and Carbon naming one it might have no
-        // key for is the worst possible first run.
-        let model_spec = match harness {
-            Harness::Pi => crate::harness::pi::models::find(&model).await,
-            Harness::Fx => crate::harness::fx::models::find(&model).await,
-            // grok's too: its list rides the handshake, so a model xAI shipped
-            // after this build still spawns.
-            Harness::Grok => crate::harness::grok::models::find(&model).await,
-            // Codex's list is the machine's answer too now, with the table
-            // behind it — so a model shipped after this build still spawns.
-            Harness::Codex => crate::harness::codex::models::find(&model).await,
-            Harness::Vibe | Harness::Acp(_) => crate::harness::agents::find_model(harness, &model),
-            _ => Some(find_model(&model).with_context(|| format!("unknown model {model}"))?),
-        };
-
-        // A model belongs to exactly one harness, and the pair reaches here from
-        // two places that each know only half of it — the composer's stored
-        // defaults and the `carbon` CLI's own flags — so nothing upstream makes
-        // them agree. Refused rather than quietly repaired: a session running on
-        // a model nobody picked is the failure that looks like success.
-        //
-        // The unset sentinel is exempt: it names no model, so there is nothing
-        // to be wrong about, and refusing it would refuse pi's own default.
-        // Codex answers the wider question itself: the lookup above
-        // searched what Codex reported *and* the table, where `runs_on`
-        // knows only the table and would refuse a model newer than this
-        // build.
-        // An ACP agent likewise judges its own ids, which may well be
-        // `opus` — a name `runs_on` would read as Claude Code's.
-        let runnable = match harness {
-            Harness::Codex | Harness::Acp(_) => model_spec.is_some(),
-            _ => runs_on(&model, harness),
-        };
-
-        if !model.is_unset() && !runnable {
-            let named = model_spec
-                .as_ref()
-                .map(|m| m.label.clone())
-                .unwrap_or_else(|| model.to_string());
-            bail!("{named} is not a {} model", harness.label());
-        }
-
-        // Vibe validates thinking against the selected model after opening the session.
-        let effort = if harness == Harness::Vibe {
-            effort
-        } else {
-            model_spec.as_ref().and_then(|spec| resolve_effort(spec, effort))
-        };
-
-        // Clamped to what this harness *and this model* have a route to, and
-        // clamped **here** so the index records what the child was told rather
-        // than what was asked for. A `true` sitting on an entry that cannot
-        // honour it is not a cosmetic lie: it draws a lit switch over a session
-        // running at ordinary speed, and `carbon new` hands it down to every
-        // same-harness child the session spawns.
-        //
-        // Both halves are needed and the composer is not one of them. It runs
-        // the same narrowing in `fastFor`, but `carbon new --fast --model haiku`
-        // never goes near it — the orchestration socket reaches this function
-        // directly, which is the whole reason the rule is restated on this side.
-        //
-        // `None` means no model was named at all, since a model that *is* named
-        // and cannot run here already bailed above. fx is the one harness where
-        // that is ordinary and still fast: it applies fast mode per model itself
-        // and publishes no list of which, so "let fx decide" is as able to run
-        // fast as any named model. `standsWithNoModel` in `fastMode.ts` is the
-        // same reading, stated there because neither side can call the other.
-        let fast = fast
-            && harness.caps().fast_mode.offered()
-            && model_spec
-                .as_ref()
-                .map_or(harness == Harness::Fx, |spec| spec.supports_fast);
+        let (model_spec, effort, fast) = resolve_pick(harness, &model, effort, fast).await?;
 
         // Resolved once for every path below — created, live, queued and
         // resumed alike — so a `#DRA-53` means the same thing whichever one the
@@ -1393,6 +1413,11 @@ impl SessionManager {
             return Ok(SendOutcome::default());
         }
 
+        let indexed = get_session_index_item(session_id).await?;
+        if indexed.as_ref().is_some_and(|item| item.harness != harness) {
+            bail!("This conversation changed agents. Reopen it before sending.");
+        }
+
         // Effort is fixed at spawn — the CLI has no `set_effort` control request
         // — so changing it means replacing the child. Resuming by id keeps the
         // conversation, and the log continues from the persisted seq.
@@ -1425,7 +1450,6 @@ impl SessionManager {
         // resuming in the wrong directory is both silent and destructive. It is
         // also where the baseline gets snapshotted, so a stale value would
         // diff the wrong tree.
-        let indexed = get_session_index_item(session_id).await?;
         let session_cwd = match &indexed {
             Some(item) => item.cwd.clone(),
             None => cwd.to_string(),
@@ -1615,6 +1639,8 @@ impl SessionManager {
         // asked for it — log copied, entry written — and this is the spawn that
         // carries out the CLI's, after which the session resumes like any other.
         let fork_from = indexed.as_ref().and_then(|i| i.fork_from.clone());
+        // A transferred checkout still needs setup. A local agent switch already opened its thread.
+        let handoff = indexed.as_ref().filter(|item| item.needs_checkout_setup());
 
         // A fork into a *new* worktree is the one resume whose directory does
         // not exist yet, and a missing directory cannot be `chdir`ed into.
@@ -1640,7 +1666,7 @@ impl SessionManager {
         // works, which is the more exact of the two baselines.
         // A fork into a new worktree starts as bare as a new session's.
         let _setup = crate::worktree_setup::StartOnDrop::new(
-            match &unmade_worktree {
+            match unmade_worktree.as_ref().or(handoff) {
                 Some(item) => crate::worktree_setup::prepare(session_id, &item.project_path).await,
                 None => None,
             },
@@ -1697,7 +1723,7 @@ impl SessionManager {
             &spawn_cwd,
             &session_cwd,
             pending_worktree.as_deref(),
-            is_new_session,
+            handoff.is_some() || indexed.as_ref().is_some_and(|i| i.handoff_pending && harness == Harness::ClaudeCode),
             cli_fork,
             app,
         )
@@ -1725,6 +1751,64 @@ impl SessionManager {
             issues: linked,
             ..Default::default()
         })
+    }
+
+    /// Replace the idle child without opening a turn or changing the conversation's identity.
+    pub(crate) async fn switch_agent(
+        &self, id: &str, pick: AgentPick, app: &Sink,
+    ) -> Result<SessionIndexItem> {
+        let _counted = Sending::enter().await;
+        let AgentPick { from, harness, model, effort, permission_mode, fast, options } = pick;
+        anyhow::ensure!(harness.names_a_cli(), "Unknown agent.");
+        anyhow::ensure!(crate::agent_availability_for(harness).await.is_some_and(|agent| agent.available),
+            "{} is unavailable on this machine.", harness.label());
+        let (spec, effort, fast) = resolve_pick(harness, &model, effort, fast).await?;
+        let slot = self.slot(id).await;
+        let mut guard = slot.lock().await;
+        let old = get_session_index_item(id).await?.context("Conversation no longer exists.")?;
+        if old.harness == harness {
+            return Ok(old);
+        }
+        anyhow::ensure!(old.harness == from, "The agent changed on another device. Reopen the conversation.");
+        anyhow::ensure!(old.fork_from.is_none(), "Send the first message in this fork before switching agents.");
+        anyhow::ensure!(!crate::orchestration::tasks::cleanup_pending(id).await?, "This task is being canceled.");
+        if let Some(child) = guard.as_ref() {
+            anyhow::ensure!(!child.status.lock().await.has_outstanding_work(), "Wait for the agent to finish before switching.");
+            anyhow::ensure!(child.queued.lock().await.is_empty(), "Wait for queued messages before switching.");
+        }
+        let mut next = old.clone();
+        next.change_agent(harness, model, effort, permission_mode, fast);
+        if matches!(harness, Harness::Acp(_)) {
+            next.pending_agent_config = Some(options);
+        }
+        if let Some(child) = guard.take() {
+            child.kill().await?;
+        }
+        // The startup handshake reads the new pick and writes its native thread id back.
+        crate::store::save_agent(&next).await?;
+        let started = Session::init(id, harness, spec.as_ref(), effort, permission_mode, fast,
+            &old.cwd, &old.cwd, None, true, None, app).await;
+        let child = match started {
+            Ok(child) => child,
+            Err(error) => {
+                crate::store::save_agent(&old).await?;
+                return Err(error);
+            }
+        };
+        if let Err(error) = crate::atoms::follow_agent(id, harness).await {
+            let _ = child.kill().await;
+            crate::store::save_agent(&old).await?;
+            return Err(error);
+        }
+        *guard = Some(child);
+        if old.needs_checkout_setup() {
+            if let Some(setup) = crate::worktree_setup::prepare(id, &old.project_path).await {
+                crate::worktree_setup::start(setup, old.cwd);
+            }
+        }
+        let updated = get_session_index_item(id).await?.context("Conversation no longer exists.")?;
+        app.emit(crate::orchestration::SESSION_CHANGED, &updated).ok();
+        Ok(updated)
     }
 
     /// Acceptance and deletion share the recipient lock, so a removed target cannot gain new mail.
@@ -1919,7 +2003,7 @@ impl SessionManager {
         // `~/.claude/projects` for `<id>.jsonl` and pi's resume handle is a
         // file copied by id, so neither is addressed by directory.
         if parent.harness == Harness::Grok
-            && matches!(crate::harness::grok::stored_cwd(session_id).await, Ok(None))
+            && matches!(crate::harness::grok::stored_cwd(parent.native_id()).await, Ok(None))
         {
             bail!(
                 "grok has no record of this conversation — it files one under the directory it \
@@ -1985,6 +2069,9 @@ impl SessionManager {
         };
 
         let mut item = parent.fork(fork_id, worktree_name.as_deref());
+        if matches!(parent.harness, Harness::ClaudeCode | Harness::Grok) {
+            item.fork_from = Some(parent.native_id().to_owned());
+        }
         if conversation_copy.is_some() {
             item.thread_id = conversation_copy;
         }
@@ -3968,6 +4055,10 @@ async fn deliver_prompt(
         None => sent,
     };
 
+    let indexed = get_session_index_item(session_id).await?;
+    let handoff = indexed.as_ref().is_some_and(|item| item.handoff_pending);
+    let sent = if handoff { crate::continuation::with_history(session_id, &sent).await? } else { sent };
+
     // Ahead of the event for a second reason, and this one is about failure
     // rather than content. Codex resolves a leading `/skill` by asking its own
     // child, which can go unanswered — and everything below this line is
@@ -3985,7 +4076,7 @@ async fn deliver_prompt(
     };
 
     // A child dying after this write can create a newer interruption before the send returns.
-    let interruption_id = get_session_index_item(session_id).await?.and_then(|item| item.interruption)
+    let interruption_id = indexed.and_then(|item| item.interruption)
         .filter(|interruption| interruption.resumed_at.is_none()).map(|interruption| interruption.id);
     let payload = AgentEventPayload::UserMessage {
         text,
@@ -4016,7 +4107,7 @@ async fn deliver_prompt(
     // and first, so a Set aside the reader makes after seeing the event lands
     // after this and wins. Best effort: a sidebar flag is not worth failing a
     // delivery over.
-    if queued {
+    if queued || handoff {
         if let Err(e) = crate::store::clear_on_delivery(session_id).await {
             eprintln!("[clear aside err] {e:#}");
         }
@@ -4107,6 +4198,11 @@ async fn deliver_prompt(
         }
         other => other?,
     };
+    if handoff {
+        if let Err(err) = crate::store::finish_handoff(session_id).await {
+            eprintln!("[handoff] could not record first send: {err:#}");
+        }
+    }
     Ok((sent, runs, interruption_id))
 }
 

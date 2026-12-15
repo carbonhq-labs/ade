@@ -435,6 +435,18 @@ pub(crate) async fn is_atom(session_id: &str) -> bool {
     }
 }
 
+pub(crate) async fn follow_agent(session_id: &str, harness: Harness) -> Result<()> {
+    if !is_atom(session_id).await {
+        return Ok(());
+    }
+    service()?.update(|state| {
+        let atom = state.atoms.iter_mut().find(|a| a.session_id == session_id)
+            .context("This Atom has changed conversations.")?;
+        atom.harness = harness;
+        Ok(())
+    }).await
+}
+
 impl Service {
     fn path(&self) -> PathBuf {
         self.home.join("atoms.json")

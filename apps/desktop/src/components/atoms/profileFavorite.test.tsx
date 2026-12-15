@@ -123,3 +123,24 @@ it("shows the profile's refusal and announces its success", async () => {
   expect(await pick({ ok: true, message: "Newbie added to favorites, position 24 of 24." }))
     .toEqual({ alert: null, live: "Newbie added to favorites, position 24 of 24." });
 });
+
+it("switches the Atom agent on selection without requesting a reset", async () => {
+  const onSwitchAgent = vi.fn();
+  const action = vi.fn();
+  document.body.append(container);
+  await act(async () => root.render(
+    <TooltipProvider>
+      <AtomProfile atom={atom("Newbie", false)} presence="idle" agents={["claude_code", "codex"]}
+        favorite={false} onToggleFavorite={vi.fn()} act={action} onSwitchAgent={onSwitchAgent} />
+    </TooltipProvider>,
+  ));
+  const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Settings for Newbie"]')!;
+  const item = (name: string) => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(el => el.textContent === name)!;
+  await act(async () => { trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  await act(async () => { item("Switch agent").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+  await act(async () => item("Codex").click());
+  expect(onSwitchAgent).toHaveBeenCalledWith("codex");
+  expect(action).not.toHaveBeenCalled();
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  container.remove();
+});

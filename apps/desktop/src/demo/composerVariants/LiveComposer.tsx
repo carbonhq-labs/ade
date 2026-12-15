@@ -1,7 +1,8 @@
 import { useState } from "react";
 import ChatInput from "@/components/ChatInput";
+import { MoveProgress } from "@/components/composer/ConversationMachine";
 import AutoContinueNotice from "@/components/composer/AutoContinueNotice";
-import ComposerToolbar from "@/components/composer/ComposerToolbar";
+import ComposerToolbar, { AddContext } from "@/components/composer/ComposerToolbar";
 import DictateControl from "@/components/composer/DictateControl";
 import HandoffRow from "@/components/composer/HandoffRow";
 import { nextEffort } from "@/components/composer/ModelSelector";
@@ -21,7 +22,7 @@ import { pagePromptContext } from "@/lib/pages";
 import { formatChord } from "@/lib/shortcuts";
 import { cycledModels } from "@/lib/starredModels";
 import type { ApprovalPolicy, Attachment, Effort, Harness, PromptDelivery } from "@/types/events";
-import { branches, commands, describeFiles, draftKey, models, projects, servers, sessions } from "./fixtures";
+import { branches, commands, describeFiles, draftKey as previewKey, models, projects, servers, sessions } from "./fixtures";
 import WorkspaceBar from "@/components/composer/WorkspaceBar";
 import type { ExistingWorktree } from "@/hooks/useDrafts";
 import { ProjectControls } from "./WorkspaceBar";
@@ -30,19 +31,36 @@ export type Scenario = "new" | "idle" | "busy" | "error" | "waiting" | "archived
 const reset = new Date(Date.now() + 3_600_000).toISOString();
 type Message = { text: string; attachments: Attachment[]; annotations: PendingAnnotation[] };
 
-export default function LiveComposer({ state, changeState, layout }: {
+export default function LiveComposer({ state, changeState, layout, floating, atomName, initialHarness = "claude_code", onAgentChange }: {
   state: Scenario;
   changeState: (state: Scenario) => void;
   layout: string;
+  floating?: boolean;
+  atomName?: string;
+  initialHarness?: Harness;
+  onAgentChange?: (agent: Harness) => void;
 }) {
   const workspace = layout === "workspace";
   const fresh = state === "new";
   const busy = state === "busy";
+  const draftKey = floating ? `floating-preview-${fresh ? "new" : atomName ?? "chat"}` : previewKey;
   const [projectList, setProjectList] = useState(projects);
   const [path, setPath] = useState(projects[0].path);
   const [branch, setBranch] = useState("main");
   const [base, setBase] = useState("main");
   const [cloud, setCloud] = useState(false);
+  const [remote, setRemote] = useState(false);
+  const [progress, setProgress] = useState("");
+  const [destinationName, setDestinationName] = useState("");
+  const previewMove = async (name: string) => {
+    setDestinationName(name);
+    for (const stage of [remote ? "Preparing device" : "Waking", "Capturing", "Restoring"]) {
+      setProgress(stage);
+      await new Promise(resolve => setTimeout(resolve, 800));
+    }
+    setProgress("");
+    setRemote(!remote);
+  };
   const [worktree, setWorktree] = useState(true);
   const [tree, setTree] = useState<ExistingWorktree | null>(null);
   const chooseCheckout = (create: boolean) => { setTree(null); setWorktree(create); };
@@ -51,8 +69,8 @@ export default function LiveComposer({ state, changeState, layout }: {
     setProjectList(list);
     setPath(list.at(-1)?.path ?? "");
   };
-  const [harness, setHarness] = useState<Harness>("claude_code");
-  const [catalog, setCatalog] = useState(models.claude_code);
+  const [harness, setHarness] = useState<Harness>(initialHarness);
+  const [catalog, setCatalog] = useState(models[initialHarness]);
   const [model, setModel] = useState(catalog[0]);
   const [effort, setEffort] = useState<Effort | null>(model.defaultEffort);
   const [fast, setFast] = useState(false);
@@ -72,6 +90,7 @@ export default function LiveComposer({ state, changeState, layout }: {
       ? models[provider === "grok" || provider === "codex" ? provider : "fx"].map(m => ({ ...m, provider }))
       : models[agent];
     setHarness(agent);
+    onAgentChange?.(agent);
     setCatalog(list);
     setModel(list[0]);
     setEffort(list[0].defaultEffort);
@@ -122,6 +141,7 @@ export default function LiveComposer({ state, changeState, layout }: {
     enabled: offersFast(harness, model) && !lockedMidTurn(harness, "fast", busy),
   });
 
+  const contextActions = { onAttach: () => void pickAttachments(draftKey), onMentionPage: () => setPickingPage(true) };
   const destination = { projects: projectList, path, selectProject: setPath, onAttach: attach, cloud, setCloud };
   return (
     <div
@@ -138,9 +158,11 @@ export default function LiveComposer({ state, changeState, layout }: {
       }}
     >
       <ChatInput
+        floating={floating}
         draftKey={draftKey}
         sessionId={fresh ? null : draftKey}
         isNewTask={fresh}
+        inlineContext={!fresh && layout === "current" && <AddContext {...contextActions} />}
         heading={workspace && (
           <WorkspaceBar projects={projectList} projectPath={path || null} draftKey={draftKey}
             onSelectProject={next => { setPath(next ?? ""); setTree(null); }}
@@ -154,14 +176,15 @@ export default function LiveComposer({ state, changeState, layout }: {
             onOpenBranches={() => {}} pendingBranch={null} onConfirmBranchSwitch={() => {}} onCancelBranchSwitch={() => {}} />
         )}
         workspace={workspace && fresh}
-        placeholder={workspace && fresh ? "Ask anything, / for commands, @ for context" : undefined}
+        placeholder={atomName ? `Message ${atomName}…` : workspace && fresh ? "Ask anything, / for commands, @ for context" : undefined}
         cwd={path}
         busy={busy}
         archived={state === "archived"}
         onUnarchive={() => changeState("idle")}
         error={state === "error" ? "The connection closed before the message was sent. Try again." : null}
         onDismissError={() => changeState("idle")}
-        pending={state === "waiting" && <AutoContinueNotice at={reset} off={!resume} onToggle={setResume} />}
+        held={progress || null}
+        pending={progress ? <MoveProgress name={destinationName} /> : state === "waiting" && <AutoContinueNotice at={reset} off={!resume} onToggle={setResume} />}
         onSend={send}
         onStop={() => { changeState("idle"); setReceipt("Stopped"); }}
         queuedCount={queue.length}
@@ -198,7 +221,7 @@ export default function LiveComposer({ state, changeState, layout }: {
         }
         toolbar={
           <ComposerToolbar
-            server="local" harness={harness} onHarnessChange={selectAgent}
+            server={!fresh && remote ? "demo" : "local"} harness={harness} onHarnessChange={selectAgent}
             models={catalog} modelId={model.id} effort={effort} fast={fast} onFastChange={setFast} fastNote={null}
             onModelChange={(id, level) => {
               const next = catalog.find(m => m.id === id) ?? model;
@@ -215,13 +238,17 @@ export default function LiveComposer({ state, changeState, layout }: {
             branch={worktree ? base : branch} onSelectBranch={worktree ? setBase : setBranch}
             onOpenBranches={() => {}} pendingBranch={null} onConfirmBranchSwitch={() => {}} onCancelBranchSwitch={() => {}}
             useWorktree={worktree} onToggleWorktree={toggleWorktree}
-            onAttach={() => void pickAttachments(draftKey)} onMentionPage={() => setPickingPage(true)}
+            {...(!fresh && layout === "current" ? { conversation: { branch, tokens: 2_600_000, machine: {
+              progress: progress || undefined,
+              blocked: busy ? "Wait for this turn to finish before moving." : undefined,
+              choices: [{ name: remote ? "This computer" : "Cloud", local: remote, select: previewMove }],
+            } } } : contextActions)}
             contextUsage={fresh ? null : { used: 74000, max: 200000 }}
             sessionId={fresh ? null : draftKey} isNewSession={fresh} busy={busy} modelLast={fresh}
           />
         }
       />
-      <div className="mx-4 flex flex-wrap items-center gap-2 text-ui text-muted-foreground" role="status">
+      {!floating && <div className="mx-4 flex flex-wrap items-center gap-2 text-ui text-muted-foreground" role="status">
         {receipt && <span className="min-w-0 flex-1 truncate">{receipt}</span>}
         {queue.length > 0 && <span>{queue.length} queued · Esc to edit</span>}
         {saved && <button className="underline" onClick={() => {
@@ -231,7 +258,7 @@ export default function LiveComposer({ state, changeState, layout }: {
           setReceipt("");
           focusComposerEnd();
         }}>Restore draft</button>}
-      </div>
+      </div>}
       {fresh && activity && (
         <div id="new-task-activity" className="mx-4 mt-4 rounded-xl border border-border bg-card p-4 text-ui">
           <h2 className="mb-2 font-medium">Recent tasks</h2>

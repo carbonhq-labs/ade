@@ -36,6 +36,7 @@ export type AtomProfileProps = {
   atom: Atom;
   presence: AtomPresence;
   agents: Harness[];
+  onSwitchAgent?: (harness: Harness) => void;
   favorite: boolean;
   /// Why Add to favorites is off, when it is: the grid holds its 24.
   favoriteRefusal?: string;
@@ -46,8 +47,8 @@ export type AtomProfileProps = {
   act: <T>(command: string, args: Record<string, unknown>) => Promise<T>;
 };
 
-export default function AtomProfile({ atom, presence, favorite, favoriteRefusal, onToggleFavorite, agents, act, onClose }: AtomProfileProps) {
-  const [confirm, setConfirm] = useState<{ kind: "reset" | "delete"; harness?: Harness } | null>(null);
+export default function AtomProfile({ atom, presence, favorite, favoriteRefusal, onToggleFavorite, agents, onSwitchAgent, act, onClose }: AtomProfileProps) {
+  const [confirm, setConfirm] = useState<"reset" | "delete" | null>(null);
   const [choosingLook, setChoosingLook] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [error, setError] = useState("");
@@ -81,19 +82,19 @@ export default function AtomProfile({ atom, presence, favorite, favoriteRefusal,
             <DropdownMenuItem onSelect={() => setRenaming(true)}>Rename…</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setChoosingLook(true)}>Choose look…</DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => setConfirm({ kind: "reset" })}>Reset chat…</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setConfirm("reset")}>Reset chat…</DropdownMenuItem>
             <DropdownMenuSub>
-              <DropdownMenuSubTrigger>Switch agent</DropdownMenuSubTrigger>
+              <DropdownMenuSubTrigger disabled={!onSwitchAgent}>Switch agent</DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="w-max min-w-0">
                 {agents.filter((h) => h !== atom.harness).map((h) => (
-                  <DropdownMenuItem key={h} onSelect={() => setConfirm({ kind: "reset", harness: h })}>
+                  <DropdownMenuItem key={h} onSelect={() => onSwitchAgent?.(h)}>
                     {AGENT_NAMES[h] ?? h}
                   </DropdownMenuItem>
                 ))}
               </DropdownMenuSubContent>
             </DropdownMenuSub>
             <DropdownMenuSeparator />
-            <DropdownMenuItem variant="destructive" onSelect={() => setConfirm({ kind: "delete" })}>
+            <DropdownMenuItem variant="destructive" onSelect={() => setConfirm("delete")}>
               Delete…
             </DropdownMenuItem>
           </DropdownMenuContent>
@@ -134,14 +135,12 @@ export default function AtomProfile({ atom, presence, favorite, favoriteRefusal,
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {confirm?.kind === "delete"
+              {confirm === "delete"
                 ? `Delete ${atom.name}?`
-                : confirm?.harness
-                  ? `Move ${atom.name} to ${AGENT_NAMES[confirm.harness] ?? confirm.harness}?`
-                  : `Reset ${atom.name}'s chat?`}
+                : `Reset ${atom.name}'s chat?`}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {confirm?.kind === "delete"
+              {confirm === "delete"
                 ? "Its chat, role, memory and routines are deleted. Sessions it started stay."
                 : "The chat starts over and the old transcript is deleted. Its role, memory, routines and the sessions it started stay."}
             </AlertDialogDescription>
@@ -149,16 +148,16 @@ export default function AtomProfile({ atom, presence, favorite, favoriteRefusal,
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              destructive={confirm?.kind === "delete"}
+              destructive={confirm === "delete"}
               onClick={() => {
                 if (!confirm) return;
                 void run(
-                  confirm.kind === "delete" ? "atom_delete" : "atom_reset",
-                  confirm.kind === "delete" ? { id: atom.id } : { id: atom.id, harness: confirm.harness ?? null },
+                  confirm === "delete" ? "atom_delete" : "atom_reset",
+                  confirm === "delete" ? { id: atom.id } : { id: atom.id, harness: null },
                 );
               }}
             >
-              {confirm?.kind === "delete" ? "Delete" : confirm?.harness ? "Move" : "Reset"}
+              {confirm === "delete" ? "Delete" : "Reset"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

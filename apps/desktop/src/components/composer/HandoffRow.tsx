@@ -144,7 +144,7 @@ export default function HandoffRow({
                 // Capped, so a long label truncates; never shrunk, since a row
                 // squeezed to fit truncates every label to a letter. A row
                 // wider than the card scrolls instead.
-                className="pointer-events-none max-w-48 group-focus-within:pointer-events-auto group-hover:pointer-events-auto"
+                className="pointer-events-none max-w-48 rounded-full group-focus-within:pointer-events-auto group-hover:pointer-events-auto"
               >
                 <Icon className="size-3.5" strokeWidth={1.5} />
                 <span className="truncate">{action.label}</span>

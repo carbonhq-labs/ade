@@ -328,6 +328,12 @@ pub(crate) fn cloud_cleanup_failed(message: &str) {
     }
 }
 
+/// Use the pairing name when this computer is a transfer destination.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn local_machine_name() -> Result<String, String> {
+    tokio::task::spawn_blocking(carbon_proto::machine_name).await.map_err(|e| e.to_string())
+}
+
 /// This Mac's server, as the remote ones are drawn.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn local_server() -> Option<ServerInfo> {
@@ -1217,6 +1223,7 @@ pub async fn server_invoke(server: String, cmd: String, args: Value) -> Result<V
         let owner = crate::terminal_client::owner(&server).await.map_err(|e| json!(e.to_string()))?;
         args.as_object_mut().ok_or_else(|| json!("invalid terminal arguments"))?.insert("owner".into(), json!(owner));
     }
+    let restoring = cmd == "restore_continuation" && server.starts_with("cloud-");
     let counts = server != LOCAL && cmd == "send_msg";
     // The server skips both for this app, which reports them instead. Only
     // the webview reaches this command, so a send here is somebody pressing it.
@@ -1234,7 +1241,8 @@ pub async fn server_invoke(server: String, cmd: String, args: Value) -> Result<V
         let Some(outgoing) = &conn.outgoing else {
             return Err(json!(format!("{} is not connected", conn.saved.name)));
         };
-        if created.is_some() && server.starts_with("cloud-") && !crate::cloud::claim(&server) {
+        if (created.is_some() && server.starts_with("cloud-") && !crate::cloud::claim(&server))
+            || (restoring && !crate::cloud::is_draft(&server)) {
             return Err(json!("Select Cloud again to start a fresh task."));
         }
         let frame = json!({ "id": call, "cmd": cmd, "args": args }).to_string();
@@ -1246,6 +1254,10 @@ pub async fn server_invoke(server: String, cmd: String, args: Value) -> Result<V
     let answer = answer
         .await
         .unwrap_or_else(|_| Err(json!("the connection closed before the server answered")));
+    // An explicit restore failure leaves the unused machine available for cleanup.
+    if restoring && answer.is_ok() {
+        crate::cloud::claim(&server);
+    }
     // A created session answers with its snapshot, `null` otherwise. One the
     // server wrote in a shape this build cannot read goes uncounted.
     if let Some(id) = created {

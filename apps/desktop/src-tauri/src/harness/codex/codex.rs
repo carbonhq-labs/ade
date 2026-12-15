@@ -267,11 +267,7 @@ pub async fn init(
         config["sandbox_workspace_write.writable_roots"] = json!(extra);
     }
     settings.mcp_config = Some(config);
-    let seq_start = if is_new_session {
-        0
-    } else {
-        next_seq_by_session_id(session_id).await?
-    };
+    let seq_start = next_seq_by_session_id(session_id).await?;
 
     let bin = crate::binpath::codex().await;
     let mut command = crate::binpath::command(&bin);
@@ -774,7 +770,13 @@ async fn read_stdout(
             flush_transport: transport,
         };
 
-        for agent_event in mapper.map(event) {
+        for mut agent_event in mapper.map(event) {
+            // Codex totals identify the thread, so keep the model that priced this turn alongside them.
+            if let (Transport::Rpc(thread), AgentEventPayload::TurnCompleted { usage: Some(usage), .. }) =
+                (transport, &mut agent_event.payload)
+            {
+                usage.model = Some(thread.settings.lock().expect("turn settings mutex poisoned").model.clone());
+            }
             questions::hold_async(&handles.pending, &agent_event);
             crate::session::ingest(&ingest, agent_event, &handles.app).await;
         }

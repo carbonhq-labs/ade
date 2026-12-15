@@ -120,18 +120,19 @@ pub async fn init(
     // minting one of its own, which is what lets the app choose the id here the
     // same way it does for a new session, and the CLI writes the fork a complete
     // standalone transcript holding the parent's history.
+    let native_id = crate::store::native_session_id(session_id).await?;
     if let Some(parent) = fork_from {
         args.extend([
             "--resume",
             parent,
             "--fork-session",
             "--session-id",
-            session_id,
+            &native_id,
         ]);
     } else if is_new_session {
-        args.extend(["--session-id", session_id]);
+        args.extend(["--session-id", &native_id]);
     } else {
-        args.extend(["--resume", session_id]);
+        args.extend(["--resume", &native_id]);
     };
 
     // Only on creation: the CLI resolves the tree relative to its own cwd, so
@@ -192,11 +193,7 @@ pub async fn init(
     let stdout_pending = pending_permissions.clone();
     let stdout_stdin = stdin.clone();
 
-    let seq_start: u64 = if is_new_session {
-        0
-    } else {
-        next_seq_by_session_id(session_id).await?
-    };
+    let seq_start = next_seq_by_session_id(session_id).await?;
 
     let seq = Arc::new(AtomicU64::new(seq_start));
     let stdout_seq = seq.clone();
@@ -349,7 +346,7 @@ async fn read_stdout(
             record_failure(ClaudeCode, session_id, "unknown_subtype", detail, &line).await;
         }
 
-        let agent_event = match mapper.map(claude_event) {
+        let mut agent_event = match mapper.map(claude_event) {
             Ok(Some(ev)) => ev,
             Ok(None) => continue,
             Err(err) => {
@@ -358,6 +355,9 @@ async fn read_stdout(
             }
         };
 
+        if agent_event.session_id != session_id {
+            agent_event.session_id = session_id.to_owned();
+        }
         crate::session::ingest(&ingest, agent_event, app).await;
     }
 

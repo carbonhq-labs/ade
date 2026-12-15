@@ -110,6 +110,8 @@ const QUALIFIED = new Set([
   "set_session_flags",
   "get_session_by_id",
   "fork_session",
+  "restore_continuation",
+  "switch_session_agent",
   "send_msg",
   "read_file",
 ]);
@@ -160,6 +162,7 @@ export const APP_COMMANDS = new Set([
   "list_font_families",
   "list_servers",
   "local_server",
+  "local_machine_name",
   "prepare_cloud",
   "discard_cloud",
   "cloud_onboarding_complete",

@@ -111,11 +111,7 @@ pub async fn init(
     mcp: &crate::mcp::proxy::SessionProxy,
 ) -> Result<Session> {
     let id = agent_id(harness)?;
-    let seq_start = if is_new_session {
-        0
-    } else {
-        next_seq_by_session_id(session_id).await?
-    };
+    let seq_start = next_seq_by_session_id(session_id).await?;
 
     let launch = if harness == Harness::Vibe {
         catalog::Launch {

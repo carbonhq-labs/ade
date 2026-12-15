@@ -1654,6 +1654,12 @@ async fn dispatch_core(cmd: &str, args: Value, sink: Sink, canvas_watch: Option<
         rename_session(session_id: String, title: String) => crate::rename_session(session_id, title, sink).await;
         rerun_worktree_setup(session_id: String) => crate::rerun_worktree_setup(&session_id).await;
         delete_session(session_id: String) => crate::delete_session(&session_id).await;
+        machine_usage() => ok(crate::machine_usage::sample().await);
+        continuation_target(cwd: String) => crate::continuation::target(&cwd).await.map_err(crate::Fail::from);
+        capture_continuation(session_id: String, target: String) => crate::continuation::capture(&session_id, &target).await.map_err(crate::Fail::from);
+        restore_continuation(cwd: String, transfer: crate::continuation::Transfer) => crate::continuation::restore(&cwd, transfer, sink).await.map_err(crate::Fail::from);
+        switch_session_agent(session_id: String, pick: crate::session::AgentPick) =>
+            crate::session::manager().switch_agent(&session_id, pick, &sink).await.map_err(crate::Fail::from);
         fork_session(session_id: String, fork_id: String, worktree: bool) =>
             crate::fork_session(&session_id, &fork_id, worktree).await;
         link_session_canvas(session_id: String, path: String) => crate::session_canvases::link_open_file(session_id, path, &sink).await;

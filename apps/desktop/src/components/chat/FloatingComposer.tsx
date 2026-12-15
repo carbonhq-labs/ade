@@ -140,8 +140,13 @@ export function FloatingComposerCard({
   const card = useRef<HTMLDivElement>(null);
   const surface = useRef<HTMLElement>(null);
   const room = useRoom(card, hidden, canvas);
+  const conversation = session && !canvas ? (expanded ? "expanded" : "folded") : null;
   useBrowserHole(surface, hidden, !canvas);
-  const minWidth = Math.max(MIN_W, useToolbarFloor(surface, hidden, session));
+  const toolbarFloor = useToolbarFloor(surface, hidden, session);
+  // Conversation controls scroll, so the card can fit a split pane narrower than its usual minimum.
+  const minWidth = toolbarFloor === null
+    ? Math.min(MIN_W, room.width - GAP * 2)
+    : Math.max(MIN_W, toolbarFloor);
 
   const size = live ?? stored;
   const width = clamp(size.width, minWidth, room.width - GAP * 2);
@@ -223,6 +228,7 @@ export function FloatingComposerCard({
       <section
         ref={surface}
         aria-label="Composer"
+        data-floating-conversation={conversation ?? undefined}
         style={{ right: canvas ? undefined : GAP, bottom: canvas ? undefined : GAP, width, height: expanded ? height : undefined }}
         className="pointer-events-auto absolute flex flex-col rounded-2xl border border-edge-surface bg-composer shadow-(--shadow-surface) backdrop-blur-xl"
       >
@@ -258,7 +264,7 @@ export function FloatingComposerCard({
 
         {/* The toggle lies under the row's controls, so a click anywhere on
             the row that is not one of them folds the conversation. */}
-        <div className="relative flex h-12 shrink-0 items-center gap-1 pr-2 pl-3.5">
+        <div className={cn("relative flex shrink-0 items-center gap-1 pr-2 pl-3.5", conversation ? "floating-heading h-10" : "h-12")}>
           {transcript && (
             <button
               type="button"
@@ -290,7 +296,9 @@ export function FloatingComposerCard({
         {expanded && transcript && (
           <div className="min-h-0 flex-1 overflow-hidden border-t border-hairline">{transcript()}</div>
         )}
-        <div className="shrink-0 border-t border-hairline">{composer}</div>
+        <div className={cn("shrink-0", (!conversation || expanded) && "border-t border-hairline")}>
+          {composer}
+        </div>
       </section>
     </div>
   );
@@ -373,12 +381,13 @@ function useBrowserHole(ref: React.RefObject<HTMLElement | null>, hidden: boolea
 /// They keep their labels whole rather than truncate, so a narrower row lays
 /// them over each other and over Send. Each child's `scrollWidth` is its full
 /// width even where the row has squeezed it, so the sum holds at any card width.
-function useToolbarFloor(ref: React.RefObject<HTMLElement | null>, hidden: boolean, session?: string): number {
-  const [floor, setFloor] = useState(0);
+function useToolbarFloor(ref: React.RefObject<HTMLElement | null>, hidden: boolean, session?: string): number | null {
+  const [floor, setFloor] = useState<number | null>(0);
   useLayoutEffect(() => {
     const card = ref.current;
     const row = card?.querySelector<HTMLElement>("[data-composer-toolbar]");
     if (!card || !row) return setFloor(0);
+    if (row.hasAttribute("data-conversation")) return setFloor(null);
     let frame = 0;
     const read = () => {
       const kids = [...row.children] as HTMLElement[];

@@ -149,16 +149,13 @@ pub struct SessionIndexItem {
     /// this one is cleared the moment the CLI carries the fork out.
     #[serde(default)]
     pub fork_from: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(skip)]
+    pub handoff_pending: bool,
     /// The id the harness knows this session by, where that is not our own.
     ///
-    /// Claude Code adopts the id the frontend mints, so this stays `None` there
-    /// and the two questions never come apart. `codex app-server` mints its own
-    /// thread id and hands it back from `thread/start`, so a Codex session has
-    /// two ids and this is the mapping between them.
-    ///
-    /// Ours stays primary — it keys the index, the log filename, the
-    /// attachments directory and every `carbon` address, and all of those are
-    /// written *before* the child answers. This is read by resume alone.
+    /// Some agents mint this on launch. For agents that accept a supplied id,
+    /// a switch back needs a fresh one to avoid reopening an earlier thread.
     #[serde(default)]
     pub thread_id: Option<String>,
     /// An ACP agent's own permission mode, by the agent's id for it. ACP agents
@@ -409,9 +406,17 @@ pub async fn get_pi_sessions_dir() -> Result<PathBuf> {
 /// beside Carbon's `<id>.jsonl` logs, because two unrelated formats under one
 /// name pattern can only be told apart by whoever remembers the difference.
 pub async fn pi_session_file(session_id: &str) -> Result<PathBuf> {
-    Ok(get_pi_sessions_dir()
-        .await?
-        .join(format!("{session_id}.jsonl")))
+    let dir = get_pi_sessions_dir().await?;
+    // Keep each visit to pi under the Carbon id so deletion can remove every transcript.
+    if let Some(thread) = get_session_index_item(session_id).await?
+        .filter(|item| item.harness == Harness::Pi)
+        .and_then(|item| item.thread_id)
+    {
+        let folder = dir.join(Uuid::parse_str(session_id)?.to_string());
+        fs::create_dir_all(&folder).await?;
+        return Ok(folder.join(format!("{}.jsonl", Uuid::parse_str(&thread)?)));
+    }
+    Ok(dir.join(format!("{session_id}.jsonl")))
 }
 
 /// Copies pi's transcript onto a fork's own path, which for pi *is* the fork.
@@ -454,8 +459,15 @@ pub async fn copy_pi_session_file(from: &str, to: &str) -> Result<()> {
 /// A missing file is success, not an error: every non-pi session has none, and
 /// so does a pi session whose child never started.
 pub async fn delete_pi_session_file(session_id: &str) -> Result<()> {
-    let path = pi_session_file(session_id).await?;
-
+    let dir = get_pi_sessions_dir().await?;
+    if let Ok(id) = Uuid::parse_str(session_id) {
+        match fs::remove_dir_all(dir.join(id.to_string())).await {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let path = dir.join(format!("{session_id}.jsonl"));
     match fs::remove_file(&path).await {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1252,6 +1264,28 @@ pub(crate) fn worktree_parts(path: &str, innermost: bool) -> Option<(&str, &str)
 }
 
 impl SessionIndexItem {
+    pub(crate) fn needs_checkout_setup(&self) -> bool {
+        self.handoff_pending && self.thread_id.is_none()
+    }
+
+    pub(crate) fn native_id(&self) -> &str {
+        self.thread_id.as_deref().unwrap_or(&self.session_id)
+    }
+
+    pub(crate) fn change_agent(&mut self, harness: Harness, model: ModelId, effort: Option<Effort>, mode: ApprovalPolicy, fast: bool) {
+        self.harness = harness;
+        self.model = model;
+        self.effort = effort;
+        self.permission_mode = mode;
+        self.fast = fast;
+        self.agent_mode = None;
+        self.agent_config.clear();
+        self.pending_agent_config = None;
+        self.handoff_pending = true;
+        self.thread_id = matches!(harness, Harness::ClaudeCode | Harness::Pi | Harness::Grok)
+            .then(|| Uuid::now_v7().to_string());
+    }
+
     /// Everything the index needs is known when the first prompt is sent, so a
     /// session appears in the list even if its process fails to start.
     pub fn new(
@@ -1302,6 +1336,7 @@ impl SessionIndexItem {
             issues: Vec::new(),
             canvases: None,
             fork_from: None,
+            handoff_pending: false,
             parent_session_id: parent_session_id.map(str::to_string),
             created: now.clone(),
             modified: now,
@@ -1394,6 +1429,7 @@ impl SessionIndexItem {
             // that a worktree fork's directory still has to be made, and what
             // gets cleared once it has.
             fork_from: Some(self.session_id.clone()),
+            handoff_pending: false,
             // Inherited, so the copy sits exactly where the original does: the
             // sidebar draws it beside its source under the same parent, not
             // under its source, and the orchestration depth cap counts it at the
@@ -2555,6 +2591,26 @@ async fn write_session_index(sessions: Vec<SessionIndexItem>) -> Result<()> {
     Ok(())
 }
 
+/// Keep edits to the title, flags and other session metadata made during agent startup.
+pub(crate) async fn save_agent(pick: &SessionIndexItem) -> Result<()> {
+    update_item(&pick.session_id, |item| {
+        item.harness = pick.harness;
+        item.model = pick.model.clone();
+        item.effort = pick.effort;
+        item.permission_mode = pick.permission_mode;
+        item.fast = pick.fast;
+        item.agent_mode = pick.agent_mode.clone();
+        item.agent_config = pick.agent_config.clone();
+        item.pending_agent_config = pick.pending_agent_config.clone();
+        item.thread_id = pick.thread_id.clone();
+        item.handoff_pending = pick.handoff_pending;
+    }).await?.context("Conversation no longer exists.")
+}
+
+pub(crate) async fn native_session_id(id: &str) -> Result<String> {
+    Ok(get_session_index_item(id).await?.and_then(|item| item.thread_id).unwrap_or_else(|| id.into()))
+}
+
 /// Edits one entry under `INDEX_LOCK` and writes the index back. `None` for an
 /// id the index doesn't hold, in which case nothing is written.
 async fn update_item<R>(
@@ -3097,6 +3153,11 @@ pub async fn clear_fork_from(session_id: &str) -> Result<bool> {
     Ok(update_item(session_id, |item| item.fork_from = None).await?.is_some())
 }
 
+pub(crate) async fn finish_handoff(id: &str) -> Result<()> {
+    update_item(id, |item| item.handoff_pending = false).await?;
+    Ok(())
+}
+
 /// Appends one event as a line to the session's `.jsonl` log.
 pub async fn append_session_event(session_id: &str, event: AgentEvent) -> Result<()> {
     let path = get_session_path(session_id).await?;
@@ -3547,6 +3608,30 @@ mod tests {
         .unwrap();
         item.effort = effort;
         item
+    }
+
+    #[test]
+    fn agent_handoff_keeps_the_carbon_id_and_isolates_native_sessions() {
+        let mut item = item_on(Some(Effort::High));
+        let id = item.session_id.clone();
+        item.agent_mode = Some("previous".into());
+        item.agent_config.insert("model".into(), "previous".into());
+        item.pending_agent_config = Some(item.agent_config.clone());
+        item.handoff_pending = true;
+        assert!(item.needs_checkout_setup());
+        item.thread_id = Some("old-thread".into());
+        item.change_agent(Harness::Codex, ModelId::new("gpt56_sol"), None, ApprovalPolicy::Auto, false);
+        assert!(item.thread_id.is_none());
+        assert!(item.agent_mode.is_none() && item.agent_config.is_empty() && item.pending_agent_config.is_none());
+        assert!(item.handoff_pending);
+        let mut ids = HashSet::new();
+        for agent in [Harness::ClaudeCode, Harness::Pi, Harness::Grok, Harness::ClaudeCode] {
+            item.change_agent(agent, ModelId::default(), None, ApprovalPolicy::Auto, false);
+            assert_eq!(item.session_id, id);
+            assert_ne!(item.native_id(), id);
+            assert!(!item.needs_checkout_setup());
+            assert!(ids.insert(item.native_id().to_owned()));
+        }
     }
 
     /// The whole reason `ultra` is not written as itself. Serde tolerates an
