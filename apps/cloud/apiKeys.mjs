@@ -146,7 +146,8 @@ export function apiKeys(store, models, catalog, verify) {
     const login = await one(`SELECT "expiresAt" FROM session WHERE id=? AND "userId"=?`, session, member);
     const expires = login && Math.floor(new Date(login.expiresAt).getTime() / 1000);
     requireThat(expires > now(), "This sign-in has ended.", 403);
-    const p = await projectFor(workspace, member, field(project, "project"));
+    requireThat(field(project, "project") === project, "Check project.");
+    const p = await projectFor(workspace, member, project);
     const key = { id: "desktop:" + digest(JSON.stringify([workspace, member, project])), project, expires, desktop: true };
     if (readOnly) return { w, member, key };
     const policy = { harness: "claude_code", modelProvider: "anthropic", size: field(size, "size"), dailyLimit: 100 };
