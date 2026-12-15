@@ -17,6 +17,8 @@ import { automations } from "./automations.mjs";
 import { shared } from "./shared.mjs";
 import { machines } from "./machines.mjs";
 import { deliveries, deliverySchema } from "./delivery.mjs";
+import { leaseSchema } from "./leases.mjs";
+import { jobSchema } from "./jobs.mjs";
 
 async function read(req, limit = 512 * 1024) {
   const chunks = [];
@@ -53,6 +55,8 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     await (await getMigrations(config)).runMigrations();
     await store.initialize();
     await store.exec(deliverySchema);
+    await store.exec(leaseSchema);
+    await store.exec(jobSchema);
   }
   if (typeof polar === "function") polar = await polar(store);
   const auth = betterAuth(config);
@@ -62,10 +66,14 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
   const models = await connections(store, authSecret);
   const configApi = projectConfig(store, authSecret);
   const publishing = !!publisher && !driver.disabled && !driver.simulated && !previewCode;
-  const fleet = machines(store, driver, models, configApi, publishing ? (m, repo, info) => delivery.checkout(m, repo, info) : null);
+  const fleet = machines(store, driver, models, configApi, {
+    authSecret, checkout: publishing ? (m, repo, info) => delivery.checkout(m, repo, info) : null,
+  });
   const delivery = publishing ? deliveries({ store, fleet, driver, models, publisher, authSecret, webhookSecret }) : null;
   const collaborate = await shared(store, fleet);
-  const catalog = { preview: !!previewCode, compute: !driver.disabled, publishing, agents: driver.simulated ? { claude_code: agents.claude_code } : agents, plans, sizes: driver.sizes ?? sizes, providers: Object.keys(social), local: !!driver.simulated, demo: !!polar.demo };
+  const catalog = { preview: !!previewCode, compute: !driver.disabled, publishing, lifecycle: !driver.disabled, jobs: fleet.jobEnabled,
+    agents: driver.simulated ? { claude_code: agents.claude_code } : agents, plans, sizes: driver.sizes ?? sizes,
+    providers: Object.keys(social), local: !!driver.simulated, demo: !!polar.demo };
   const scheduler = await automations(store, fleet, catalog);
   const reviewer = reviews(store, fleet, models, catalog, driver.github ?? (driver.simulated ? async () => {
     throw new Refusal(409, "GitHub publishing needs a connected Cloud worker.");
@@ -76,6 +84,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
       const versions = await store.hasPlan(uid) ? await models.versions(uid) : {};
       const workspaces = await store.overview(uid, driver.requiresModel ? async (owner, provider) => !await models.read(owner, provider) : undefined);
       await delivery?.annotate(workspaces, uid);
+      if (catalog.lifecycle) await fleet.annotate(workspaces, uid);
       return {
         ...catalog, user: { id: uid, name: user.name, email: user.email }, connections: Object.keys(versions), versions,
         workspaces,
@@ -321,18 +330,21 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
   await store.run("UPDATE reviews SET state='Interrupted' WHERE state IN ('Starting','Publishing')");
   let reviewWork;
   let deliveryWork;
-  let cleanup;
+  let scheduleWork;
+  const cleanups = new Set();
   const timer = setInterval(() => {
     if (delivery) deliveryWork ??= delivery.tick().catch(() => console.error("Couldn’t sync task pull requests")).finally(() => { deliveryWork = null; });
     reviewWork ??= reviewer.tick().catch(() => console.error("Couldn’t check reviews")).finally(() => { reviewWork = null; });
-    cleanup ??= fleet.sweep().then(() => scheduler.tick()).catch(() => console.error("Cleanup failed")).finally(() => { cleanup = null; });
+    const cleanup = fleet.sweep(false, true).catch(() => console.error("Cleanup failed")).finally(() => cleanups.delete(cleanup));
+    cleanups.add(cleanup);
+    scheduleWork ??= scheduler.tick().catch(() => console.error("Couldn’t run automations")).finally(() => { scheduleWork = null; });
   }, 5000);
   timer.unref();
   let closing;
   async function shutdown() {
     clearInterval(timer);
     await new Promise(resolve => server.close(resolve));
-    await Promise.all([cleanup, reviewWork, deliveryWork]);
+    await Promise.all([...cleanups, reviewWork, deliveryWork, scheduleWork]);
     await fleet.sweep(true);
     await driver.close?.();
     await store.close();

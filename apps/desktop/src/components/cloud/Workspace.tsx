@@ -1,5 +1,7 @@
 import { WorkspaceProjects } from "./WorkspaceProjects";
 import { SharedTranscript } from "./SharedTranscript";
+import { MachineControls, clock, machineActivity } from "./MachineControls";
+import { ChatControls, RecoveredPrompts, usePresence, type Control } from "./ChatControls";
 import { organization, organize, sizeAllowed } from "@/lib/taskOptions";
 import { ProjectEnvironment, type Panel } from "./ProjectEnvironment";
 import { useEffect, useRef, useState } from "react";
@@ -72,7 +74,7 @@ export default function Workspace({ w, overview, plan, launch, run, refresh, con
       await call("share", { id: sharing.id, audience: audience === "specific" && !users.length ? "private" : audience, users }); setEditing(""); await refresh();
     })} />;
   if (transcript) return <SharedTranscript key={transcript.id} item={transcript} workspace={w.id} close={() => setSelected("")} access={share(transcript)} />;
-  if (machine && machine.state === "running") return <Conversation key={machine.id} m={machine} workspace={w.id} run={run}
+  if (machine && machine.state === "running") return <Conversation key={machine.id} m={machine} workspace={w.id} overview={overview}
     close={() => setSelected("")} access={share(machine)} />;
   return <>
     {!section && <nav className="flex flex-wrap gap-1 border-b border-border pb-2" aria-label="Workspace sections">
@@ -111,13 +113,15 @@ export default function Workspace({ w, overview, plan, launch, run, refresh, con
           {connected && !w.machines.length && <p className="mx-auto max-w-xs py-10 text-center text-muted-foreground">Start a task or create a Cloud Atom.</p>}
           {w.machines.filter(matches).sort((a, b) => Number(!!info[b.id]?.pinned) - Number(!!info[a.id]?.pinned)).map(m => <div key={m.id} className={row}>
             {m.kind === "atom" ? <Atom className="size-4" /> : <Cloud className="size-4" />}
-            <div className="mr-auto min-w-0 flex-1">
+            <div className="mr-auto min-w-0 flex-[1_1_12rem]">
               <p className="truncate font-medium">{info[m.id]?.pinned && "Pinned · "}{m.name}</p>
               {labels(m) && <p className="truncate text-xs text-muted-foreground">{labels(m)}</p>}
               <p className="truncate text-xs text-muted-foreground">{m.state} · {cloudProviders[m.harness as CloudProvider]?.name} · {m.size}
                 {m.project && " · " + (w.projects.find(p => p.id === m.project)?.name || w.projects.find(p => p.id === m.project)?.repo)}
-                {m.deadline && " · stops " + new Date(m.deadline * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</p>
+                {m.deadline && ` · ${overview.lifecycle ? "reserved until" : "stops"} ${clock(m.deadline)}`}</p>
+              {overview.lifecycle && machineActivity(m) && <p className="text-xs wrap-anywhere text-muted-foreground">{machineActivity(m)}</p>}
             </div>
+            <div className="ml-auto flex flex-wrap items-center gap-2">
             {confirm === m.id ? <>
               <Button size="xs" variant="ghost" onClick={() => setConfirm("")}>Cancel</Button>
               <Button size="xs" variant="destructive" onClick={() => act("delete", { id: m.id })}>Delete permanently</Button>
@@ -132,12 +136,14 @@ export default function Workspace({ w, overview, plan, launch, run, refresh, con
                 <Button size="xs" variant="ghost" onClick={() => act("stop", { id: m.id })}>Stop</Button>
               </>}
               {m.state === "stopped" && <>
+                <MachineControls workspace={w.id} m={m} overview={overview} />
                 {m.needsKey ? <span className="text-muted-foreground">{m.creator === user ?
                   <Button type="button" size="xs" variant="outline" onClick={connect}>Connect {providers[m.modelProvider].label}</Button> : "Waiting for the owner to connect"}</span> :
                   <Button size="xs" variant="outline" onClick={() => act("resume", { id: m.id })}>Resume</Button>}
                 {m.creator === user && <Button size="xs" variant="ghost" onClick={() => setConfirm(m.id)}>Delete</Button>}
               </>}
             </>}
+            </div>
           </div>)}
         </>)}
       {view === "Projects" && <WorkspaceProjects w={w} overview={overview} launch={launch} share={share} configure={setEnvironment} refresh={refresh} run={run} />}
@@ -232,7 +238,8 @@ function Create({ w, overview, launch, kind, close, submit }: Pick<Props, "w" | 
     {!overview.local && <SelectField label="Agent" value={agent} options={choices} onChange={setAgent} />}
     {!selected && <p role="alert">This connection is no longer available. Choose another agent.</p>}
     <p className="text-xs text-muted-foreground">{overview.local ? "Local test agent. No provider charges." :
-      "Your agent uses your connection through Carbon’s proxy. Everyone you give access can use your model budget."} Machines stop after 30 minutes or when the allowance runs out.</p>
+      "Your agent uses your connection through Carbon’s proxy. Everyone you give access can use your model budget."} {overview.lifecycle ?
+        "Machines stop when idle or when the allowance runs out." : "Machines stop after 30 minutes or when the allowance runs out."}</p>
     <div className="flex justify-end gap-2">
       <Button type="button" variant="ghost" onClick={close}>Cancel</Button>
       <Button disabled={!selected}>{atom ? (audience === "workspace" ? "Create shared Atom" : "Create private Atom") : "Start task"}</Button>
@@ -262,16 +269,33 @@ export function Access({ w, item, close, save }: { w: Team; item: Resource; clos
   </div>;
 }
 
-export function Conversation({ m, workspace, run, close, access, full }: { full?: boolean; m: Machine; workspace: string; run: Run; close: () => void; access: React.ReactNode }) {
+export function Conversation({ m, workspace, overview, close, access, full }: {
+  full?: boolean; m: Machine; workspace: string; overview: Overview; close: () => void; access: React.ReactNode;
+}) {
   const [chat, setChat] = useState<Chat>();
   const [task, setTask] = useState("");
   const [error, setError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [recovery, setRecovery] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [prompt, setPrompt] = useState("");
+  const composer = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const id = m.id;
+  const liveControls = !!overview.lifecycle && overview.compute !== false && m.state === "running";
+  const owner = m.creator === overview.user.id;
+  const working = liveControls && chat?.working;
+  const activity = liveControls && machineActivity(m, !working);
+  usePresence(log, workspace, id, liveControls);
   useEffect(() => {
+    if (busy) return;
     let live = true;
     let timer: number;
     async function read() {
+      if (document.hidden || log.current?.closest("[hidden], .hidden")) {
+        timer = window.setTimeout(read, 2000);
+        return;
+      }
       try {
         const data = await request<Chat>("read", { workspace, id, task: task || null });
         if (live) { setChat(data); setError(""); }
@@ -280,14 +304,42 @@ export function Conversation({ m, workspace, run, close, access, full }: { full?
       }
       if (live) timer = window.setTimeout(read, 2000);
     }
-    void read();
+    if (chat) timer = window.setTimeout(read, 2000);
+    else void read();
     return () => { live = false; clearTimeout(timer); };
-  }, [workspace, id, task]);
+  }, [workspace, id, task, busy]);
   useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [chat?.messages.length]);
-  return <div className={full ? "flex min-h-0 min-w-0 flex-1 flex-col gap-3" : "grid min-w-0 gap-3"}>
+  async function update(data: Control | { prompt: string; delivery?: "steer" | "queue" }) {
+    if (!chat || busy || error) return false;
+    setBusy(true);
+    setActionError("");
+    try {
+      const updated = await request<Chat>("prompt" in data ? "send" : "control", { workspace, id, task: task || null, ...data });
+      setChat(updated);
+      if ("prompt" in data) setPrompt("");
+      return true;
+    } catch (e) {
+      if ("prompt" in data) setRecovery(n => n + 1);
+      setActionError(e instanceof Error ? e.message : "Couldn’t update the conversation.");
+      return false;
+    } finally { setBusy(false); }
+  }
+  function send(queue: boolean) {
+    if (prompt.trim()) void update({ prompt, ...working && { delivery: queue ? "queue" : "steer" } });
+  }
+  return <fieldset disabled={busy} className={full ? "flex min-h-0 min-w-0 flex-1 flex-col gap-3" : "grid min-w-0 grid-cols-1 gap-3"}>
     <div className="flex flex-wrap items-center gap-2"><Button variant="ghost" size="icon-sm" aria-label={full ? "Back to tasks" : "Back to machines"} onClick={close}><ArrowLeft /></Button>
-      <h2 className="min-w-0 flex-[1_1_8rem] truncate font-medium">{m.name}</h2>{access}</div>
-    {!!chat?.tasks.length && <SelectField label="Conversation" value={task} onChange={value => { setChat(undefined); setTask(value); }}
+      <div className="min-w-0 flex-[1_1_10rem]">
+        <h2 className="truncate font-medium">{m.name}</h2>
+        {activity && <p className="text-xs text-muted-foreground">{activity}</p>}
+      </div>
+      <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+        <MachineControls workspace={workspace} m={m} overview={overview} />{access}
+      </div>
+    </div>
+    {!!chat?.tasks.length && <SelectField label="Conversation" value={task} onChange={value => {
+      setChat(undefined); setTask(value); setPrompt(""); setActionError("");
+    }}
       options={[{ value: "", label: "Atom" }, ...chat.tasks.map(t => ({ value: t.id, label: t.title }))]} />}
     <div role="log" ref={log} className={"flex flex-col gap-3 overflow-y-auto select-text " + (full ? "min-h-0 flex-1 py-4" : "h-[36dvh] rounded-xl bg-muted/50 p-3")}>
       {error || !chat ? <p>{error || "Loading…"}</p> : !chat.messages.length ?
@@ -296,25 +348,34 @@ export function Conversation({ m, workspace, run, close, access, full }: { full?
           <summary className="cursor-pointer truncate text-muted-foreground">{msg.role === "tool" ? msg.text.split(" ")[0] : "Tool output"}</summary>
           <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap wrap-anywhere">{msg.text}</pre>
         </details> : <p key={i} className={`max-w-[90%] whitespace-pre-wrap wrap-anywhere ${msg.role === "user" ? "self-end rounded-xl bg-card px-3 py-2" : ""}`}>{msg.text}</p>)}
-      {chat?.working && !!chat.messages.length && <span role="status" className="text-xs text-muted-foreground">Working…</span>}
+      {chat?.working && !liveControls && !!chat.messages.length && <span role="status" className="text-xs text-muted-foreground">Working…</span>}
     </div>
-    <form className={full ? "flex items-end gap-2 rounded-2xl border border-border bg-card p-3 shadow-sm" : "flex gap-2"} onSubmit={event => {
+    {liveControls && <div className="grid max-h-[38dvh] shrink-0 grid-cols-1 gap-2 overflow-y-auto empty:hidden">
+      {chat && <ChatControls chat={chat} control={update} owner={owner} scope={`${overview.user.id}:${workspace}:${id}:${task}`} />}
+      {owner && <RecoveredPrompts key={`${task}:${recovery}`} workspace={workspace} id={id} task={task} copy={prompt ? undefined : text => {
+        setPrompt(text);
+        composer.current?.focus();
+      }} />}
+    </div>}
+    {actionError && <p role="alert" className="text-destructive">{actionError}</p>}
+    <form className={full || working ? "grid grid-cols-1 gap-2 rounded-2xl border border-border bg-card p-3 shadow-sm" : "flex gap-2"} onSubmit={event => {
       event.preventDefault();
-      if (error) return;
-      const form = event.currentTarget;
-      const prompt = new FormData(form).get("prompt");
-      if (!String(prompt ?? "").trim()) return;
-      run(async () => {
-        const updated = await request<Chat>("send", { workspace, id, task: task || null, prompt });
-        if (updated?.messages) setChat(updated);
-        if (new FormData(form).get("prompt") === prompt) form.reset();
-      });
+      send(false);
     }}>
-      {full ? <textarea name="prompt" rows={3} className="min-w-0 flex-1 resize-none px-1 outline-none" autoFocus maxLength={16000}
-        required disabled={!!error} placeholder="Send a message" aria-label="Message" onKeyDown={e => {
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); }
-        }} /> : <Input name="prompt" required disabled={!!error} placeholder="Send a message" aria-label="Message" />}
-      <Button aria-label="Send" disabled={!!error} size="icon" className="rounded-full"><ArrowUp /></Button>
+      <div className="flex min-w-0 flex-1 items-end gap-2">
+        <textarea ref={composer} name="prompt" rows={full ? 3 : 1} value={prompt} onChange={e => setPrompt(e.target.value)}
+          className={full || working ? "min-w-0 flex-1 resize-none px-1 outline-none" : "min-w-0 flex-1 resize-none rounded-lg border border-border px-3 py-1.5"}
+          autoFocus={full} maxLength={16000} required readOnly={busy} placeholder="Send a message" aria-label="Message" onKeyDown={e => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(e.metaKey || e.ctrlKey); }
+          }} />
+        {!working && <Button aria-label="Send" disabled={!chat || !prompt.trim()} size="icon" className="rounded-full"><ArrowUp /></Button>}
+      </div>
+      {working && <div className="flex flex-wrap items-center gap-1">
+        <span role="status" className="mr-auto text-xs text-muted-foreground">{chat.asks?.length ? "Waiting for input" : "Working…"}</span>
+        <Button size="sm" variant="ghost" type="button" onClick={() => update({ op: "interrupt" })}>Stop turn</Button>
+        <Button size="sm" variant="outline" type="button" disabled={!prompt.trim()} onClick={() => send(true)}>Queue</Button>
+        <Button size="sm" disabled={!prompt.trim()}>Steer</Button>
+      </div>}
     </form>
-  </div>;
+  </fieldset>;
 }

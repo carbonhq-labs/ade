@@ -82,7 +82,10 @@ export function reviews(store, fleet, models, catalog, github = fetch) {
     try {
       if (p.version !== job.version) return await finish(job, "Cancelled");
       const { w, user, config } = await context(p);
-      const chat = await fleet.act(w, user, "read", { id: job.machine });
+      const chat = await fleet.act(w, user, "read", { id: job.machine }).catch(error => {
+        if (error.status === 503) return { working: true };
+        throw error;
+      });
       if (chat.working || (!chat.lastTurn && now() - job.started < 1200)) { done = false; return; }
       const text = chat.messages.findLast(m => m.role === "assistant")?.text?.trim();
       if (chat.lastTurn !== "success" || !text || chat.messages.filter(m => m.role === "user").length !== 1) return await finish(job, "Failed");
@@ -99,7 +102,7 @@ export function reviews(store, fleet, models, catalog, github = fetch) {
       await finish(job, catalog.local && !review.html_url ? "Simulated" : "Published", review.html_url);
     } catch { await finish(job, "Failed"); }
     finally {
-      if (done) await fleet.act({ id: p.workspace }, { id: p.creator }, "stop", { id: job.machine }).catch(() => {});
+      if (done) await fleet.finishTask(p.workspace, p.creator, job.machine).catch(() => {});
     }
   }
   async function scan(p) {

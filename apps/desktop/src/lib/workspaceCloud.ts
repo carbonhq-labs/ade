@@ -4,6 +4,7 @@ import { invoke, LOCAL } from "@/lib/transport";
 import { IS_MAC } from "@/lib/platform";
 import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { channel } from "@/lib/channel";
+import type { PendingAsk } from "@/lib/transcript";
 
 export type ProjectSetup = { projects: true; localPath: string; name?: string; repo?: string };
 export const openCloudSettings = channel<"accounts" | "workspaceProjects" | "cloudAccount" | ProjectSetup>();
@@ -19,11 +20,21 @@ export type Resource = { labels?: TaskLabels; id: string; creator: string; audie
 export type Project = Resource & { repo: string; name?: string; branch?: string; size?: string; instructions?: string; archived?: number; updated?: number; fileCount?: number };
 export type Machine = Resource & {
   pull?: { number: number; status: string };
+  lease?: {
+    heartbeat: number; activity: number; awakeUntil: number | null; reason: string | null;
+    working: boolean; waiting: boolean; job: boolean; deadline: number | null;
+  };
   harness: string; modelProvider: Provider; needsKey: boolean; name: string; kind: "task" | "atom"; state: string; size: string; deadline: number | null; project: string | null;
 };
+export type Job = {
+  id: string; command: string; started: number; deadline: number;
+  state: "starting" | "running" | "cancelled" | "failed" | "succeeded" | "interrupted" | "timed_out";
+  finished?: number | null; exitCode?: number | null; output?: string;
+};
+export type PendingPrompt = { id: string; text: string; state: "queued" | "uncertain" | "interrupted" };
 export type Provider = "anthropic" | "openai" | "xai" | "mistral" | "vercel" | "github";
 export type Catalog = {
-  preview?: boolean; compute?: boolean; publishing?: boolean;
+  preview?: boolean; compute?: boolean; publishing?: boolean; lifecycle?: boolean; jobs?: boolean;
   agents: Record<string, Provider[]>;
   plans: { id: string; name: string; minutes: number; dollars: number }[];
   sizes: { id: string; ram: number; cpu: number; weight: number; plan?: string; available?: boolean }[];
@@ -42,7 +53,10 @@ export type Overview = Catalog & { versions: Partial<Record<Provider, string>>; 
 export function canPublish(catalog: Catalog) {
   return catalog.publishing === true && !catalog.preview && !catalog.local && !catalog.demo && catalog.compute !== false;
 }
-export type Chat = { working: boolean; messages: { role: string; text: string }[]; tasks: { id: string; title: string }[] };
+export type Chat = {
+  working: boolean; messages: { role: string; text: string }[]; tasks: { id: string; title: string }[];
+  queued?: { id: string; text: string }[]; asks?: PendingAsk[];
+};
 let token = "";
 export const signedIn = () => !!token;
 

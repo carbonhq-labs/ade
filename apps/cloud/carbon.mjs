@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { requireThat, Refusal } from "./plans.mjs";
+import { field, requireThat, Refusal } from "./plans.mjs";
 
 export function rpc({ port, token }, cmd, args = {}) {
   return new Promise((resolve, reject) => {
@@ -28,9 +28,9 @@ export function rpc({ port, token }, cmd, args = {}) {
     };
   });
 }
-async function send(conn, id, cwd, prompt, fresh, harness, model, options = {}) {
-  await rpc(conn, "send_msg", {
-    sessionId: id, cwd, prompt, harness, model, attachmentPaths: [],
+async function send(conn, id, cwd, prompt, fresh, harness, model, options = {}, delivery) {
+  return rpc(conn, "send_msg", {
+    sessionId: id, cwd, prompt, harness, model, delivery, attachmentPaths: [],
     permissionMode: options.permissionMode ?? "auto", effort: options.effort, fast: options.fast ?? false, useWorktree: false, isNewSession: fresh,
   });
 }
@@ -48,23 +48,108 @@ export async function initialize(conn, machine, path) {
   }
   const id = randomUUID();
   const defaults = { claude_code: "opus", codex: "gpt-6.1-sol", grok: "grok-4.7" };
+  await machine.beforeInitialSend?.(id);
   await send(conn, id, path ?? conn.home, machine.prompt ?? machine.name, true, harness, machine.model ?? defaults[harness] ?? "", machine);
   return id;
 }
-export async function chat(conn, machine, prompt, task) {
-  const sessions = await rpc(conn, "list_session_index_items", { archived: false });
-  const tasks = sessions.filter(s => s.parentSessionId === machine.session)
-    .map(({ sessionId, title }) => ({ id: sessionId, title }));
-  const id = task ?? machine.session;
-  requireThat(id === machine.session || tasks.some(t => t.id === id), "Unknown task.", 403);
-  const target = sessions.find(s => s.sessionId === id);
-  requireThat(target, "Session unavailable.", 409);
+async function scope(conn, machine, task) {
+  requireThat(conn && machine.session, "Session unavailable.", 409);
+  const index = await rpc(conn, "list_session_index_items", { archived: false });
+  const sessions = index.filter(s => s.sessionId === machine.session || s.parentSessionId === machine.session);
+  requireThat(sessions.some(s => s.sessionId === machine.session), "Session unavailable.", 409);
+  const target = sessions.find(s => s.sessionId === (task ?? machine.session));
+  requireThat(target, "Unknown task.", 403);
+  return { sessions, target };
+}
+
+async function liveState(conn, sessions) {
+  const live = await rpc(conn, "live_state");
+  const ids = new Set(sessions.map(s => s.sessionId));
+  const asks = live.asks.filter(({ sessionId, payload }) => ids.has(sessionId) &&
+    (payload.type === "permission_requested" || payload.type === "questions_asked")).map(a => a.payload);
+  const queued = live.queued.filter(q => ids.has(q.sessionId)).flatMap(q => q.queued
+    .filter(m => m.sessionId === q.sessionId).map(({ id, text }) => ({ id, text })));
+  return { asks, queued };
+}
+
+export async function pulse(conn, machine) {
+  const { sessions } = await scope(conn, machine);
+  const { asks, queued } = await liveState(conn, sessions);
+  return { working: queued.length > 0 || sessions.some(s => s.status === "in_progress"), waiting: asks.length > 0, queued };
+}
+
+export async function chat(conn, machine, prompt, task, delivery) {
+  requireThat(delivery === undefined || delivery === "steer" || delivery === "queue", "Check message delivery.");
+  const { target, sessions } = await scope(conn, machine, task);
+  let sent;
   if (prompt) {
     requireThat(target.harness === (machine.harness ?? "claude_code"), "This task uses another model connection.", 409);
-    await send(conn, id, target.cwd, prompt, false, target.harness, target.model, target);
+    sent = await send(conn, target.sessionId, target.cwd, prompt, false, target.harness, target.model, target, delivery);
   }
-  const snapshot = await rpc(conn, "get_session_by_id", { sessionId: id, turns: 30 });
-  const messages = snapshot.events.flatMap(({ payload }) => {
+  const result = await transcript(conn, machine, target, sessions);
+  if (sent?.queued) result.queuedId = sent.queued.id;
+  return result;
+}
+
+function checkAnswers(questions, answers) {
+  requireThat(answers && typeof answers === "object" && !Array.isArray(answers), "Check the answers.");
+  for (const [key, value] of Object.entries(answers)) {
+    const question = questions.find(q => q.question === key);
+    requireThat(question, "Unknown question.");
+    field(value, "answer", 16000);
+    if (!question.freeText) {
+      const offered = label => question.options.some(o => o.label === label);
+      requireThat(offered(value) || (question.multiSelect && value.split(/,\s*/).every(offered)), "Choose an offered answer.");
+    }
+  }
+}
+
+export async function control(conn, machine, task, data) {
+  const { target, sessions } = await scope(conn, machine, task);
+  const { sessionId } = target;
+  const { op, messageId, requestId, optionId, answers } = data ?? {};
+  if (op === "interrupt") {
+    requireThat(target.status === "in_progress", "The turn has ended.", 409);
+    await rpc(conn, "interrupt_session", { sessionId });
+  } else if (op === "cancelQueued" || op === "steerQueued") {
+    field(messageId, "message ID");
+    const { queued } = await liveState(conn, [target]);
+    if (op === "cancelQueued") {
+      requireThat(queued.at(-1)?.id === messageId, "Only the newest queued message can be cancelled.", 409);
+      const removed = await rpc(conn, "cancel_queued", { sessionId });
+      requireThat(removed?.id === messageId, "The queue has changed.", 409);
+    } else {
+      requireThat(queued.some(m => m.id === messageId), "Message no longer queued.", 409);
+      requireThat(await rpc(conn, "steer_queued", { sessionId, messageId }), "The turn has ended.", 409);
+    }
+  } else if (op === "permission" || op === "answer") {
+    field(requestId, "request ID", 512);
+    const { asks } = await liveState(conn, [target]);
+    const type = op === "permission" ? "permission_requested" : "questions_asked";
+    const ask = asks.find(a => a.type === type && a.requestId === requestId);
+    requireThat(ask, "Request no longer pending.", 409);
+    if (op === "permission") {
+      field(optionId, "option ID", 512);
+      requireThat(ask.options.some(o => o.id === optionId), "Unknown permission option.");
+      await rpc(conn, "respond_permission", { sessionId, requestId, optionId });
+    } else {
+      checkAnswers(ask.questions, answers);
+      await rpc(conn, "answer_questions", { sessionId, requestId, answers });
+    }
+  } else throw new Refusal(400, "Unknown control.");
+  return transcript(conn, machine, target, sessions);
+}
+
+async function transcript(conn, machine, target, sessions) {
+  const tasks = sessions.filter(s => s.parentSessionId === machine.session)
+    .map(({ sessionId, title }) => ({ id: sessionId, title }));
+  const [snapshot, { asks, queued }] = await Promise.all([
+    rpc(conn, "get_session_by_id", { sessionId: target.sessionId, turns: 30 }),
+    liveState(conn, [target]),
+  ]);
+  requireThat(snapshot?.sessionId === target.sessionId, "Session unavailable.", 409);
+  const events = snapshot.events.filter(e => e.sessionId === target.sessionId);
+  const messages = events.flatMap(({ payload }) => {
     if (machine.kind === "atom" && payload.type === "user_message" &&
         payload.text.startsWith("Read ATOM.md and AGENTS.md in your folder.")) return [];
     if (payload.type === "user_message") return [{ role: "user", text: payload.text }];
@@ -81,13 +166,14 @@ export async function chat(conn, machine, prompt, task) {
   });
   const outcomes = {};
   let run;
-  for (const { payload } of snapshot.events) {
+  for (const { payload } of events) {
     if (payload.type === "user_message") run = payload.text.match(/\[Automation run ([a-f0-9-]{36})\]$/)?.[1];
     if (run && payload.type === "turn_completed") {
       outcomes[run] = payload.authFailed ? "error" : payload.status;
       run = undefined;
     }
   }
-  const last = snapshot.events.findLast(e => e.payload.type === "turn_completed")?.payload;
-  return { tasks, messages, outcomes, lastTurn: last?.authFailed ? "error" : last?.status, working: target.status === "in_progress" };
+  const last = events.findLast(e => e.payload.type === "turn_completed")?.payload;
+  return { tasks, messages, outcomes, lastTurn: last?.authFailed ? "error" : last?.status,
+    working: snapshot.status === "in_progress" || queued.length > 0, queued, asks };
 }

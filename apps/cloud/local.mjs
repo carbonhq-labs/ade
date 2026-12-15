@@ -3,13 +3,13 @@ import { once } from "node:events";
 import { writeFile, mkdir, mkdtemp, copyFile, chmod, readFile, rm, symlink } from "node:fs/promises";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { initialize, chat } from "./carbon.mjs";
+import { initialize, chat, control, pulse } from "./carbon.mjs";
 
-export async function local() {
+export async function local(agent = new URL("fixture-agent.mjs", import.meta.url)) {
   const root = await mkdtemp("/tmp/carbon-cloud-");
   const live = new Map();
   const binary = fileURLToPath(new URL("../desktop/src-tauri/target/debug/carbon-serve", import.meta.url));
-  await copyFile(new URL("fixture-agent.mjs", import.meta.url), root + "/claude");
+  await copyFile(agent, root + "/claude");
   await chmod(root + "/claude", 0o700);
   await symlink(process.execPath, root + "/node");
   async function stop(m, remove) {
@@ -58,7 +58,9 @@ export async function local() {
       }
       throw new Error("Local carbon-serve failed to start.");
     },
-    chat: (m, prompt, task) => chat(live.get(m.id), m, prompt, task),
+    chat: (m, prompt, task, delivery) => chat(live.get(m.id), m, prompt, task, delivery),
+    control: (m, task, data) => control(live.get(m.id), m, task, data),
+    pulse: m => pulse(live.get(m.id), m),
     stop,
     async close() {
       for (const id of live.keys()) await stop({ id }, true);
