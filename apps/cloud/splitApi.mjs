@@ -14,9 +14,15 @@ import { onboarding } from "./splitOnboarding.mjs";
 export async function hostedApi(config) {
   requireThat(config.role === "api" && !config.driver && !config.workerSecret && !config.encryptionSecret,
     "Do not give the API worker credentials.", 503);
+  const origins = ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", config.url];
+  if (config.desktopOrigin) {
+    requireThat(/^http:\/\/(127\.0\.0\.1|localhost):[0-9]{1,5}$/.test(config.desktopOrigin) &&
+      new URL(config.desktopOrigin).origin === config.desktopOrigin, "Use a loopback desktop origin.", 503);
+    origins.push(config.desktopOrigin);
+  }
   const app = await deployment(config);
-  const { store, billing, verified, verify } = app;
-  const auth = betterAuth({ ...signInConfig(store, config), plugins: [bearer({ requireSignature: true })] });
+  const { store, billing, verified } = app;
+  const auth = betterAuth({ ...signInConfig(store, config), trustedOrigins: origins, plugins: [bearer({ requireSignature: true })] });
   const handleAuth = toNodeHandler(auth);
   const enroll = onboarding(store, config, auth);
   const stopRefresh = config.polar.api && config.polar.secret ? billing.startRefresh() : null;
@@ -27,7 +33,8 @@ export async function hostedApi(config) {
     },
   };
   const { access } = machines(store, { disabled: true }, models, {}, { authSecret: config.identitySecret });
-  const catalog = { apiAccess: true, compute: false, local: true, agents: { claude_code: agents.claude_code }, plans, sizes };
+  const catalog = { apiAccess: true, compute: false, local: true, demo: false, providers: [],
+    sandbox: { enrollment: !!config.mail, checkout: !!app.checkout }, agents: { claude_code: agents.claude_code }, plans, sizes };
   const api = taskApi(store, { access }, models, catalog, config.identitySecret, app);
 
   async function handle(req, res) {
@@ -39,7 +46,21 @@ export async function hostedApi(config) {
     res.setHeader("X-Content-Type-Options", "nosniff");
     try {
       const path = req.url;
-      requireThat(!req.headers.origin || req.headers.origin === config.url, "Unknown origin.", 403);
+      const origin = req.headers.origin;
+      if (origin) {
+        requireThat(origins.includes(origin), "Unknown origin.", 403);
+        res.setHeader("Vary", "Origin");
+        res.setHeader("Access-Control-Allow-Origin", origin);
+        res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Last-Event-ID");
+        res.setHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
+        res.setHeader("Access-Control-Expose-Headers", "set-auth-token");
+      }
+      if (req.method === "OPTIONS") return res.writeHead(204).end();
+      if (req.method === "GET" && path === "/plans") return json(catalog);
+      if (req.method === "GET" && (path === "/return" || path.startsWith("/return?"))) {
+        res.setHeader("Content-Type", "text/plain; charset=utf-8");
+        return res.end("Return to Carbon to check your sandbox subscription. Payment must be verified before a plan activates.");
+      }
       if (path === "/health" && req.method === "GET") {
         const { workerOnline } = await app.stats();
         return json({ workerOnline }, workerOnline ? 200 : 503);
@@ -59,7 +80,8 @@ export async function hostedApi(config) {
         return json(await enroll(path.slice("/onboarding/".length), await data()));
       }
       const action = path.slice(1);
-      requireThat(["overview","apiKeyCreate","apiKeyList","apiKeyRevoke","onboarding/workspace"].includes(action), "Unknown route.", 404);
+      const handoff = app.checkout && ["checkout","portal"].includes(action);
+      requireThat(handoff || ["overview","apiKeyCreate","apiKeyList","apiKeyRevoke","onboarding/workspace"].includes(action), "Unknown route.", 404);
       const session = await auth.api.getSession({ headers: new Headers({ authorization: req.headers.authorization ?? "" }) });
       requireThat(session?.user, "Sign in again.", 401);
       const { id, name, email } = session.user;
@@ -67,14 +89,25 @@ export async function hostedApi(config) {
       if (action === "onboarding/workspace") return json(await enroll("workspace", await data(), id));
       if (action === "overview") {
         const workspaces = await store.overview(id);
-        for (const w of workspaces) {
-          if (w.plan) await verify(await store.access(w.id, id), id);
+        for (const [index, w] of workspaces.entries()) {
+          if (!w.plan) continue;
+          const current = await store.access(w.id, id);
+          try {
+            const { verifiedUntil } = await billing.verifiedAccess(current);
+            requireThat(current.plan === w.plan && current.expires === w.expires, "Check your subscription again.", 402);
+            w.verifiedUntil = verifiedUntil;
+          } catch (error) {
+            if (config.profile !== "isolated" || error.status !== 402) throw error;
+            workspaces[index] = { id: w.id, name: w.name, owner: w.owner, billing: w.billing, plan: null,
+              expires: null, used: 0, reserved: 0, invites: [], members: [], sources: [], projects: [], machines: [] };
+          }
         }
         const versions = await models.versions(id);
         return json({ ...catalog, user: { id, name, email }, workspaces, versions, connections: Object.keys(versions), providers: [] });
       }
       const body = await data();
       const workspace = field(body?.workspace, "workspace");
+      if (handoff) return json(await app.checkout.issue(action, workspace, id, body.plan));
       const result = await api.manage(action, workspace, id, body);
       await recordActivity(store, action, id, { workspace });
       json(result);

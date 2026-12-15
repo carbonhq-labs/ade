@@ -40,6 +40,7 @@ export type Job = {
 export type PendingPrompt = { id: string; text: string; state: "queued" | "uncertain" | "interrupted" };
 export type Provider = "anthropic" | "openai" | "xai" | "mistral" | "vercel" | "github";
 export type Catalog = {
+  sandbox?: { enrollment: boolean; checkout: boolean };
   apiAccess?: boolean;
   taskActivity?: boolean;
   artifacts?: boolean; artifactCapture?: boolean;
@@ -55,6 +56,7 @@ export type Workspace = {
   feed?: CloudFeed;
   admin?: boolean; workflow?: { prefix: string; states: string[]; labels: string[] };
   id: string; name: string; owner: boolean; plan: string | null; billing: boolean;
+  verifiedUntil?: number;
   transcripts?: Transcript[];
   sources: { id: string; name: string; tracker: "linear" | "github" }[];
   defaultSharing: "private" | "workspace"; mySharing: "private" | "workspace" | "inherit";
@@ -87,20 +89,21 @@ function publish(overview?: Overview, selected = "", signup = account.signup) {
   if (overview) {
     const key = signupKey(overview.user.id);
     if (!account.overview && !signup) signup = readLocalStorage<SignupStep>(key, null);
-    if (signup === "plans" && overview.workspaces.some(w => w.plan)) signup = "setup";
+    if (!overview.sandbox && signup === "plans" && overview.workspaces.some(w => w.plan)) signup = "setup";
     if (signup && (!account.overview || signup !== account.signup)) writeLocalStorage(key, signup);
   }
   account = { overview, selected, hasSession: signedIn(), signup };
   changed.emit();
   clearTimeout(expiry);
   if (!overview) return;
-  const deadlines = overview.workspaces.flatMap(w => w.plan && w.expires ? [w.expires * 1000] : []);
+  const deadline = (w: Workspace) => (w.verifiedUntil ?? w.expires ?? 0) * 1000;
+  const deadlines = overview.workspaces.flatMap(w => w.plan && deadline(w) ? [deadline(w)] : []);
   if (!deadlines.length) return;
   const delay = Math.min(...deadlines) - Date.now();
   expiry = setTimeout(() => {
     const current = account.overview;
     if (!current) return;
-    const workspaces = current.workspaces.map(w => w.plan && w.expires && w.expires * 1000 <= Date.now()
+    const workspaces = current.workspaces.map(w => w.plan && deadline(w) && deadline(w) <= Date.now()
       ? { ...w, plan: null, feed: undefined, members: [], projects: [], machines: [], transcripts: [], invites: [], sources: [] } : w);
     publish({ ...current, workspaces }, account.selected);
     if (!workspaces.some(w => w.plan) && !current.local) {
@@ -124,13 +127,14 @@ export function selectWorkspace(id: string) {
   changed.emit();
 }
 
-function currentWorkspace({ overview, selected }: typeof account) {
+function currentWorkspace({ overview, selected }: typeof account, billing = false) {
+  if (overview?.sandbox && !billing) return;
   return overview?.workspaces.find(item => item.id === selected)
     ?? overview?.workspaces.find(item => item.plan) ?? overview?.workspaces[0];
 }
 
 export function hasWorkspace(user: string, workspace: string) {
-  return account.overview?.user.id === user && account.overview.workspaces.some(w => w.id === workspace && !!w.plan);
+  return !account.overview?.sandbox && account.overview?.user.id === user && account.overview.workspaces.some(w => w.id === workspace && !!w.plan);
 }
 
 export function activeCloudWorkspace(user: string) {
@@ -148,10 +152,10 @@ export function hasModelConnection(overview: Overview) {
   return Object.values(overview.agents).some(ids => ids.some(id => overview.connections.includes(id)));
 }
 
-export function useCloudAccount() {
+export function useCloudAccount(billing = false) {
   const snapshot = useSyncExternalStore(changed.subscribe, () => account);
   const { overview } = snapshot;
-  const w = currentWorkspace(snapshot);
+  const w = currentWorkspace(snapshot, billing);
   const plan = overview?.plans.find(item => item.id === w?.plan);
   const ready = !!plan && !!overview && overview.compute !== false && hasModelConnection(overview);
   return { overview, w, hasSession: snapshot.hasSession, signup: overview ? snapshot.signup : null, plan, ready };
@@ -159,7 +163,7 @@ export function useCloudAccount() {
 
 export function useCloudPlan() {
   const { overview } = useCloudAccount();
-  return !!overview?.workspaces.some(w => w.plan);
+  return !overview?.sandbox && !!overview?.workspaces.some(w => w.plan);
 }
 
 export function useCloudSync() {
@@ -235,6 +239,11 @@ export async function request<T>(path: string, data?: object, bearer = token, pr
     if (!token) throw new Error("No sign-in token returned.");
   }
   return result;
+}
+
+export async function signInAfterVerification(email: string, password: string) {
+  await request("api/auth/sign-in/email", { email, password });
+  publish(undefined, "", "plans");
 }
 
 export const nativeMac = IS_MAC && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;

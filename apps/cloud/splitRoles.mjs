@@ -12,10 +12,10 @@ const tasks = "split_runtime members projects project_details project_copies gra
 const policies = {
   api: {
     select: `${common.select} ${tasks} user session account api_keys member_details task_labels issue_sources
-      sharing_defaults invites invite_targets workflow transcripts task_notices task_follows split_onboarding_codes`,
-    insert: `${common.insert} user session account api_keys members member_details dispatch_audit split_onboarding_codes`,
+      sharing_defaults invites invite_targets workflow transcripts task_notices task_follows split_onboarding_codes split_checkout_tickets`,
+    insert: `${common.insert} user session account api_keys members member_details dispatch_audit split_onboarding_codes split_checkout_tickets`,
     update: "session",
-    delete: "session api_keys split_onboarding_codes",
+    delete: "session api_keys split_onboarding_codes split_checkout_tickets",
     columns: {
       select: { provider_connections: "owner provider nonce", project_recipes: "project version" },
       insert: { workspaces: "id name owner", dispatch_jobs: "id workspace member issuer request action digest position created deadline payload" },
@@ -42,11 +42,12 @@ const policies = {
     sequences: "usage_id_seq task_events_id_seq",
   },
   billing: {
-    select: `${common.select} split_billing_retries split_deleted_customers`,
+    select: `${common.select} split_billing_retries split_deleted_customers split_checkout_tickets members`,
     insert: `${common.insert} split_entitlements split_billing_receipts split_billing_retries split_deleted_customers`,
     update: "split_entitlements",
     delete: "split_entitlements split_billing_retries",
-    columns: { update: { workspaces: "customer subscription plan period expires checkout" } },
+    columns: { select: { user: "id emailVerified" },
+      update: { workspaces: "customer subscription plan period expires checkout", split_checkout_tickets: "digest" } },
   },
 };
 

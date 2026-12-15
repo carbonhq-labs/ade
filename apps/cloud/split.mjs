@@ -23,6 +23,13 @@ async function run() {
   if (env.BOAT_API_KEY || env.POLAR_ACCESS_TOKEN || env.POLAR_WEBHOOK_SECRET || env.PREVIEW_CODE || env.DATABASE_URL ||
       !["rehearsal","isolated"].includes(config.profile)) throw new Error("Use an isolated test environment.");
   if (config.profile === "isolated") {
+    if (["api","billing","migrate"].includes(role) || env.CARBON_SPLIT_BILLING_PORT) {
+      const port = Number(env.CARBON_SPLIT_BILLING_PORT);
+      if (!Number.isInteger(port) || port < 1 || port > 65535 || port === Number(new URL(config.url).port)) {
+        throw new Error("Choose a separate billing port.");
+      }
+      config.billingUrl = "http://127.0.0.1:" + port;
+    }
     config.proofKeys = { publicKey: env.CARBON_PROOF_PUBLIC_KEY, privateKey: env.CARBON_PROOF_PRIVATE_KEY };
     const products = plans.map(p => env[`CARBON_SPLIT_${p.id.toUpperCase()}_PRODUCT`]);
     if (products.some(Boolean)) config.polar.products = products;
@@ -38,7 +45,10 @@ async function run() {
   }
   let app;
   if (role === "api" || role === "billing") {
-    if (role === "api" && env.CARBON_SPLIT_SENDMAIL) config.mail = verificationMail(env.CARBON_SPLIT_SENDMAIL);
+    if (role === "api") {
+      config.desktopOrigin = env.DESKTOP_ORIGIN;
+      if (env.CARBON_SPLIT_SENDMAIL) config.mail = verificationMail(env.CARBON_SPLIT_SENDMAIL);
+    }
     const port = Number(role === "api" ? new URL(config.url).port : env.CARBON_SPLIT_BILLING_PORT);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Choose a loopback port.");
     app = role === "api" ? await hostedApi(config) : await billingService(config);

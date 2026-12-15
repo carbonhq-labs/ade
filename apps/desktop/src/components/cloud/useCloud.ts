@@ -3,9 +3,9 @@ import { external, loadOverview, request, selectWorkspace, signedIn, signOut, us
 
 export type Run = (action: () => Promise<void>) => void;
 
-export function useCloud() {
+export function useCloud(billing = false) {
   const [catalog, setCatalog] = useState<Catalog>();
-  const { overview, hasSession, w, plan } = useCloudAccount();
+  const { overview, hasSession, w, plan } = useCloudAccount(billing);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [pending, setPending] = useState("");
@@ -42,7 +42,7 @@ export function useCloud() {
     const sync = () => {
       if (busy) return;
       const update = async () => {
-        if (pending) await request("sync", { workspace: pending });
+        if (pending && !overview.sandbox) await request("sync", { workspace: pending });
         await refresh();
       };
       void update().catch(e => {
@@ -54,9 +54,15 @@ export function useCloud() {
     window.addEventListener("focus", sync);
     return () => { clearInterval(timer); window.removeEventListener("focus", sync); };
   }, [busy, overview, refresh, pending]);
-  async function checkout(workspace: string, plan: string) {
-    const { url } = await request<{ url: string }>("checkout", { workspace, plan });
+  async function openBilling(action: "checkout" | "portal", workspace: string, plan?: string) {
+    const { url } = await request<{ url: string }>(action, { workspace, plan });
+    if (overview?.sandbox && !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/handoff\/[\w-]{43}$/.test(url)) {
+      throw new Error("Couldn’t verify the sandbox billing link.");
+    }
     await external(url);
+  }
+  async function checkout(workspace: string, plan: string) {
+    await openBilling("checkout", workspace, plan);
     setPending(workspace);
   }
   async function logout() {
@@ -65,12 +71,13 @@ export function useCloud() {
     setPending("");
   }
   async function enterWorkspace(join: boolean, value: string) {
-    const { id } = await request<{ id: string }>(join ? "join" : "workspace", join ? { code: value } : { name: value });
+    const path = join ? "join" : overview?.sandbox ? "onboarding/workspace" : "workspace";
+    const { id } = await request<{ id: string }>(path, join ? { code: value } : { name: value });
     selectWorkspace(id);
     setPending("");
     await refresh();
     return id;
   }
   return { catalog: overview ?? catalog, overview, hasSession, w, plan, pending, busy, error, setError, setSelected: selectWorkspace, setPending,
-    run, refresh, checkout, enterWorkspace, logout };
+    run, refresh, checkout, portal: (workspace: string) => openBilling("portal", workspace), enterWorkspace, logout };
 }

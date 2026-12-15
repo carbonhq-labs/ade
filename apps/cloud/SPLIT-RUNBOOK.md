@@ -16,7 +16,30 @@ For Postgres, repeat with `CARBON_TEST_PG_SOCKET` set to the absolute socket dir
 
 `splitCloud.test.mjs` provisions a synthetic verified account, private project, model connection, signed Polar fixture and scoped key. It starts the API **without a worker**, submits a task, checks that no time is reserved, starts the worker and waits for a receipt. The worker launches local `carbon-serve` with a fixture agent. Retrying the same request and adding a reply leave one reservation. The test closes both processes and removes the database.
 
-`splitRoles.test.mjs` verifies email with a local mail trap, then runs onboarding, a signed billing event, a task, a reply, access revocation and periodic refresh using distinct Postgres logins. It attempts forbidden queries directly, not just through HTTP. A fresh database accepts no paid work. There is no checkout or verification bypass. The standard CLI API rejects `/polar`.
+`splitRoles.test.mjs` verifies email with a local mail trap, then runs onboarding, a signed billing event, a task, a reply, access revocation and periodic refresh using distinct Postgres logins. It attempts forbidden queries directly, not just through HTTP. A fresh database accepts no paid work. There is no verification bypass. The CLI API rejects `/polar`.
+
+## Try desktop checkout without providers
+
+Use a disposable local Postgres cluster as above. The fixture creates a unique database and three temporary logins. It starts only the API and billing listeners, not a worker. Never use it on shared infrastructure. From `apps/cloud`:
+
+```sh
+unset BOAT_API_KEY POLAR_ACCESS_TOKEN POLAR_WEBHOOK_SECRET DATABASE_URL PREVIEW_CODE
+CARBON_TEST_PG_SOCKET=/path/to/test/socket DESKTOP_ORIGIN=http://127.0.0.1:1420 node fixture-desktop.mjs
+```
+
+In another shell, from `apps/desktop`:
+
+```sh
+VITE_CARBON_CLOUD_URL=http://127.0.0.1:4719 pnpm dev --host 127.0.0.1
+```
+
+1. Open `http://127.0.0.1:1420/demo/workspace-cloud.html`. Choose **Create an account** from sign-in or **My account**. Use a synthetic email and a unique disposable password. The fixture prints the path of a private mailbox file, not its contents. Paste the latest code from that file into Carbon. Do not share it.
+2. Name the unpaid workspace and select a plan. In the new tab, leave the payment unconfirmed and return to Carbon. **Check payment** must not give you an allowance. Confirm the test subscription in the other tab. Carbon now shows the verified plan and available weighted minutes, not a machine launcher.
+3. Select **Manage subscription** and cancel the test subscription. Return to Carbon and check that it no longer shows the allowance. `splitDesktop.test.mjs` also verifies that cancellation blocks a newly submitted task and a queued one.
+4. **Continue with Free** never needs a subscription or account. The test allowance cannot enable desktop Cloud machines, shared projects or Atoms. Continue to the regular local setup. Sign out before ending the drill.
+5. Stop the fixture with Ctrl+C before shutting down Postgres. It removes the mailbox, database and roles. A hard kill can leave test data behind: check the isolated cluster for `desktop<uuid>` and matching `carbon_desktop<uuid>_*` logins before discarding the cluster.
+
+For a different port, set `PORT` on the fixture and match `VITE_CARBON_CLOUD_URL` to the printed API address. Match `DESKTOP_ORIGIN` to the exact browser origin, including the port. The API allows only that optional loopback origin, its own origin and the packaged Tauri origins.
 
 ## Basic rehearsal
 
@@ -49,14 +72,16 @@ Use this profile to check production permission boundaries **without** activatin
 
    Hyphens in the name become underscores. Use no memberships, elevated attributes, object ownership or additional grants. Use the default `public` search path. Migration revokes PUBLIC database privileges and schema creation **in this dedicated database**. It grants only the operations listed in `splitRoles.mjs`. Nullable `split_guard` columns let the roles take Postgres row locks without permission to change identity, membership or billing fields. Row policies protect accepted writes and block worker deletion of access grants. The manifest pins those policies. Verify them again after restoring a backup.
 2. Generate an Ed25519 pair in private storage. Supply `CARBON_PROOF_PUBLIC_KEY` as single-line base64 DER SPKI to all roles. Only billing gets `CARBON_PROOF_PRIVATE_KEY` (base64 DER PKCS#8). Do not set `CARBON_PROOF_SECRET`. Pin `CARBON_SPLIT_PLUS_PRODUCT`, `CARBON_SPLIT_PRO_PRODUCT` and `CARBON_SPLIT_MAX_PRODUCT` to the same three distinct **sandbox** product UUIDs on every process. The automated tests inject local equivalents and do not call Polar.
-3. Set `CARBON_SPLIT_DATABASE_URL` separately per process. The following table replaces the basic rehearsal secret table. Use a protected secret manager and TLS for remote database connections. Never put URLs containing passwords on command lines.
+3. Set `CARBON_SPLIT_DATABASE_URL` separately per process. The isolated CLI requires the same `CARBON_SPLIT_BILLING_PORT` on migration, API and billing. This separate loopback address is pinned at migration. Upgrading an isolated version 2 installation to **version 3** requires stopping all roles, backing up the database, then running `migrate` with the original secrets and the billing port. It adds one-time tickets and updates grants. Verify `status` before restarting. Do not reuse the basic rehearsal database, which stays at version 2.
+
+   The following table replaces the basic rehearsal secret table. Use a protected secret manager and TLS for remote database connections. Never put URLs containing passwords on command lines.
 
 | Command | Database identity | Extra configuration |
 | --- | --- | --- |
 | `node split.mjs migrate` or `erase` | Offline owner | Dispatch, identity, worker and encryption secrets as in the basic rehearsal. No private billing key. |
 | `node split.mjs status` | Offline owner | `CARBON_DISPATCH_SECRET` only. |
 | `node split.mjs billing` | Billing | Private signing key, `CARBON_SPLIT_BILLING_PORT` (different from the API port), `CARBON_SPLIT_SANDBOX_TOKEN` and `CARBON_SPLIT_SANDBOX_WEBHOOK`. |
-| `node split.mjs api` | API | `CARBON_DISPATCH_SECRET`, `CARBON_IDENTITY_SECRET` and optionally `CARBON_SPLIT_SENDMAIL` for onboarding. |
+| `node split.mjs api` | API | `CARBON_DISPATCH_SECRET`, `CARBON_IDENTITY_SECRET`, `CARBON_SPLIT_SENDMAIL` for onboarding, and optionally `DESKTOP_ORIGIN` for browser testing. |
 | `node split.mjs worker` | Worker | `CARBON_DISPATCH_SECRET`, `CARBON_WORKER_SECRET`, `CARBON_ENCRYPTION_SECRET`. No mail, identity, Polar or signing credentials. |
 
 4. Migrate once. Start billing, worker and API in that order. On startup, a runtime checks its login, effective table and sequence grants and row security. Wrong login, missing or extra grants, a mismatched public key or signing material in the wrong role must stop startup. Stop all roles if privileges change; correct grants as the owner and restart. Never substitute an owner URL. The isolated API can enqueue and read receipts but cannot claim work or reconcile expired leases. The worker or offline `status` reconciles those. On shutdown, stop the API, drain the worker, then stop billing and let outstanding refreshes finish.
@@ -69,6 +94,12 @@ Registration is opt-in. Set `CARBON_SPLIT_SENDMAIL` only on the API to an absolu
 2. Within ten minutes, POST `{email,code,name,password}` to `/onboarding/finish`. Only the recipient chooses the password. The code becomes usable only after the mail transport accepts it. Resending retires the old code, even if an earlier submission finishes late. The service stores a keyed digest, not the code.
 3. Sign in separately at `/api/auth/sign-in/email` with `{email,password}` and the configured `Origin`. Use the returned `set-auth-token` as a bearer token for POST `/onboarding/workspace` with `{name}`. A retry returns the same first workspace. No plan, connection, API key or compute is granted. Free stays local.
 4. In the isolated profile only billing accepts POST `/polar`. The first entitlement needs a fresh signed customer event and matching authoritative state. Project and model setup in the test is an offline fixture, not a public onboarding route.
+
+### Checkout and portal
+
+Only an authenticated, verified workspace owner can POST `/checkout` with `{workspace,plan}` or `/portal` with `{workspace}`. The API returns a one-use billing URL, not a Polar credential. Tickets expire after 60 seconds; a spent ticket counts toward the limit of five per workspace and 100 total per minute. Do not log full request URLs. Billing checks ownership again, validates the [checkout](https://polar.sh/docs/api-reference/checkouts/create-session) or [customer session](https://polar.sh/docs/api-reference/customer-sessions/create) and redirects to the sandbox. No worker has access to the ticket table.
+
+`/return` and **Check payment** never grant access. Carbon reads `/overview` and waits for the signed billing event. With a real [Polar sandbox](https://polar.sh/docs/integrate/sandbox), delivery to the private billing listener requires a separately authorized transport; a browser redirect is not a substitute. If a handoff fails, open a new one rather than sharing or replaying the previous link. Do not relax the destination allowlist or switch to live credentials. The local fixture simulates these calls and signs its own test events.
 
 ### Refresh and incidents
 
