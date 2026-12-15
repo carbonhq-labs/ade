@@ -264,6 +264,16 @@ test("a warm resume keeps the live child queue separate from recovery and the ma
   assert.equal(f.sent.length, 1);
 });
 
+test("steering a message without confirmation it left the queue keeps its recovery record", async t => {
+  const f = await setup(t);
+  const id = await f.create();
+  const { queuedId } = await f.act(id, "send", { delivery: "queue", prompt: "still held" });
+  await f.act(id, "control", { op: "steerQueued", messageId: queuedId });
+  await f.act(id, "stop");
+  const { prompts } = await f.act(id, "pending");
+  assert.deepEqual(prompts.map(p => [p.state, p.text]), [["interrupted", "still held"]]);
+});
+
 test("stale tunnels reconnect without sending and regular heartbeats still notice provider expiry", async t => {
   const f = await setup(t);
   const id = await f.create();

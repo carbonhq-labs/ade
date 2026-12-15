@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { loadOverview, request, type Job, type Machine, type Overview } from "@/lib/workspaceCloud";
+import { MachineSetup, type NamedCommand } from "./MachineSetup";
 
 export function clock(seconds: number) {
   return new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -28,22 +29,25 @@ type Props = { workspace: string; m: Machine; overview: Overview };
 
 export function MachineControls({ workspace, m, overview }: Props) {
   const [open, setOpen] = useState(false);
-  const jobs = overview.jobs && !overview.local && !overview.demo && !overview.preview;
+  const jobs = overview.lifecycle && overview.jobs && !overview.local && !overview.demo && !overview.preview;
+  const setup = overview.projectSetup && m.project;
   const running = m.state === "running";
-  if (!overview.lifecycle || overview.compute === false || m.creator !== overview.user.id || (!running && !jobs)) return null;
+  const keepAwake = running && overview.lifecycle;
+  if (overview.compute === false || m.creator !== overview.user.id || !(setup || jobs || keepAwake)) return null;
+  const history = (commands: NamedCommand[]) => jobs && <Jobs workspace={workspace} id={m.id} running={running} commands={commands} />;
   return <Dialog open={open} onOpenChange={setOpen}>
     <Primitive.Trigger asChild>
       <Button variant="outline" size={running ? "sm" : "xs"}>
-        {running ? <><Monitor />Machine</> : <><Terminal />Jobs</>}
+        {running || setup ? <><Monitor />Machine</> : <><Terminal />Jobs</>}
       </Button>
     </Primitive.Trigger>
     <DialogContent className="max-h-[90dvh] w-[94vw] max-w-lg overflow-y-auto text-ui wrap-anywhere select-text motion-reduce:animate-none">
       <header className="grid gap-1 pr-7">
-        <DialogTitle>{running ? jobs ? "Machine and jobs" : "Machine" : "Job history"}</DialogTitle>
+        <DialogTitle>{running || setup ? jobs ? "Machine and jobs" : "Machine" : "Job history"}</DialogTitle>
         <DialogDescription>{m.name}</DialogDescription>
       </header>
-      {running && <KeepAwake workspace={workspace} m={m} />}
-      {jobs && <Jobs workspace={workspace} id={m.id} running={running} />}
+      {keepAwake && <KeepAwake workspace={workspace} m={m} />}
+      {setup ? <MachineSetup key={m.id} workspace={workspace} id={m.id} atom={m.kind === "atom"} running={running}>{history}</MachineSetup> : history([])}
     </DialogContent>
   </Dialog>;
 }
@@ -77,8 +81,11 @@ const stateLabel: Record<Job["state"], string> = {
   interrupted: "Interrupted", succeeded: "Succeeded", timed_out: "Timed out",
 };
 
-async function startIdentity(workspace: string, id: string, command: string, timeout: number) {
-  const input = JSON.stringify([import.meta.env.VITE_CARBON_CLOUD_URL, workspace, id, command, timeout]);
+type Start = { command: string; timeout: number } | { repo: string; name: string };
+
+async function startIdentity(workspace: string, id: string, start: Start) {
+  const parts = "name" in start ? [start.repo, start.name] : [start.command, start.timeout];
+  const input = JSON.stringify([import.meta.env.VITE_CARBON_CLOUD_URL, workspace, id, ...parts]);
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
   const key = "carbon.jobStart." + btoa(String.fromCharCode(...new Uint8Array(hash)));
   const requestId = localStorage.getItem(key) || crypto.randomUUID();
@@ -86,13 +93,13 @@ async function startIdentity(workspace: string, id: string, command: string, tim
   return { key, requestId };
 }
 
-function Jobs({ workspace, id, running }: { workspace: string; id: string; running: boolean }) {
+function Jobs({ workspace, id, running, commands }: { workspace: string; id: string; running: boolean; commands: NamedCommand[] }) {
   const [jobs, setJobs] = useState<Job[]>();
   const [command, setCommand] = useState("");
   const [minutes, setMinutes] = useState("60");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [uncertain, setUncertain] = useState<{ requestId: string; command: string; timeout: number }>();
+  const [uncertain, setUncertain] = useState<{ requestId: string } & Start>();
   const [refresh, setRefresh] = useState(0);
   const timeout = Number(minutes) * 60;
   const active = jobs?.some(activeJob);
@@ -113,24 +120,24 @@ function Jobs({ workspace, id, running }: { workspace: string; id: string; runni
     void list();
     return () => { live = false; clearTimeout(timer); };
   }, [workspace, id, busy, refresh]);
-  async function change(job?: string) {
+  async function change(action: Start | { job: string }) {
     setBusy(true);
     setError("");
     let attempt: Awaited<ReturnType<typeof startIdentity>> | undefined;
     try {
-      if (!job) attempt = await startIdentity(workspace, id, command, timeout);
+      if (!("job" in action)) attempt = await startIdentity(workspace, id, action);
       const result = attempt
-        ? await request<{ jobs: Job[] }>("jobStart", { workspace, id, command, timeout, requestId: attempt.requestId })
-        : await request<{ jobs: Job[] }>("jobCancel", { workspace, id, job });
+        ? await request<{ jobs: Job[] }>("jobStart", { workspace, id, ...action, requestId: attempt.requestId })
+        : await request<{ jobs: Job[] }>("jobCancel", { workspace, id, ...action });
       setJobs(result.jobs);
       if (attempt) {
         localStorage.removeItem(attempt.key);
         setUncertain(undefined);
-        setCommand("");
+        if ("command" in action) setCommand("");
       }
       void loadOverview().catch(() => {});
     } catch (e) {
-      if (attempt) setUncertain({ requestId: attempt.requestId, command, timeout });
+      if (attempt && !("job" in action)) setUncertain({ requestId: attempt.requestId, ...action });
       setError(String(e));
     }
     finally { setBusy(false); }
@@ -144,6 +151,15 @@ function Jobs({ workspace, id, running }: { workspace: string; id: string; runni
     {uncertain && <p className="text-xs text-muted-foreground">Start unconfirmed for request <code>{uncertain.requestId}</code>. Check the history before retrying. Changing the command or timeout starts a separate job.</p>}
     {!jobs && !error && <p role="status">Loading jobs…</p>}
     {running && jobs && !active && <>
+      {commands.map(({ repo, name, timeout }) => <div key={JSON.stringify([repo, name])} className="flex items-center gap-2">
+        <div className="mr-auto min-w-0">
+          <p>{name}</p>
+          <p className="text-xs text-muted-foreground">{repo || "Project folder"} · {timeout % 60 ? `${timeout} seconds` : `${timeout / 60} minutes`}</p>
+        </div>
+        <Button size="sm" variant="outline" aria-label={`Run ${name} in ${repo || "project folder"}`} onClick={() => change({ repo, name })}>
+          {uncertain && "name" in uncertain && uncertain.repo === repo && uncertain.name === name ? "Retry start" : "Run"}
+        </Button>
+      </div>)}
       <label className="grid gap-1.5">Command
         <Input autoComplete="off" spellCheck={false} placeholder="pnpm test" className="font-mono" value={command} onChange={e => setCommand(e.target.value)} />
       </label>
@@ -152,8 +168,8 @@ function Jobs({ workspace, id, running }: { workspace: string; id: string; runni
         <label className="flex items-center gap-2">Timeout
           <Input className="w-20 tabular-nums" type="number" min={1} max={360} value={minutes} onChange={e => setMinutes(e.target.value)} /> minutes
         </label>
-        <Button size="sm" disabled={!command.trim() || !Number.isInteger(Number(minutes)) || timeout < 60 || timeout > 21600} onClick={() => change()}>
-          {uncertain?.command === command && uncertain.timeout === timeout ? "Retry start" : "Start job"}
+        <Button size="sm" disabled={!command.trim() || !Number.isInteger(Number(minutes)) || timeout < 60 || timeout > 21600} onClick={() => change({ command, timeout })}>
+          {uncertain && "command" in uncertain && uncertain.command === command && uncertain.timeout === timeout ? "Retry start" : "Start job"}
         </Button>
       </div>
     </>}
@@ -166,7 +182,7 @@ function Jobs({ workspace, id, running }: { workspace: string; id: string; runni
           {activeJob(job) ? ` · Timeout at ${clock(job.deadline)}` : job.finished ? ` – ${clock(job.finished)}` : ""}
           {job.exitCode != null && ` · Exit ${job.exitCode}`}
         </span>
-        {running && activeJob(job) && <Button variant="destructive" size="xs" className="ml-auto" onClick={() => change(job.id)}>Cancel job</Button>}
+        {running && activeJob(job) && <Button variant="destructive" size="xs" className="ml-auto" onClick={() => change({ job: job.id })}>Cancel job</Button>}
       </div>
       <code className="whitespace-pre-wrap">{job.command}</code>
       {job.output && <details className="min-w-0 text-xs">

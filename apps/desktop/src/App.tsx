@@ -1,4 +1,5 @@
 import TaskControls from "@/components/composer/TaskControls";
+import { MachineSetupLaunch } from "@/components/cloud/MachineSetupLaunch";
 import { useComposerTask } from "@/hooks/useComposerTask";
 import { openCloudSettings, openCloudTask, useCloudAccount, type ProjectSetup } from "@/lib/workspaceCloud";
 import { CloudTaskChat, CloudTaskRows } from "@/components/cloud/CloudTaskChat";
@@ -3873,6 +3874,9 @@ function App() {
         <>
         {selectedSessionId && move.pending}
         {!selectedSessionId && cloud.state && <CloudSetup cloud={cloud} />}
+        {managedTask && task.launch && <div className="mb-2 px-2">
+          <MachineSetupLaunch key={`${composerKey}:${task.overview?.user.id}:${task.launch.w.id}:${task.launch.project}:${task.project?.setupVersion}`} {...task.launch} />
+        </div>}
         {selectedSessionId && <RecoveryNotice key={`${activeServer}:${selectedSessionId}`} sessionId={selectedSessionId} server={activeServer} busy={busy} />}
         {selectedItem?.continueAt && (
           <AutoContinueNotice

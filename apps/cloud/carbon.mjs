@@ -35,16 +35,21 @@ async function send(conn, id, cwd, prompt, fresh, harness, model, options = {}, 
   });
 }
 export async function initialize(conn, machine, path) {
-  if (machine.session) return machine.session;
-  if (path) await rpc(conn, "add_project", { path });
+  if (!machine.session && path) await rpc(conn, "add_project", { path });
   const harness = machine.harness ?? "claude_code";
+  const previous = machine.config?.previousServers ?? [];
+  for (const { name } of previous) {
+    if (!machine.config.servers.some(s => s.name === name)) await rpc(conn, "remove_mcp_server", { target: { file: "carbon" }, name });
+  }
+  for (const server of machine.config?.servers ?? []) {
+    const old = previous.find(s => s.name === server.name);
+    if (server.url !== old?.url) await rpc(conn, "save_mcp_server", { target: { file: "carbon" }, original: old?.name ?? null, server: { ...server, transport: "http" } });
+  }
+  if (machine.session) return machine.session;
   if (machine.kind === "atom") {
     const id = await rpc(conn, "atom_create", { name: machine.name, harness });
     const { atoms } = await rpc(conn, "atom_list");
     return atoms.find(a => a.id === id).sessionId;
-  }
-  for (const server of machine.config?.servers ?? []) {
-    await rpc(conn, "save_mcp_server", { target: { file: "carbon" }, original: null, server: { ...server, transport: "http" } });
   }
   const id = randomUUID();
   const defaults = { claude_code: "opus", codex: "gpt-6.1-sol", grok: "grok-4.7" };

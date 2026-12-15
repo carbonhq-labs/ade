@@ -2,6 +2,21 @@ import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, randomUUID } f
 import { field, requireThat } from "./plans.mjs";
 import { hash, now } from "./store.mjs";
 
+export function variableName(value) {
+  const name = field(value, "name");
+  requireThat(/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/^(?:CARBON_|LD_|DYLD_|GIT_|BASH_|ANTHROPIC_|OPENAI_|HOME$|PATH$|NODE_OPTIONS$|ENV$|__proto__$|PYTHONPATH$|PYTHONHOME$|SHELLOPTS$|BASHOPTS$)/i.test(name), "Use a non-reserved variable name.");
+  return name;
+}
+
+export function validateVariables(variables) {
+  requireThat(variables && typeof variables === "object" && !Array.isArray(variables), "Check the variables.");
+  requireThat(Object.keys(variables).length <= 50, "Up to 50 variables.");
+  for (const [name, value] of Object.entries(variables)) {
+    requireThat(name === variableName(name) && typeof value === "string" && value.length > 0 && value.length <= 8192 && !value.includes("\0"), "Check the variable value.");
+  }
+  return variables;
+}
+
 export function projectConfig(store, secret) {
   const key = hkdfSync("sha256", secret, "", "carbon/project/v1", 32);
   async function get(project, member) {
@@ -39,17 +54,18 @@ export function projectConfig(store, secret) {
         delete mine.built;
         await save(id, uid, mine);
       } else if (data.edit === "variable") {
-        const name = field(data.name, "name");
-        requireThat(/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/^(?:CARBON_|LD_|DYLD_|GIT_|BASH_|ANTHROPIC_|OPENAI_|HOME$|PATH$|NODE_OPTIONS$|ENV$|__proto__$)/i.test(name), "Use a non-reserved variable name.");
+        const name = variableName(data.name);
         requireThat(!data.shared || p.creator === uid, "Only the project creator can change shared variables.", 403);
         const target = data.shared ? shared : mine;
         if (data.remove) delete target.variables[name];
         else {
-          requireThat(typeof data.value === "string" && data.value.length > 0 && data.value.length <= 8192 && !data.value.includes("\0"), "Check the variable value.");
           target.variables[name] = data.value;
-          requireThat(Object.keys(target.variables).length <= 50, "Up to 50 variables.");
+          validateVariables(target.variables);
         }
+        target.environment = randomUUID();
         await save(id, data.shared ? "" : uid, target);
+        await store.run(`UPDATE machine_setup SET dirty=1 WHERE machine IN
+          (SELECT id FROM machines WHERE project=? AND (creator=? OR ?=1))`, id, uid, Number(!!data.shared));
       } else if (data.edit === "mcp") {
         const name = field(data.name, "server name");
         requireThat(/^[a-zA-Z0-9_-]+$/.test(name), "Use a short server name without spaces.");
@@ -60,7 +76,10 @@ export function projectConfig(store, secret) {
           requireThat(mine.servers.length < 20, "Up to 20 servers.");
           mine.servers.push({ name, url: url.href });
         }
+        mine.environment = randomUUID();
         await save(id, uid, mine);
+        await store.run(`UPDATE machine_setup SET dirty=1 WHERE machine IN
+          (SELECT id FROM machines WHERE project=? AND creator=?)`, id, uid);
       } else requireThat(!data.edit, "Unknown project setting.");
       return { ...mine, variables: Object.keys(mine.variables), shared: Object.keys(shared.variables) };
     });
@@ -96,13 +115,13 @@ export function projectConfig(store, secret) {
       await store.run("INSERT INTO project_copies VALUES(?,?,?) ON CONFLICT(project) DO UPDATE SET count=excluded.count,updated=excluded.updated", id, files.length, randomUUID());
     });
   }
-  async function resolve(m) {
-    const mine = await get(m.project, m.creator);
+  async function resolve(m, review = false) {
+    const mine = review ? { variables: {}, servers: [] } : await get(m.project, m.creator);
     const shared = await get(m.project, "");
     const copy = await store.one("SELECT * FROM project_copies WHERE project=?", m.project);
     const files = copy ? (await get(m.project, ":files")).files : undefined;
     const snapshot = mine.snapshots && !copy ? "carbon-" + hash(JSON.stringify([m.project, m.creator, m.size, m.branch, m.harness])).slice(0, 24) : null;
-    return { ...mine, files, variables: { ...shared.variables, ...mine.variables }, snapshot,
+    return { ...mine, files, variables: { ...shared.variables, ...mine.variables }, environment: [shared.environment, mine.environment].join(":"), snapshot,
       restore: snapshot && mine.built?.name === snapshot,
       builtSnapshot: () => store.atomic(async () => {
         await store.access(m.workspace, m.creator, false, true);
@@ -110,5 +129,5 @@ export function projectConfig(store, secret) {
         if (current.version === mine.version) await save(m.project, m.creator, { ...current, built: { name: snapshot, at: now(), size: m.size } });
       }) };
   }
-  return { dispatch, resolve, files };
+  return { dispatch, resolve, files, get, save };
 }

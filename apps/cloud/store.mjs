@@ -136,6 +136,7 @@ export function open(file, databaseUrl) {
       }
       await run("DELETE FROM review_settings WHERE project IN (SELECT id FROM projects WHERE workspace=? AND creator=?)", id, member);
       await run("DELETE FROM project_config WHERE member=? AND project IN (SELECT id FROM projects WHERE workspace=?)", member, id);
+      await run(`DELETE FROM project_config WHERE member IN (SELECT ':task:' || id FROM machines WHERE workspace=? AND creator=?)`, id, member);
       await run("DELETE FROM invites WHERE workspace=?", id);
     });
   }
@@ -168,10 +169,11 @@ export function open(file, databaseUrl) {
       (item.audience === "specific" && grants.some(g => g.resource === item.id && g.user === uid));
     const decorate = item => ({ ...item, labels: labels.get(item.id), users: item.creator === uid
       ? grants.filter(g => g.resource === item.id).map(g => g.user) : [] });
-    const projects = (await all(`SELECT p.*,d.name,d.branch,d.size,d.instructions,d.archived,d.updated,f.count AS "fileCount" FROM projects p
+    const projects = (await all(`SELECT p.*,d.name,d.branch,d.size,d.instructions,d.archived,d.updated,f.count AS "fileCount",
+      (SELECT MAX(version) FROM project_recipes WHERE project=p.id) AS "setupVersion" FROM projects p
       LEFT JOIN project_details d ON d.project=p.id LEFT JOIN project_copies f ON f.project=p.id WHERE p.workspace=?`, workspace)).filter(visible).map(decorate);
     const rows = await all(`SELECT id,name,project,kind,size,state,deadline,creator,audience,harness,"modelProvider" FROM machines
-      WHERE workspace=? AND state!='deleted' ORDER BY created DESC`, workspace);
+      WHERE workspace=? AND state!='deleted' AND kind!='setup' ORDER BY created DESC`, workspace);
     const machines = await Promise.all(rows.filter(m => visible(m) && (!m.project || projects.some(p => p.id === m.project)))
       .map(async m => ({ ...decorate(m), needsKey: await needsKey?.(m.creator, m.modelProvider) ?? false })));
     const transcripts = (await all("SELECT id,name,creator,audience,updated FROM transcripts WHERE workspace=? ORDER BY updated DESC", workspace)).filter(visible).map(decorate);

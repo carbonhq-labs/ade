@@ -8,7 +8,11 @@ export const jobSchema = `
     pid TEXT, requested TEXT, finished INTEGER, "exitCode" INTEGER, output TEXT,
     PRIMARY KEY(machine,id), UNIQUE(machine,position)
   );
-  CREATE UNIQUE INDEX IF NOT EXISTS active_job ON machine_jobs(machine) WHERE finished IS NULL;`;
+  CREATE UNIQUE INDEX IF NOT EXISTS supervised_job ON machine_jobs(machine) WHERE finished IS NULL OR requested='interrupted';
+  CREATE TABLE IF NOT EXISTS machine_job_boots(
+    machine TEXT NOT NULL, id TEXT NOT NULL, boot TEXT NOT NULL,
+    PRIMARY KEY(machine,id), FOREIGN KEY(machine,id) REFERENCES machine_jobs(machine,id) ON DELETE CASCADE
+  );`;
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const credential = /-----(?:BEGIN|END) [A-Z0-9 ]*PRIVATE KEY-----|\b(?:gh[pousr]_|github_pat_|sk-|AKIA|xox[baprs]-)[\w-]{16,}|\bbearer\s+\S+|(?:password|token|secret|api[_-]?key|authorization)["']?\s*[:=]\s*\S+|:\/\/[^\s/:]+:[^\s/]+@/i;
@@ -45,7 +49,7 @@ export function jobs(store, driver, authSecret, clock = now) {
   const current = id => one("SELECT machine,id,pid,requested,deadline FROM machine_jobs WHERE machine=? AND finished IS NULL", id);
   const find = (m, id) => one("SELECT * FROM machine_jobs WHERE machine=? AND id=?", m.id, id);
 
-  async function start(m, { requestId, command, timeout }) {
+  async function start(m, { requestId, command, timeout }, execute) {
     requireThat(typeof requestId === "string" && uuid.test(requestId), "Check the job request ID.");
     field(command, "command", 4096);
     requireThat(!credential.test(command), "Remove credentials from the command.");
@@ -58,16 +62,21 @@ export function jobs(store, driver, authSecret, clock = now) {
         "This request ID belongs to a different job.", 409);
       return;
     }
-    const started = clock();
-    requireThat(m.state === "running" && m.deadline > started, "Resume this machine first.", 409);
+    requireThat(m.state === "running" && m.deadline > clock(), "Resume this machine first.", 409);
     requireThat(driver.startJob && driver.jobStatus && driver.cancelJob, "Jobs are unavailable on this machine.", 503);
+    const boot = await driver.jobBootId?.(m);
+    const started = clock();
+    requireThat(m.deadline > started, "Resume this machine first.", 409);
     const encrypted = encode({ machine: m.id, id }, "command", command);
-    const result = await run(`INSERT INTO machine_jobs(machine,id,position,command,state,started,deadline)
-      SELECT ?,?,COALESCE(MAX(position),0)+1,?,'starting',?,? FROM machine_jobs WHERE machine=?
-      ON CONFLICT DO NOTHING`, m.id, id, encrypted, started, started + timeout, m.id);
-    requireThat(result.changes, "A job is already running on this machine.", 409);
+    await store.atomic(async () => {
+      const result = await run(`INSERT INTO machine_jobs(machine,id,position,command,state,started,deadline)
+        SELECT ?,?,COALESCE(MAX(position),0)+1,?,'starting',?,? FROM machine_jobs WHERE machine=?
+        ON CONFLICT DO NOTHING`, m.id, id, encrypted, started, started + timeout, m.id);
+      requireThat(result.changes, "A job is already running on this machine.", 409);
+      if (boot) await run("INSERT INTO machine_job_boots(machine,id,boot) VALUES(?,?,?)", m.id, id, boot);
+    });
     try {
-      const pid = field(await driver.startJob(m, command, timeout), "job process", 512);
+      const pid = field(await driver.startJob(m, execute ?? command, timeout), "job process", 512);
       const saved = await run("UPDATE machine_jobs SET pid=?,state='running' WHERE machine=? AND id=? AND state='starting'", pid, m.id, id);
       if (!saved.changes) uncertain();
     } catch { uncertain(); }
@@ -77,13 +86,36 @@ export function jobs(store, driver, authSecret, clock = now) {
     await run(`UPDATE machine_jobs SET state=?,finished=?,"exitCode"=?,output=COALESCE(?,output),pid=NULL,requested=NULL
       WHERE machine=? AND id=? AND finished IS NULL`, state, clock(), exitCode, output, row.machine, row.id);
   }
+  async function markInterrupted(id) {
+    return one(`UPDATE machine_jobs SET state='interrupted',finished=?,requested='interrupted'
+      WHERE machine=? AND finished IS NULL RETURNING machine,id,pid`, clock(), id);
+  }
   async function interrupt(m) {
-    const row = await current(m.id);
-    if (!row) return;
-    if (row.pid && m.state !== "stopped") {
-      try { await driver.cancelJob(m, row.pid); } catch {}
+    const row = await markInterrupted(m.id);
+    if (row?.pid && m.state !== "stopped") {
+      try { await driver.cancelJob(m, row.pid); } catch { return; }
+      await clearInterruption(row);
     }
-    await finish(row, "interrupted");
+  }
+  async function clearInterruption(row) {
+    await run(`UPDATE machine_jobs SET pid=NULL,requested=NULL
+      WHERE machine=? AND id=? AND requested='interrupted'`, row.machine, row.id);
+  }
+  async function reconcile(m) {
+    await markInterrupted(m.id);
+    const row = await one(`SELECT machine,id,pid,boot FROM machine_jobs LEFT JOIN machine_job_boots USING(machine,id)
+      WHERE machine=? AND requested='interrupted'`, m.id);
+    if (!row) return;
+    try {
+      const boot = row.boot && await driver.jobBootId(m);
+      if (!boot || boot === row.boot) {
+        if (!row.pid) uncertain();
+        const status = await driver.jobStatus(m, row.pid);
+        if (status?.running === true) await driver.cancelJob(m, row.pid);
+        else if (status?.running !== false) uncertain();
+      }
+    } catch { uncertain(); }
+    await clearInterruption(row);
   }
   async function cancel(m, row, state) {
     if (!row.pid) uncertain();
@@ -94,7 +126,7 @@ export function jobs(store, driver, authSecret, clock = now) {
   async function tick(m) {
     const row = await current(m.id);
     if (!row) return;
-    if (m.state === "stopped") return finish(row, "interrupted");
+    if (m.state === "stopped") return interrupt(m);
     if (!row.pid) uncertain();
     if (row.requested) return cancel(m, row, row.requested);
     let status;
@@ -109,14 +141,14 @@ export function jobs(store, driver, authSecret, clock = now) {
     if (clock() >= row.deadline) return cancel(m, row, "timed_out");
     if (output) await run("UPDATE machine_jobs SET output=? WHERE machine=? AND id=?", output, m.id, row.id);
   }
-  async function act(m, action, data) {
+  async function act(m, action, data, execute) {
     requireThat(!driver.disabled && !driver.simulated, "Jobs require a managed machine.", 503);
-    if (action === "jobStart") await start(m, data);
+    if (action === "jobStart") await start(m, data, execute);
     else if (action === "jobCancel") {
       const row = await find(m, field(data.job, "job"));
       requireThat(row, "Job not found.", 404);
       if (row.finished === null) {
-        if (m.state === "stopped") await finish(row, "interrupted");
+        if (m.state === "stopped") await interrupt(m);
         else await cancel(m, row, clock() >= row.deadline ? "timed_out" : "cancelled");
       }
     } else requireThat(action === "jobList", "Unknown operation.");
@@ -127,7 +159,7 @@ export function jobs(store, driver, authSecret, clock = now) {
     })) };
   }
   return {
-    act, tick, interrupt,
+    act, tick, interrupt, reconcile,
     active: async id => !!await current(id),
     remove: id => run("DELETE FROM machine_jobs WHERE machine=?", id),
   };
