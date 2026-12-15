@@ -3,6 +3,7 @@ import { providers } from "./oauth.mjs";
 import { sandbox } from "./billing.mjs";
 import { boatDriver, availableFleet } from "./boat.mjs";
 import { githubPublisher } from "./publicationGithub.mjs";
+import { previews } from "./previews.mjs";
 
 const env = process.env;
 process.umask(0o077);
@@ -15,5 +16,7 @@ const app = await service({
   url, origins, authSecret: env.BETTER_AUTH_SECRET, file: "cloud.sqlite", databaseUrl: env.DATABASE_URL,
   social: providers(env), polar: sandbox(env), driver: { ...boatDriver(), ...await availableFleet(), imageRevision: env.CARBON_BOAT_IMAGE_REVISION },
   publisher: githubPublisher(env), webhookSecret: env.GITHUB_WEBHOOK_SECRET,
+  previewGateway: env.CARBON_PREVIEW_DOMAIN ? options => previews({ ...options, domain: env.CARBON_PREVIEW_DOMAIN }) : undefined,
 });
+app.previewServer?.listen(Number(env.CARBON_PREVIEW_PORT ?? 4720), "127.0.0.1");
 await listen(app, port, env.HOST);

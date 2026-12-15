@@ -83,6 +83,8 @@ export async function projectSettings(store, w, uid, data, catalog) {
 }
 
 const actions = {
+  previewCreate: "Created a private preview", previewShare: "Changed preview access", previewRevoke: "Revoked a preview",
+  handoffCapture: "Captured a task checkpoint", handoffRestore: "Restored a task checkpoint",
   projectBuild: "Requested a setup build", projectSetup: "Changed project setup", taskVariable: "Changed a task variable",
   jobStart: "Requested a supervised job", jobCancel: "Requested job cancellation", keepAwake: "Changed machine keep-awake",
   deliveryPublish: "Published task changes", deliveryMerge: "Merged a task pull request",

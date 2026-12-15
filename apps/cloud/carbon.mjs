@@ -23,6 +23,9 @@ export function rpc({ port, token }, cmd, args = {}) {
           socket.onclose = null;
           resolve(reply.ok);
           done();
+        } else if (reply.err && (cmd === "managed_capture" || cmd === "managed_restore")) {
+          reject(new Refusal(409, "Checkpoint refused. Check for local edits, sensitive files, different commits or an outdated Carbon server."));
+          done();
         } else if (reply.err) fail();
       } catch { fail(); }
     };
@@ -179,6 +182,6 @@ async function transcript(conn, machine, target, sessions) {
     }
   }
   const last = events.findLast(e => e.payload.type === "turn_completed")?.payload;
-  return { tasks, messages, outcomes, lastTurn: last?.authFailed ? "error" : last?.status,
+  return { session: target.sessionId, tasks, messages, outcomes, lastTurn: last?.authFailed ? "error" : last?.status,
     working: snapshot.status === "in_progress" || queued.length > 0, queued, asks };
 }

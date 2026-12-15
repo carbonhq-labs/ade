@@ -202,13 +202,14 @@ export function boatSetup(boat, vm, m, { upload, openTunnel, forward, github, ch
       await phase("Snapshot bake", () => boat("snapshot", vm, config.snapshot));
     }
   }
-  async function startup() {
-    if (!config.build) await phase("Environment", async () => {
+  async function startup(restartPorts) {
+    if (!config.build && !restartPorts) await phase("Environment", async () => {
       const file = await put(JSON.stringify(config.variables ?? {}));
       await exec("mv", "-fT", file, "/tmp/.carbon-env");
     });
     for (const [i, r] of repos.entries()) {
       for (const [n, entry] of r.startup.entries()) {
+        if (restartPorts && !restartPorts.includes(entry.port)) continue;
         await phase(`Startup ${r.repo || "project"} #${n + 1}`, () => step(i, entry.command, entry.timeout, true, entry.port));
       }
     }
