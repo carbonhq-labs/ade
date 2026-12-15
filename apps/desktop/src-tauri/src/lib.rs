@@ -1161,6 +1161,7 @@ pub fn run() {
             markdown_export::save_powerpoint_file,
             markdown_export::save_svg_file,
             markdown_export::save_canvas_binary,
+            markdown_export::save_cloud_artifact,
             browser_open,
             #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux", windows)))]
             cef::browser_tabs,

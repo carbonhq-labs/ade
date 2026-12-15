@@ -170,6 +170,19 @@ it("refreshes the workspace before navigating to a newly provisioned writer", as
   expect(opened).toHaveBeenCalledWith("vm");
 });
 
+it("saves a report privately on the original machine without sending it to chat or waking a writer", async () => {
+  const { render, view, calls } = fixture();
+  view.tasks = [{ ...writer, id: "child", position: 1, state: "Completed", machine: "vm", report: "Résumé ✓" }];
+  await render({ state: "stopped" }, { artifacts: true });
+  await click("Crew");
+  await click("Save private artifact");
+  expect(calls("artifactCreate")).toEqual([{ workspace: "team", machine: "parent", requestId: expect.any(String),
+    name: "Crew report 1 (child).txt", content: btoa(String.fromCharCode(...new TextEncoder().encode("Write\n\nRésumé ✓"))) }]);
+  expect(document.body.textContent).toContain("Saved privately in Artifacts");
+  expect(calls("crewReport")).toHaveLength(0);
+  expect(calls("resume")).toHaveLength(0);
+});
+
 it("does not offer to share stopped, incomplete, unsuccessful or previously sent batches", async () => {
   const { render, view } = fixture();
   const task = { ...reader, id: "r", state: "Completed", position: 1, report: "Result" };

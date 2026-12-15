@@ -203,6 +203,7 @@ export const APP_COMMANDS = new Set([
   "save_powerpoint_file",
   "save_svg_file",
   "save_canvas_binary",
+  "save_cloud_artifact",
   "browser_open",
   "browser_tabs",
   "browser_history",
@@ -252,6 +253,9 @@ export async function invoke<T>(cmd: string, args?: Rec, server?: ServerId): Pro
   const unwrapped = cmd.startsWith("terminal_") ? { args: args ?? {}, server: null } : unwrapArgs(args ?? {});
   const sessionId = typeof unwrapped.args.sessionId === "string" ? unwrapped.args.sessionId : null;
   const target = server ?? unwrapped.server ?? (onThisMac(cmd) ? LOCAL : serverOfSession(sessionId));
+  if (cmd === "save_cloud_artifact" && (browser || target !== LOCAL)) {
+    throw new Error("Cloud files can only be saved on this device.");
+  }
   // A new session's first send routes by its cwd; this is where its id learns
   // its server.
   if (sessionId && unwrapped.server) noteSession(sessionId, unwrapped.server);

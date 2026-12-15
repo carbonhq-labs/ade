@@ -1,4 +1,5 @@
 import { reviewSchema } from "./reviews.mjs";
+import { artifactSchema, revokeArtifacts } from "./artifacts.mjs";
 import { settingsSchema, workflow } from "./settings.mjs";
 import { database } from "./database.mjs";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -65,6 +66,7 @@ export function open(file, databaseUrl) {
     CREATE INDEX IF NOT EXISTS allowance ON usage(workspace, period);
     CREATE INDEX IF NOT EXISTS machine_workspace ON machines(workspace);
     ${settingsSchema}
+    ${artifactSchema}
     ${reviewSchema}
   `);
     if (!postgres) {
@@ -138,6 +140,7 @@ export function open(file, databaseUrl) {
       await run("DELETE FROM project_config WHERE member=? AND project IN (SELECT id FROM projects WHERE workspace=?)", member, id);
       await run(`DELETE FROM project_config WHERE member IN (SELECT ':task:' || id FROM machines WHERE workspace=? AND creator=?)`, id, member);
       await run("DELETE FROM invites WHERE workspace=?", id);
+      await revokeArtifacts(connection, id);
     });
   }
   async function allowed(item, uid) {
@@ -159,6 +162,7 @@ export function open(file, databaseUrl) {
         }
       }
       await run(item.kind === "transcript" ? "UPDATE transcripts SET audience=? WHERE id=?" : item.kind ? "UPDATE machines SET audience=? WHERE id=?" : "UPDATE projects SET audience=? WHERE id=?", audience, id);
+      if (!item.kind) await revokeArtifacts(connection, w.id);
     });
   }
   async function resources(workspace, uid, needsKey) {

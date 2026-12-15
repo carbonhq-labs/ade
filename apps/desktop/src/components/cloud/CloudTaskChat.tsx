@@ -5,6 +5,7 @@ import { organization } from "@/lib/taskOptions";
 import { canPublish, loadOverview, openCloudTask, request, useCloudAccount, type Workspace, type Machine, type Overview } from "@/lib/workspaceCloud";
 import { MachineControls, machineActivity } from "./MachineControls";
 import { CloudCrew } from "./CloudCrew";
+import { CloudArtifacts } from "./CloudArtifacts";
 import { TaskDelivery } from "./TaskDelivery";
 import { Access, Conversation } from "./Workspace";
 
@@ -62,6 +63,7 @@ export function CloudTaskChat({ w, m, overview, close }: { w: Workspace; m: Mach
         {overview.lifecycle && machineActivity(m) && <p className="text-muted-foreground">{machineActivity(m)}</p>}
         {delivery}
         {m.state === "stopped" && <>
+          <CloudArtifacts w={w} overview={overview} m={m} />
           <CloudCrew workspace={w.id} m={m} overview={overview} />
           <MachineControls workspace={w.id} m={m} overview={overview} />
         </>}

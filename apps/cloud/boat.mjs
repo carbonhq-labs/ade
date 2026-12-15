@@ -12,6 +12,7 @@ import { proxy, verifyProvider } from "./proxy.mjs";
 import { now, secret } from "./store.mjs";
 import { requireThat, Refusal, sizes } from "./plans.mjs";
 import { captureChanges } from "./taskChanges.mjs";
+import { captureArtifact } from "./artifactCapture.mjs";
 import { boatSetup, checkout } from "./boatSetup.mjs";
 import { launchAgent } from "./boatSetupGuest.mjs";
 import { inspect } from "./inspection.mjs";
@@ -252,6 +253,14 @@ print(json.dumps([int(p) for p in sys.argv[1:] if missing(p)]))`;
     start, stop, reconnect, connected, providerInfo, requiresModel: true, verify: verifyProvider, setup: true, reviewCheckout: true,
     reader: (m, data) => crewReader(boat, machineId(m), { ...data, provider: m.modelProvider },
       (...args) => upload(boat, machineId(m), ...args)),
+    async captureArtifact(m, path) {
+      const conn = connections.get(m.id);
+      requireThat(conn && connected(m.id), "Reconnect to the machine first.", 409);
+      const bytes = await captureArtifact(boat, machineId(m), path);
+      requireThat(conn === connections.get(m.id) && !bytes.includes(conn.token) && !bytes.includes(conn.gateway.token),
+        "Couldn’t verify this project file.", 409);
+      return bytes;
+    },
     inspect: (m, data) => ["desktop", "browser"].includes(data.op)
       ? screen(boat, machineId(m), data) : inspect(boat, machineId(m), data),
     previewPort: (m, port) => ports.port(m, port),

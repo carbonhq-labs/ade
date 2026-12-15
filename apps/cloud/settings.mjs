@@ -99,6 +99,9 @@ const actions = {
   scheduleRun: "Requested an automation run", schedulePause: "Paused an automation",
   crewPlan: "Requested a delegation plan", crewStart: "Approved delegated work", crewCancel: "Cancelled a delegated task",
   crewAnswer: "Answered a crew decision", crewReport: "Requested a crew report",
+  artifactCreate: "Saved an artifact", artifactReplace: "Saved an artifact version", artifactRestore: "Restored an artifact version",
+  artifactShare: "Changed artifact access", artifactDelete: "Deleted an artifact",
+  artifactPurge: "Deleted artifacts whose authors lost access",
 };
 export async function recordActivity(store, action, actor, data, result) {
   if (action === "reviewSettings" && data.enabled === undefined) {

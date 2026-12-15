@@ -166,5 +166,18 @@ os.execl("/bin/bash","bash","-eo","pipefail","-c",base64.b64decode(sys.argv[2]).
     await run("DELETE FROM machine_setup WHERE machine=?", m.id);
     await run("DELETE FROM project_config WHERE project=? AND member=?", m.project, member(m));
   }
-  return { boot, describe, variable, named, recipe, invalid, remove, ready };
+  async function captureArtifact(m, path) {
+    const values = [];
+    for (const memberId of ["", m.creator, member(m)]) {
+      const config = await personal.get(m.project, memberId);
+      values.push(...Object.values(config.variables));
+    }
+    const unsafe = "Remove environment values before saving this file.";
+    requireThat(!values.some(value => path.includes(value)), unsafe);
+    const bytes = await driver.captureArtifact(m, path);
+    requireThat(!await invalid(m.id), "Environment changed. Resume the machine.", 409);
+    requireThat(!values.some(value => bytes.includes(value)), unsafe);
+    return bytes;
+  }
+  return { boot, describe, variable, named, recipe, invalid, remove, ready, captureArtifact };
 }

@@ -15,6 +15,7 @@ import { field, plans, sizes, Refusal, requireThat } from "./plans.mjs";
 import { billing } from "./billing.mjs";
 import { automations } from "./automations.mjs";
 import { crews, crewSchema } from "./crew.mjs";
+import { artifacts } from "./artifacts.mjs";
 import { shared } from "./shared.mjs";
 import { machines } from "./machines.mjs";
 import { deliveries, deliverySchema } from "./delivery.mjs";
@@ -93,6 +94,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     ? previewGateway({ url, store, fleet, driver, environment }) : null;
   const collaborate = await shared(store, fleet);
   const catalog = { preview: !!previewCode, compute: !driver.disabled, publishing, lifecycle: !driver.disabled, jobs: fleet.jobEnabled,
+    artifacts: true, artifactCapture: setupEnabled && !!driver.captureArtifact,
     checkoutReviews: setupEnabled && !!driver.reviewCheckout, automationEvents: setupEnabled && !!driver.requiresModel, delegation,
     inspection: setupEnabled && !!driver.inspect, handoff: setupEnabled && !!driver.capture && !!driver.restore, portPreviews: !!ports,
     projectSetup: true, setupBuilds: setupEnabled && driver.savedSnapshots !== false,
@@ -100,6 +102,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     providers: Object.keys(social), local: !!driver.simulated, demo: !!polar.demo };
   const scheduler = await automations(store, fleet, catalog, { models, authSecret, url });
   const crew = crews(store, fleet, models, catalog, authSecret);
+  const artifact = artifacts(store, fleet, authSecret, catalog.artifactCapture);
   const removeMember = (workspace, member) => store.atomic(async () => {
     await store.one("SELECT id FROM workspaces WHERE id=?" + store.lock, workspace);
     await store.removeMember(workspace, member);
@@ -182,6 +185,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
       });
     }
     store.paid(w);
+    if (action.startsWith("artifact")) return artifact(action, w, user, data);
     if (action.startsWith("preview")) {
       requireThat(ports, "Private previews are unavailable.", 403);
       return ports.dispatch(action, w, user, data, session);
@@ -351,6 +355,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
         return json({});
       }
       const body = (await read(req, path === "/handoffRestore" ? 3 * 1024 * 1024 :
+        ["/artifactCreate", "/artifactReplace"].includes(path) ? 12 * 1024 * 1024 :
         ["/projectFiles", "/canvasSave", "/sharedWrite", "/transcriptSync"].includes(path) ? 24 * 1024 * 1024 : undefined)).toString("utf8");
       if (path === "/polar") {
         await deliver(body, req.headers);

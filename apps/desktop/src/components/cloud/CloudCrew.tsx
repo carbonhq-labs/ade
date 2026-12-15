@@ -162,6 +162,7 @@ function CrewDialog({ w, project, m, overview, working }: Props & { w: Workspace
           </div>
           <ol className="divide-y rounded-xl ring-1 ring-border">
             {tasks.map(task => <Task key={`${task.id}:${task.decisionId ?? ""}`} task={task} owner={!!owner} enabled={!!consent}
+              destination={overview.artifacts ? { workspace, machine: id } : undefined}
               execute={execute} weight={view.writerWeight} inspect={openWriter} />)}
           </ol>
           {owner && <p className="text-xs text-muted-foreground empty:hidden">
@@ -184,8 +185,35 @@ function CrewDialog({ w, project, m, overview, working }: Props & { w: Workspace
   </Dialog>;
 }
 
-function Task({ task, owner, enabled, execute, weight, inspect }: {
+type Destination = { workspace: string; machine: string };
+
+function SaveReport({ task, destination }: { task: Item; destination: Destination }) {
+  const [requestId] = useState(() => crypto.randomUUID());
+  const [state, setState] = useState<"ready" | "saving" | "saved">("ready");
+  const [error, setError] = useState("");
+  async function save() {
+    setState("saving");
+    setError("");
+    try {
+      const bytes = new TextEncoder().encode(`${task.title}\n\n${task.report}`);
+      await request("artifactCreate", { ...destination, requestId, name: `Crew report ${task.position} (${task.id.slice(0, 8)}).txt`,
+        content: btoa(String.fromCharCode(...bytes)) });
+      setState("saved");
+    } catch (e) {
+      setError(e instanceof Error ? safe(e.message) : "Couldn’t save this report.");
+      setState("ready");
+    }
+  }
+  return <div className="mt-2">
+    {state === "saved" ? <span role="status" className="text-muted-foreground">Saved privately in Artifacts</span> :
+      <Button size="xs" variant="outline" disabled={state === "saving"} onClick={save}>Save private artifact</Button>}
+    {error && <p role="alert" className="text-destructive">{error}</p>}
+  </div>;
+}
+
+function Task({ task, owner, enabled, execute, weight, inspect, destination }: {
   task: Item; owner: boolean; enabled: boolean; execute: Execute; weight?: number; inspect: (machine: string) => void;
+  destination?: Destination;
 }) {
   const [answer, setAnswer] = useState("");
   const writer = task.mode === "writer";
@@ -215,6 +243,7 @@ function Task({ task, owner, enabled, execute, weight, inspect }: {
       {task.report && <details>
         <summary className="cursor-pointer font-medium">Report</summary>
         <p className="mt-1 whitespace-pre-wrap">{safe(task.report)}</p>
+        {destination && !looksSecret(task.report) && !looksSecret(task.title) && <SaveReport task={task} destination={destination} />}
       </details>}
       {task.question && <p className="whitespace-pre-wrap">{safe(task.question)}</p>}
       {task.answer && <p className="whitespace-pre-wrap text-muted-foreground">Your answer: {safe(task.answer)}</p>}

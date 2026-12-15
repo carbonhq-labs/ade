@@ -85,6 +85,92 @@ pub async fn save_canvas_binary(app: tauri::AppHandle, title: String, format: St
     save_binary(app, title, data, label, extension).await
 }
 
+/// Keep untrusted Cloud files on this device, at a destination chosen in the save sheet.
+#[tauri::command]
+pub async fn save_cloud_artifact(
+    app: tauri::AppHandle,
+    name: String,
+    content: String,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let bytes = artifact_bytes(&content)?;
+        let Some(picked) = app
+            .dialog()
+            .file()
+            .set_file_name(artifact_name(&name))
+            .blocking_save_file()
+        else {
+            return Ok(());
+        };
+        let path = picked.into_path().map_err(|e| e.to_string())?;
+        write_artifact(&path, &bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn artifact_bytes(content: &str) -> Result<Vec<u8>, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    const MAX: usize = 8 * 1024 * 1024;
+    if content.len() > MAX.div_ceil(3) * 4 {
+        return Err("This file exceeds 8 MiB.".into());
+    }
+    let bytes = STANDARD.decode(content).map_err(|_| "Invalid file data.")?;
+    if bytes.len() > MAX {
+        return Err("This file exceeds 8 MiB.".into());
+    }
+    Ok(bytes)
+}
+
+fn artifact_name(name: &str) -> String {
+    if name.is_empty()
+        || name.len() > 255
+        || file_name_with_limit(name, 160 + ".bin".len()) != name
+        || name.chars().any(|c| {
+            matches!(
+                c,
+                '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}' | '\u{feff}'
+            )
+        })
+    {
+        return "Artifact.bin".into();
+    }
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext)
+        .unwrap_or_default();
+    match ext.to_ascii_lowercase().as_str() {
+        "bin" | "txt" | "md" | "markdown" | "json" | "log" | "csv" | "tsv" | "pdf" | "png"
+        | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "mp3" | "wav" | "mp4" | "mov" | "webm"
+        | "zip" => name.into(),
+        _ if name.len() <= 251 && name.chars().count() <= 160 => format!("{name}.bin"),
+        _ => "Artifact.bin".into(),
+    }
+}
+
+fn write_artifact(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("Invalid file name.")?;
+    if artifact_name(name) != name {
+        return Err("Choose a safe file name or keep the .bin extension.".into());
+    }
+    let folder = path.parent().ok_or("Invalid destination.")?;
+    let mut file = tempfile::NamedTempFile::new_in(folder).map_err(|e| e.to_string())?;
+    file.write_all(bytes).map_err(|e| e.to_string())?;
+    file.persist_noclobber(path)
+        .map_err(|e| match e.error.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                "That file already exists. Choose another name.".into()
+            }
+            _ => e.error.to_string(),
+        })?;
+    Ok(())
+}
+
 async fn save_binary(
     app: tauri::AppHandle, title: String, data: String, label: &'static str, extension: &'static str,
 ) -> Result<(), String> {
@@ -108,6 +194,10 @@ async fn save_binary(
 /// A title as a file name: path separators and control characters out, and
 /// never empty or hidden.
 fn file_name(title: &str) -> String {
+    file_name_with_limit(title, 120)
+}
+
+fn file_name_with_limit(title: &str, limit: usize) -> String {
     let cleaned: String = title
         .chars()
         .map(|c| {
@@ -122,7 +212,7 @@ fn file_name(title: &str) -> String {
         .trim()
         .trim_start_matches('.')
         .trim_end_matches([' ', '.']);
-    let name: String = trimmed.chars().take(120).collect();
+    let name: String = trimmed.chars().take(limit).collect();
     let name = name.trim_end_matches([' ', '.']);
     if name.is_empty() {
         return "Untitled".into();
@@ -187,5 +277,33 @@ mod tests {
         assert_eq!(free_path(&dir, "Notes"), dir.join("Notes 2.md"));
         assert_eq!(free_path(&dir, "Other"), dir.join("Other.md"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cloud_files_have_safe_names_and_bounded_canonical_data() {
+        assert_eq!(artifact_name("RésumÉ.PDF"), "RésumÉ.PDF");
+        assert_eq!(artifact_name("launch.command"), "launch.command.bin");
+        for name in [
+            ".profile",
+            "../data.txt",
+            "nul.txt",
+            "invoice\u{202e}fdp.exe",
+        ] {
+            assert_eq!(artifact_name(name), "Artifact.bin");
+        }
+        assert_eq!(artifact_bytes("AP8=").unwrap(), [0, 255]);
+        assert!(artifact_bytes("QX==").is_err());
+        assert!(artifact_bytes(&"AAAA".repeat((8 * 1024 * 1024_usize).div_ceil(3))).is_err());
+    }
+
+    #[test]
+    fn a_cloud_download_cannot_replace_a_file_or_drop_the_safe_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("script.sh.bin");
+        write_artifact(&path, b"first").unwrap();
+        assert!(write_artifact(&path, b"second").is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"first");
+        assert!(write_artifact(&dir.path().join("script.sh"), b"third").is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }
