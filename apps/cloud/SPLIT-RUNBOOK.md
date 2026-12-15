@@ -1,6 +1,6 @@
 # Split Cloud rehearsal
 
-This is a **local rehearsal**, not a way to enable production. Use synthetic data only. Do not point a desktop build, public proxy, real checkout or customer repository at these processes. The API binds to IPv4 loopback. The worker has no HTTP listener. The CLI refuses live credentials and cannot select Boat.
+These are **local rehearsals**, not a way to enable production. Use synthetic data only. Do not point a desktop build, public proxy, real checkout or customer repository at these processes. The API and separate billing listener bind to IPv4 loopback. The worker has no HTTP listener. The CLI refuses live credentials and cannot select Boat.
 
 ## Run the journey
 
@@ -9,16 +9,16 @@ From `apps/cloud`, with Node 24, the workspace dependencies and Rust installed:
 ```sh
 unset BOAT_API_KEY POLAR_ACCESS_TOKEN POLAR_WEBHOOK_SECRET PREVIEW_CODE DATABASE_URL
 pnpm run build:serve
-node --test splitCloud.test.mjs splitBilling.test.mjs dispatchQueue.test.mjs
+node --test split*.test.mjs dispatchQueue.test.mjs
 ```
 
-For Postgres, repeat with `CARBON_TEST_PG_SOCKET` set to the absolute socket directory of a **disposable local cluster**. The suite needs permission to create and drop databases and matching `pg_dump` and `pg_restore` clients. Without the variable it uses temporary SQLite files.
+For Postgres, repeat with `CARBON_TEST_PG_SOCKET` set to the absolute socket directory of a **disposable local cluster**. The suite needs permission to create and drop databases and login roles, local socket authentication for those test identities, and matching `pg_dump` and `pg_restore` clients. Never enable trust authentication on a shared server. Without the variable the tests use SQLite and skip the Postgres role drill.
 
 `splitCloud.test.mjs` provisions a synthetic verified account, private project, model connection, signed Polar fixture and scoped key. It starts the API **without a worker**, submits a task, checks that no time is reserved, starts the worker and waits for a receipt. The worker launches local `carbon-serve` with a fixture agent. Retrying the same request and adding a reply leave one reservation. The test closes both processes and removes the database.
 
-The CLI itself has no registration, verification bypass, checkout or live webhook adapter. A fresh database accepts no paid work. The fixture injects the test customer lookup and signing secret only into its setup API. An ordinary CLI API rejects `/polar`.
+`splitRoles.test.mjs` verifies email with a local mail trap, then runs onboarding, a signed billing event, a task, a reply, access revocation and periodic refresh using distinct Postgres logins. It attempts forbidden queries directly, not just through HTTP. A fresh database accepts no paid work. There is no checkout or verification bypass. The standard CLI API rejects `/polar`.
 
-## Start and stop the roles
+## Basic rehearsal
 
 1. Use a new database, an unprivileged OS account and private directories. Deny outbound network access except to the dedicated database. Keep clocks synchronized. Do not share a database, secret or process environment with the preview, demo or private machine service.
 2. Set `CARBON_SPLIT_PROFILE=rehearsal`, `CARBON_SPLIT_NAME` (3–63 lowercase letters, digits or hyphens, starting with a letter or digit), and `CARBON_SPLIT_URL=http://127.0.0.1:4719` or another free loopback port. Choose exactly one of `CARBON_SPLIT_DATABASE_URL` for Postgres or `CARBON_SPLIT_FILE` for a local SQLite file. Prefer Postgres for separate processes.
@@ -32,8 +32,51 @@ The CLI itself has no registration, verification bypass, checkout or live webhoo
 | `node split.mjs status` | None | Schema version, last heartbeat, ownership, active machines and queue counts. Queue reads also reconcile stale claims. |
 | `node split.mjs erase` | Same as migrate | Offline workspace deletion, with the confirmation below. |
 
-4. Verify version 1. A mismatched deployment, URL, product order, relevant secret or schema fails startup. An interrupted initial migration stays at version 0; rerun the same migrator with the same secrets. Never edit the mode or manifest to get past a refusal.
+4. Verify version 2. To upgrade a version 1 rehearsal, stop both roles cleanly, back up the database and rerun `migrate` with the original secrets. The upgrade adds verification codes, billing retry records and indexes. It does not convert symmetric proofs into isolated credentials. A mismatched deployment, URL, product order, relevant secret or schema fails startup. An interrupted initial migration stays at version 0; rerun the same migrator with the same secrets. Never edit the mode or manifest to get past a refusal.
 5. Start one worker, then the API. `GET /health` returns 200 for a current worker lease and 503 otherwise. For planned shutdown stop the API first, let queued and claimed counts reach zero, then send the worker SIGTERM. It drains in-flight work and stops local guests. Verify zero active machines and no owner. Shutdown is not a disk snapshot.
+
+## Isolated Postgres profile
+
+Use this profile to check production permission boundaries **without** activating live providers. Use a new empty Postgres database, not a restored demo, preview, private service or basic rehearsal. Use a separate database owner for offline commands. The owner must own the database and its tables. Keep each runtime in its own OS account and network boundary. Do not reuse logins across deployments. The worker is trusted with customer model decryption and the fleet, not with identity or proof signing.
+
+1. Set `CARBON_SPLIT_PROFILE=isolated`, the same loopback `CARBON_SPLIT_URL` for all roles and a unique `CARBON_SPLIT_NAME` of 3–45 characters. For `team-drill`, have the database administrator provision these roles, with independent authentication managed outside SQL history:
+
+   ```sql
+   CREATE ROLE carbon_team_drill_api LOGIN NOINHERIT;
+   CREATE ROLE carbon_team_drill_worker LOGIN NOINHERIT;
+   CREATE ROLE carbon_team_drill_billing LOGIN NOINHERIT;
+   ```
+
+   Hyphens in the name become underscores. Use no memberships, elevated attributes, object ownership or additional grants. Use the default `public` search path. Migration revokes PUBLIC database privileges and schema creation **in this dedicated database**. It grants only the operations listed in `splitRoles.mjs`. Nullable `split_guard` columns let the roles take Postgres row locks without permission to change identity, membership or billing fields. Row policies protect accepted writes and block worker deletion of access grants. The manifest pins those policies. Verify them again after restoring a backup.
+2. Generate an Ed25519 pair in private storage. Supply `CARBON_PROOF_PUBLIC_KEY` as single-line base64 DER SPKI to all roles. Only billing gets `CARBON_PROOF_PRIVATE_KEY` (base64 DER PKCS#8). Do not set `CARBON_PROOF_SECRET`. Pin `CARBON_SPLIT_PLUS_PRODUCT`, `CARBON_SPLIT_PRO_PRODUCT` and `CARBON_SPLIT_MAX_PRODUCT` to the same three distinct **sandbox** product UUIDs on every process. The automated tests inject local equivalents and do not call Polar.
+3. Set `CARBON_SPLIT_DATABASE_URL` separately per process. The following table replaces the basic rehearsal secret table. Use a protected secret manager and TLS for remote database connections. Never put URLs containing passwords on command lines.
+
+| Command | Database identity | Extra configuration |
+| --- | --- | --- |
+| `node split.mjs migrate` or `erase` | Offline owner | Dispatch, identity, worker and encryption secrets as in the basic rehearsal. No private billing key. |
+| `node split.mjs status` | Offline owner | `CARBON_DISPATCH_SECRET` only. |
+| `node split.mjs billing` | Billing | Private signing key, `CARBON_SPLIT_BILLING_PORT` (different from the API port), `CARBON_SPLIT_SANDBOX_TOKEN` and `CARBON_SPLIT_SANDBOX_WEBHOOK`. |
+| `node split.mjs api` | API | `CARBON_DISPATCH_SECRET`, `CARBON_IDENTITY_SECRET` and optionally `CARBON_SPLIT_SENDMAIL` for onboarding. |
+| `node split.mjs worker` | Worker | `CARBON_DISPATCH_SECRET`, `CARBON_WORKER_SECRET`, `CARBON_ENCRYPTION_SECRET`. No mail, identity, Polar or signing credentials. |
+
+4. Migrate once. Start billing, worker and API in that order. On startup, a runtime checks its login, effective table and sequence grants and row security. Wrong login, missing or extra grants, a mismatched public key or signing material in the wrong role must stop startup. Stop all roles if privileges change; correct grants as the owner and restart. Never substitute an owner URL. The isolated API can enqueue and read receipts but cannot claim work or reconcile expired leases. The worker or offline `status` reconciles those. On shutdown, stop the API, drain the worker, then stop billing and let outstanding refreshes finish.
+
+### Verify a new account
+
+Registration is opt-in. Set `CARBON_SPLIT_SENDMAIL` only on the API to an absolute path to a private sendmail-compatible transport. It receives a message on stdin with `-i -t` and a minimal environment. Use a local test mailbox; do not send to real recipients. No codes are returned through HTTP or written to application logs.
+
+1. POST JSON `{email}` to `/onboarding/start`. The response is the same for existing addresses and throttled requests. Limits: one message per minute per address and 100 per ten minutes across the service.
+2. Within ten minutes, POST `{email,code,name,password}` to `/onboarding/finish`. Only the recipient chooses the password. The code becomes usable only after the mail transport accepts it. Resending retires the old code, even if an earlier submission finishes late. The service stores a keyed digest, not the code.
+3. Sign in separately at `/api/auth/sign-in/email` with `{email,password}` and the configured `Origin`. Use the returned `set-auth-token` as a bearer token for POST `/onboarding/workspace` with `{name}`. A retry returns the same first workspace. No plan, connection, API key or compute is granted. Free stays local.
+4. In the isolated profile only billing accepts POST `/polar`. The first entitlement needs a fresh signed customer event and matching authoritative state. Project and model setup in the test is an offline fixture, not a public onboarding route.
+
+### Refresh and incidents
+
+Billing checks up to ten due links on startup and every minute. It refreshes at 12 hours or the end of the paid period, whichever comes first. A valid signed prior link is required. A new webhook supersedes an in-flight refresh. There is no grace period after proof or subscription expiry.
+
+A lookup failure revokes access immediately. A previously signed link can retry after 1, 5, 15 and 60 minutes; the retry record is signed, bound to the original workspace, customer and subscription, and confers no access. Cancellation, a mismatch or exhausted retries require a fresh signed event. A signed deletion permanently retires that customer for the workspace. A hash of that pair stays alongside the replay guards so delayed events cannot restore access. Never replay an old delivery.
+
+Monitor overdue rows in `split_billing_retries`, proofs older than 12 hours, billing process health and `workspace_log` revocations; `/health` covers the worker only. If the signing key is suspect, stop admission and the worker immediately. Restore from a trusted source or rebuild; do not edit proof rows or downgrade profiles.
 
 ## Dispatch and incident response
 
@@ -60,4 +103,4 @@ Use database names, not credential-bearing URLs. For SQLite use the online backu
 
 To delete a rehearsal workspace, shut both processes down cleanly. Confirm the workspace ID and exact name independently. Set `CARBON_ERASE_WORKSPACE` and `CARBON_ERASE_CONFIRM` for `node split.mjs erase` only. Verify the workspace, jobs, proofs, scoped keys and usage are gone. Hashed billing delivery IDs remain to reject replays. Account identities, personal provider connections and backups are separate; destroy the disposable database, residual homes, backups and keys at the end of the drill. For a suspected secret leak isolate the installation, revoke affected keys and rebuild the rehearsal with fresh secrets. There is no in-place rekey.
 
-**Before production:** separate database permissions and worker identities at the infrastructure boundary. The rehearsal trusts its database and both processes; the shared proof key is not protection against a compromised API. Add real verified onboarding, live-only product binding and scheduled proof refresh, independent monitoring, provider inventory reconciliation, secure rekey and recovery drills. Move the remaining compute routes behind the queue and test each workflow. Require separate explicit approval before deployment, billing activation or any paid provider test.
+**Before production:** provision and audit real infrastructure, transport security and independent monitoring. The basic rehearsal still shares a proof secret; use the isolated profile to test role boundaries. Verify a production mail transport, checkout and live-only product binding, provider inventory reconciliation, secure rekey and recovery drills. Move the remaining compute routes behind the queue and test each workflow. Require separate explicit approval before deployment, billing activation or any paid provider test.

@@ -4,6 +4,8 @@ import { hostedApi } from "./splitApi.mjs";
 import { privateWorker } from "./splitWorker.mjs";
 import { local } from "./local.mjs";
 import { plans } from "./plans.mjs";
+import { sandbox } from "./billing.mjs";
+import { billingService, verificationMail } from "./splitProviders.mjs";
 
 process.umask(0o077);
 const env = process.env;
@@ -19,11 +21,28 @@ const config = {
 
 async function run() {
   if (env.BOAT_API_KEY || env.POLAR_ACCESS_TOKEN || env.POLAR_WEBHOOK_SECRET || env.PREVIEW_CODE || env.DATABASE_URL ||
-      config.profile !== "rehearsal") throw new Error("Use an isolated rehearsal environment.");
+      !["rehearsal","isolated"].includes(config.profile)) throw new Error("Use an isolated test environment.");
+  if (config.profile === "isolated") {
+    config.proofKeys = { publicKey: env.CARBON_PROOF_PUBLIC_KEY, privateKey: env.CARBON_PROOF_PRIVATE_KEY };
+    const products = plans.map(p => env[`CARBON_SPLIT_${p.id.toUpperCase()}_PRODUCT`]);
+    if (products.some(Boolean)) config.polar.products = products;
+    if (role === "billing") {
+      config.polar = sandbox({
+        POLAR_ACCESS_TOKEN: env.CARBON_SPLIT_SANDBOX_TOKEN, POLAR_WEBHOOK_SECRET: env.CARBON_SPLIT_SANDBOX_WEBHOOK,
+        POLAR_PLUS_PRODUCT: products[0], POLAR_PRO_PRODUCT: products[1], POLAR_MAX_PRODUCT: products[2],
+      });
+    }
+  }
+  if (role !== "billing" && (env.CARBON_SPLIT_SANDBOX_TOKEN || env.CARBON_SPLIT_SANDBOX_WEBHOOK || env.CARBON_PROOF_PRIVATE_KEY)) {
+    throw new Error("Billing credentials on the wrong role.");
+  }
   let app;
-  if (role === "api") {
-    app = await hostedApi(config);
-    app.server.listen(Number(new URL(config.url).port), "127.0.0.1");
+  if (role === "api" || role === "billing") {
+    if (role === "api" && env.CARBON_SPLIT_SENDMAIL) config.mail = verificationMail(env.CARBON_SPLIT_SENDMAIL);
+    const port = Number(role === "api" ? new URL(config.url).port : env.CARBON_SPLIT_BILLING_PORT);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Choose a loopback port.");
+    app = role === "api" ? await hostedApi(config) : await billingService(config);
+    app.server.listen(port, "127.0.0.1");
     try { await once(app.server, "listening"); }
     catch (error) { await app.close(); throw error; }
   } else if (role === "worker") {

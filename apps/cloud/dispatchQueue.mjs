@@ -12,7 +12,7 @@ export const dispatchSchema = `
     member TEXT NOT NULL, issuer TEXT NOT NULL, request TEXT NOT NULL,
     action TEXT NOT NULL CHECK(action IN ('create','reply')), digest TEXT NOT NULL, payload TEXT,
     position INTEGER NOT NULL UNIQUE, created INTEGER NOT NULL, deadline INTEGER NOT NULL,
-    state TEXT NOT NULL CHECK(state IN ('queued','claimed','succeeded','failed','expired')),
+    state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','claimed','succeeded','failed','expired')),
     attempts INTEGER NOT NULL DEFAULT 0, lease TEXT, "leaseUntil" INTEGER,
     status INTEGER, task TEXT, finished INTEGER, UNIQUE(workspace,member,request)
   );
@@ -39,7 +39,7 @@ function encode({ workspace, member, keyId, requestId, action, machine, prompt, 
   return { workspace, member, keyId, requestId, action, machine, prompt, delivery, expires };
 }
 
-export function dispatchQueue(store, dispatchSecret, clock = now, accepted) {
+export function dispatchQueue(store, dispatchSecret, clock = now, accepted, admissionOnly = false) {
   const { one, all, run, atomic, lock } = store;
   requireThat(dispatchSecret, "Dispatch is not configured.", 503);
   const key = hkdfSync("sha256", dispatchSecret, "", "carbon/dispatch/v1", 32);
@@ -65,6 +65,7 @@ export function dispatchQueue(store, dispatchSecret, clock = now, accepted) {
       cipher.setAuthTag(bytes.subarray(12, 28));
       return JSON.parse(Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString());
     } catch {
+      requireThat(!admissionOnly, "Invalid dispatch record.", 503);
       await settle(row, at, "failed", 500);
       return null;
     }
@@ -86,6 +87,7 @@ export function dispatchQueue(store, dispatchSecret, clock = now, accepted) {
       const gate = await one("SELECT position FROM dispatch_lock WHERE id=1" + lock);
       requireThat(gate, "Dispatch is unavailable.", 503);
       const at = clock();
+      if (admissionOnly) return action(at, gate.position);
       const stale = await all(`SELECT * FROM dispatch_jobs WHERE finished IS NULL
         AND (deadline<=? OR "leaseUntil"<=?)` + lock, at, at);
       for (const row of stale) {
@@ -114,7 +116,7 @@ export function dispatchQueue(store, dispatchSecret, clock = now, accepted) {
     const { workspace, member, keyId, requestId, action } = request;
     const fingerprint = digest(JSON.stringify(request));
     return transaction(async (at, position) => {
-      const prior = await one("SELECT * FROM dispatch_jobs WHERE workspace=? AND member=? AND request=?" + lock,
+      const prior = await one("SELECT * FROM dispatch_jobs WHERE workspace=? AND member=? AND request=?",
         workspace, member, requestId);
       if (prior) {
         requireThat(prior.issuer === keyId && prior.digest === fingerprint, "This requestId was used for different work.", 409);
@@ -128,7 +130,7 @@ export function dispatchQueue(store, dispatchSecret, clock = now, accepted) {
         position: position + 1, created: at, deadline: Math.min(at + waitLimit, expires) };
       await run("UPDATE dispatch_lock SET position=? WHERE id=1", row.position);
       const saved = await one(`INSERT INTO dispatch_jobs(id,workspace,member,issuer,request,action,digest,
-        position,created,deadline,payload,state) VALUES(?,?,?,?,?,?,?,?,?,?,?,'queued') RETURNING *`,
+        position,created,deadline,payload${admissionOnly ? "" : ",state"}) VALUES(?,?,?,?,?,?,?,?,?,?,?${admissionOnly ? "" : ",'queued'"}) RETURNING *`,
         row.id, workspace, member, keyId, requestId, action, row.digest, row.position, at, row.deadline, seal(row, text));
       await audit(saved, at);
       return receipt(saved);
@@ -138,7 +140,7 @@ export function dispatchQueue(store, dispatchSecret, clock = now, accepted) {
   function lookup({ workspace, member, keyId, requestId }) {
     return transaction(async at => {
       requireThat([workspace, member, keyId, requestId].every(v => typeof v === "string"), "Dispatch request not found.", 404);
-      const row = await one("SELECT * FROM dispatch_jobs WHERE workspace=? AND member=? AND issuer=? AND request=?" + lock,
+      const row = await one("SELECT * FROM dispatch_jobs WHERE workspace=? AND member=? AND issuer=? AND request=?",
         workspace, member, keyId, requestId);
       requireThat(row, "Dispatch request not found.", 404);
       return existing(row, at);
@@ -206,5 +208,5 @@ export function dispatchQueue(store, dispatchSecret, clock = now, accepted) {
       return counts;
     });
   }
-  return { enqueue, claim, validate, finish, lookup, stats };
+  return admissionOnly ? { enqueue, lookup, stats } : { enqueue, claim, validate, finish, lookup, stats };
 }

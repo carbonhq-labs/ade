@@ -117,7 +117,8 @@ export function apiKeys(store, models, catalog, verify) {
   }
   function authorize(column, value, scope) {
     return async (lock = false) => {
-      const key = await one(`SELECT * FROM api_keys WHERE ${column}=? AND expires>?`, value, now());
+      const key = await one(`SELECT id,workspace,member,project,scopes,policy,expires,"lastUsed"
+        FROM api_keys WHERE ${column}=? AND expires>?`, value, now());
       requireThat(key, unauthorized, 401);
       const { workspace, member } = key;
       const granted = JSON.parse(key.scopes);
