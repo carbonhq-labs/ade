@@ -140,8 +140,9 @@ export function boatSetup(boat, vm, m, { upload, openTunnel, forward, github, ch
         const state = JSON.parse(await boat("exec", vm, "--status", pid, "--json"));
         requireThat(state.running === true || (state.running === false && state.exitCode === 0), "Setup command failed.");
         if (port) {
-          const ready = await exec("sh", "-ec", 'if test -f "$1"; then rm "$1"; printf ready; fi', "carbon", file + ".ready");
-          if (ready === "ready") return;
+          const result = await boat("exec", vm, "--json", "--", "sh", "-ec",
+            'if test -f "$1"; then rm "$1"; printf ready; fi', "carbon", file + ".ready");
+          if (JSON.parse(result).stdout === "ready") return;
           requireThat(state.running, "Service not ready.");
         } else if (!state.running) return;
         await wait(delay);

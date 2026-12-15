@@ -142,7 +142,7 @@ Only private, compatible machines restore a cache. No uploaded folders, lazy che
 | Workflow checked 2026-12-15 | Carbon implementation and evidence | Remaining difference |
 | --- | --- | --- |
 | [Projects](https://docs.capy.ai/projects) | `recipes.test.mjs` and desktop fixtures: multiple checkouts, file sync, history and rollback | On-demand selection is at launch; no live checkout picker inside a running task. |
-| [Environment](https://docs.capy.ai/environment) | `boatSetup.test.mjs`: local Git HTTP, separate disk copies, changed source and lockfiles, TCP readiness. `environments.test.mjs`: activation, failure, leases and invalidation. | Hourly invalidation, explicit rebuild. No separate child VM launcher yet. |
+| [Environment](https://docs.capy.ai/environment) | Live Boat small machine: initialization, scoped variable, TCP readiness, supervised command and disk persistence over stop/resume. Local fixtures: separate disk restore, changed source and lockfiles, activation, failure, leases and invalidation. | Saved snapshot restore still needs live verification on an eligible account. Hourly invalidation, explicit rebuild. No separate child VM launcher yet. |
 | [Secrets](https://docs.capy.ai/secrets) | Two-user tests cover precedence, expiry and review isolation. | Variable edits interrupt the machine instead of hot-patching live processes. No cloud-provider credential broker. |
 | Deployment | Demo saves recipes without executing them. Hosted preview blocks compute. Private worker uses Boat. | Production activation remains separate. Run the preview migration before deploying. |
 

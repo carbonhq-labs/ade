@@ -145,7 +145,7 @@ def processes():
             env = p / "environ"
             if env.stat().st_uid == os.getuid() and key in env.read_bytes().split(b"\0"):
                 yield int(p.name)
-        except (FileNotFoundError, ProcessLookupError):
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
             pass
 for sig in (signal.SIGTERM,signal.SIGKILL):
     for pid in processes():

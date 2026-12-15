@@ -259,10 +259,10 @@ export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = c
     changes: (m, baseSha) => captureChanges(boat, taskVM(m), baseSha),
     async testTask(m, command) {
       requireThat(typeof command === "string" && command.trim() && command.length <= 16384 && !command.includes("\0"), "Check the test command.");
-      const result = await boat("exec", taskVM(m), "--timeout", "120", "--", "sh", "-ec",
+      const result = await boat("exec", taskVM(m), "--timeout", "120", "--json", "--", "sh", "-ec",
         'cd "$HOME/project"; if bash -eo pipefail -c -- "$1" </dev/null >/dev/null 2>&1; then printf passed; else printf failed; fi',
         "carbon", command);
-      return result === "passed";
+      return JSON.parse(result).stdout === "passed";
     },
     forget: disconnect,
     pulse: m => api.pulse(connections.get(m.id), m),
