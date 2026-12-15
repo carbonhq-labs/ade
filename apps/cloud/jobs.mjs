@@ -45,7 +45,7 @@ export function jobs(store, driver, authSecret, clock = now) {
   const current = id => one("SELECT machine,id,pid,requested,deadline FROM machine_jobs WHERE machine=? AND finished IS NULL", id);
   const find = (m, id) => one("SELECT * FROM machine_jobs WHERE machine=? AND id=?", m.id, id);
 
-  async function start(m, { requestId, command, timeout }) {
+  async function start(m, { requestId, command, timeout }, execute) {
     requireThat(typeof requestId === "string" && uuid.test(requestId), "Check the job request ID.");
     field(command, "command", 4096);
     requireThat(!credential.test(command), "Remove credentials from the command.");
@@ -67,7 +67,7 @@ export function jobs(store, driver, authSecret, clock = now) {
       ON CONFLICT DO NOTHING`, m.id, id, encrypted, started, started + timeout, m.id);
     requireThat(result.changes, "A job is already running on this machine.", 409);
     try {
-      const pid = field(await driver.startJob(m, command, timeout), "job process", 512);
+      const pid = field(await driver.startJob(m, execute ?? command, timeout), "job process", 512);
       const saved = await run("UPDATE machine_jobs SET pid=?,state='running' WHERE machine=? AND id=? AND state='starting'", pid, m.id, id);
       if (!saved.changes) uncertain();
     } catch { uncertain(); }
@@ -109,9 +109,9 @@ export function jobs(store, driver, authSecret, clock = now) {
     if (clock() >= row.deadline) return cancel(m, row, "timed_out");
     if (output) await run("UPDATE machine_jobs SET output=? WHERE machine=? AND id=?", output, m.id, row.id);
   }
-  async function act(m, action, data) {
+  async function act(m, action, data, execute) {
     requireThat(!driver.disabled && !driver.simulated, "Jobs require a managed machine.", 503);
-    if (action === "jobStart") await start(m, data);
+    if (action === "jobStart") await start(m, data, execute);
     else if (action === "jobCancel") {
       const row = await find(m, field(data.job, "job"));
       requireThat(row, "Job not found.", 404);

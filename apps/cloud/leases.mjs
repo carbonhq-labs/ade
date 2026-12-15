@@ -81,7 +81,7 @@ export function leases(store, driver, authSecret, clock = now) {
     if (!next) return;
     await driver.renew(m, next);
     await atomic(async () => {
-      const result = await run("UPDATE machines SET deadline=? WHERE id=? AND state='running' AND deadline=?", next, m.id, m.deadline);
+      const result = await run("UPDATE machines SET deadline=? WHERE id=? AND state IN ('running','starting') AND deadline=?", next, m.id, m.deadline);
       requireThat(result.changes, "Machine stopped during renewal.", 409);
       await run("UPDATE machine_leases SET extending=NULL WHERE machine=?", m.id);
     });

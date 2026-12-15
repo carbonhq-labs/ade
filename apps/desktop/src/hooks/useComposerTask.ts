@@ -5,6 +5,7 @@ import { canPublish, cloudDialog, openCloudSettings, loadOverview, request, useC
 import { cloudBranches, organize, publishTask, sharedLabels, sizeAllowed, useTranscriptSync, type TaskOptions } from "@/lib/taskOptions";
 import type { BranchList } from "@/types/events";
 import type { Draft } from "./useDrafts";
+import type { LaunchSetup } from "@/components/cloud/MachineSetupLaunch";
 
 export function useComposerTask({ projects, path, branches, draft, update, local, error, onStarted, harness }: {
   harness?: string; onStarted?: (id: string) => void; projects: MachineProject[]; path: string | null; branches: BranchList | null; draft?: Draft;
@@ -15,6 +16,7 @@ export function useComposerTask({ projects, path, branches, draft, update, local
   const [fresh, setFresh] = useState<TaskOptions>({});
   const options = draft ? draft.taskOptions ?? {} : fresh;
   const sending = useRef(false);
+  const setup = useRef<LaunchSetup>(null);
   const [pending, setPending] = useState(false);
   const team = plan && (options.cloud || local) ? w : undefined;
   const group = groupFor(projects, path);
@@ -25,6 +27,12 @@ export function useComposerTask({ projects, path, branches, draft, update, local
     linked ? p.id === linked : p.repo.toLowerCase() === repo?.toLowerCase()));
   const pushed = path && project?.repo ? cloudBranches(branches) : null;
   const mismatch = !!options.workspace && (options.workspace !== team?.id || options.user !== overview?.user.id);
+  const available = options.cloud && team && overview ? overview.sizes.filter(s => sizeAllowed(team, s)) : [];
+  const size = options.size ?? project?.size ?? available.find(s => s.id === "large")?.id ?? available[0]?.id;
+  const launch = !mismatch && options.cloud && team && project && overview?.projectSetup ? {
+    ref: setup, w: team, project: project.id, weight: available.find(s => s.id === size)?.weight,
+    simulated: overview.local || overview.demo,
+  } : undefined;
   function change(patch: Partial<TaskOptions>) {
     const next = { ...options, ...patch };
     if (mismatch && patch.audience && options.cloud && patch.cloud !== false) return error("Reset the Cloud destination before choosing access.");
@@ -74,16 +82,16 @@ export function useComposerTask({ projects, path, branches, draft, update, local
     if (!providers) { error("Choose an agent supported by this Cloud workspace."); return false; }
     const modelProvider = providers.find(p => overview.connections.includes(p));
     if (!modelProvider) { openCloudSettings.emit("accounts"); return false; }
-    const available = overview.sizes.filter(s => sizeAllowed(team, s));
-    const size = options.size ?? project?.size ?? available.find(s => s.id === "large")?.id ?? available[0]?.id;
     if (!available.some(s => s.id === size)) { error("Choose an available machine size."); return false; }
+    const extras = launch && setup.current?.();
+    if (extras === null) return false;
     sending.current = true;
     setPending(true);
     try {
       const { id } = await request<{ id: string }>("create", {
         workspace: team.id, kind: "task", name, harness, modelProvider, size, project: project?.id,
         branch: project?.repo ? options.branch?.trim() ?? project.branch ?? pushed?.defaultBase : undefined, audience: options.audience, users: options.users ?? [],
-        labels: sharedLabels(options), ...settings,
+        labels: sharedLabels(options), ...settings, ...extras,
       });
       organize(id, options);
       if (!draft) setFresh(current => current === options ? {} : current);
@@ -93,7 +101,7 @@ export function useComposerTask({ projects, path, branches, draft, update, local
     } catch (e) { error((e as Error).message); return false; }
     finally { sending.current = false; setPending(false); }
   }
-  return { options, overview, team, project, pushed, change, sentLocal, sendCloud, reset: () => setFresh({}),
+  return { options, overview, team, project, pushed, change, sentLocal, sendCloud, launch, reset: () => setFresh({}),
     held: pending ? "Starting Cloud task…" : problem, destination: { active: ready && !!options.cloud, select,
       projectName: ready && options.cloud ? project?.name || project?.repo : undefined,
       repo: ready && options.cloud && options.audience === "private" && project?.repo && overview && canPublish(overview) ? project.repo : undefined,

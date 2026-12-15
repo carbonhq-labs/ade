@@ -6,7 +6,7 @@ import { now } from "./store.mjs";
 import { leases } from "./leases.mjs";
 import { jobs } from "./jobs.mjs";
 
-export function machines(store, driver, models, configApi, { checkout, authSecret, clock = now }) {
+export function machines(store, driver, models, configApi, { checkout, authSecret, clock = now, builds }) {
   const { one, all, run, atomic, allowed } = store;
   const busy = new Map();
   const testing = new Set();
@@ -35,6 +35,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     return async () => {
       const current = await access(m.workspace, m.creator, m.id);
       if (!["starting", "running"].includes(current.state) || current.deadline <= clock()) return null;
+      if (m.project && await configApi.invalid(m.id)) return null;
       return models.read(m.creator, provider);
     };
   }
@@ -66,6 +67,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       await lease.release(m, reason, remove, expired);
       if (!remove) return run("UPDATE machines SET state='stopped',deadline=NULL WHERE id=?", m.id);
       await work.remove(m.id);
+      if (m.project) await configApi.remove(m);
       await run("DELETE FROM task_delivery WHERE machine=?", m.id);
       await run("DELETE FROM task_labels WHERE resource=?", m.id);
       await run("DELETE FROM grants WHERE resource=?", m.id);
@@ -92,7 +94,60 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       if (!live?.working && !live?.waiting) await stop(m);
     });
   }
-  async function start(w, uid, data, fresh) {
+  function checkpoint(m) {
+    const limit = clock() + 6 * 3600;
+    return async () => {
+      const current = await access(m.workspace, m.creator, m.id);
+      requireThat(current.state === "starting" && m.deadline > clock() && clock() < limit, "Setup reservation expired.", 409);
+      requireThat(!await configApi.invalid(m.id), "Environment changed during setup.", 409);
+      if (driver.renew && m.deadline - clock() <= 300) await lease.renew(m);
+      return m.deadline;
+    };
+  }
+  async function provision(m, repo) {
+    const save = async provider => {
+      m.provider = provider;
+      await run("UPDATE machines SET provider=? WHERE id=?", provider, m.id);
+    };
+    if (m.config) m.config.checkpoint = checkpoint(m);
+    const launch = () => driver.start(m, repo, m.deadline, credential(m), save, credential(m, "github"));
+    try { return await launch(); }
+    catch (error) {
+      if (!error.restoreFailed || !m.config?.buildId || !m.config.restore || m.session) throw error;
+      await atomic(() => builds.retire("id=?", m.config.buildId));
+      await m.config.log("Snapshot unavailable. Starting fresh.");
+      await driver.stop(m, true);
+      await save(null);
+      m.config.restore = false;
+      m.config.snapshot = null;
+      await m.config.checkpoint();
+      return launch();
+    }
+  }
+  async function prepare(b, config) {
+    const id = randomUUID();
+    const { m, p } = await atomic(async () => {
+      const w = await store.access(b.workspace, b.creator, false, true);
+      const p = await project(w.id, b.creator, b.project);
+      const size = (driver.sizes ?? sizes).find(s => s.id === b.size);
+      requireThat(size && !await one("SELECT 1 FROM project_details WHERE project=? AND archived!=0", b.project), "Project or size unavailable.", 409);
+      await run(`INSERT INTO machines(id,workspace,creator,name,project,kind,size,weight,state,created,audience,harness)
+        VALUES(?,?,?,'Setup build',?,'setup',?,?,'stopped',?,'private',?)`, id, w.id, b.creator, p.id, size.id, size.weight, clock(), b.harness);
+      const m = await access(w.id, b.creator, id);
+      m.deadline = await lease.reserve(w, m);
+      return { m, p };
+    });
+    return exclusive(id, async () => {
+      m.config = config;
+      m.branch = config.repositories[0].branch;
+      m.state = "starting";
+      try {
+        await provision(m, p.repo);
+        await config.checkpoint();
+      } finally { await stop(m, true); }
+    });
+  }
+  async function start(w, uid, data, fresh, review = false) {
     const { m, deadline } = await atomic(async () => {
       w = await store.access(w.id, uid, false, true);
       const projectId = fresh ? data.project : (await access(w.id, uid, field(data.id, "machine"))).project;
@@ -106,7 +161,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       if (driver.requiresModel) requireThat(await models.read(m.creator, m.modelProvider), "The owner must connect this provider in Connections.", 409);
       if (fresh && m.kind === "task") {
         m.prompt = data.name.trim();
-        if (details?.instructions && projectRow.creator === uid) m.prompt = details.instructions + "\n\n" + m.prompt;
+        if (!review && details?.instructions && projectRow.creator === uid) m.prompt = details.instructions + "\n\n" + m.prompt;
         if (data.branch) {
           m.branch = field(data.branch, "branch", 240);
           requireThat(m.project && /^[^./-][^\s~^:?*\[\\]*$/.test(m.branch) && !m.branch.includes(".."), "Choose a pushed branch.");
@@ -124,9 +179,14 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       let initialPrompt;
       try {
         m.gatewayToken = lease.token(m.id);
-        const repo = m.project ? (await project(w.id, uid, m.project)).repo : null;
-        if (fresh && m.project && m.kind === "task") m.config = await configApi.resolve(m);
-        if (fresh && repo && checkout && m.kind === "task" && m.audience === "private") {
+        m.deadline = deadline;
+        const p = m.project ? await project(w.id, uid, m.project) : null;
+        const repo = p?.repo;
+        if (p) {
+          m.config = await configApi.boot(m, p, fresh, data, review);
+          m.branch ||= m.config.repositories[0].branch || undefined;
+        } else requireThat(!data.repositories?.length && !data.variables, "Choose a project for setup.");
+        if (!review && fresh && repo && checkout && m.kind === "task" && m.audience === "private") {
           m.onCheckout = info => checkout(m, repo, info);
         }
         if (fresh && m.kind === "task") {
@@ -138,16 +198,14 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
             m.session = session;
           };
         }
-        const session = await driver.start(m, repo, deadline, credential(m), async provider => {
-          m.provider = provider;
-          await run("UPDATE machines SET provider=? WHERE id=?", provider, m.id);
-        }, credential(m, "github"));
+        const session = await provision(m, repo);
         if (!fresh) await lease.restoreQueue(m);
         await access(w.id, uid, m.id);
         if (driver.requiresModel) requireThat(await models.read(m.creator, m.modelProvider), "The provider was disconnected.", 409);
-        requireThat(deadline > clock(), "Machine setup timed out.", 502);
+        requireThat(m.deadline > clock(), "Machine setup timed out.", 502);
         await atomic(async () => {
           await run("UPDATE machines SET state='running',session=? WHERE id=?", session, m.id);
+          if (m.project) await configApi.ready(m);
           if (initialPrompt) await lease.accepted(initialPrompt);
           await lease.touch(m.id);
         });
@@ -165,18 +223,23 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     if (action === "create" || action === "resume") return start(w, user.id, data, action === "create");
     const id = field(data.id, "machine");
     const jobAction = ["jobStart", "jobList", "jobCancel"].includes(action);
-    const ownerOnly = jobAction || ["delete", "keepAwake", "pending", "dismissPending"].includes(action) ||
+    const ownerOnly = jobAction || ["delete", "keepAwake", "pending", "dismissPending", "machineSetup", "taskVariable"].includes(action) ||
       (action === "control" && ["permission", "answer"].includes(data.op));
     async function perform() {
       const m = await access(w.id, user.id, id, ownerOnly);
-      requireThat(m.state !== "deleted", "Machine deleted.", 404);
+      requireThat(m.state !== "deleted" && m.kind !== "setup", "Machine unavailable.", 404);
       if (action === "delete" || action === "stop") return stop(m, action === "delete");
+      if (action === "machineSetup" || action === "taskVariable") {
+        requireThat(m.project, "Select a project machine.", 409);
+        return action === "machineSetup" ? configApi.describe(m) : configApi.variable(m, data, stop);
+      }
       const task = data.task == null ? m.session : field(data.task, "task");
       if (action === "pending") return lease.pending(id, task);
       if (action === "dismissPending") return lease.dismiss(id, data.promptId);
       if (jobAction) requireThat(jobEnabled, "Supervised jobs require a Boat machine.", 409);
       if (action === "jobList") return work.act(m, action, data);
       requireThat(m.state === "running" && m.deadline > clock(), "Resume this machine first.", 409);
+      if (m.project) requireThat(!await configApi.invalid(id), "Environment changed. Resume the machine.", 409);
       if (action === "keepAwake") return lease.keepAwake(m, data.enabled);
       if (action === "presence") {
         requireThat(["interactive","preview"].includes(data.kind), "Choose an activity type.");
@@ -184,7 +247,8 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       }
       let result;
       if (jobAction) {
-        try { result = await work.act(m, action, data); }
+        const named = action === "jobStart" && data.name != null ? await configApi.named(m, data) : null;
+        try { result = await work.act(m, action, named ?? data, named?.execute); }
         catch (error) {
           if (error.stopMachine) await stop(m, false, "Job outcome unknown. Review the machine before starting another job.");
           throw error;
@@ -233,6 +297,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     if ((l.extending ?? m.deadline) <= at) return "Reservation expired. Check the workspace allowance before resuming.";
     const w = await store.access(m.workspace, m.creator);
     if (m.project) await project(w.id, m.creator, m.project);
+    if (m.project && await configApi.invalid(m.id)) return "Environment changed or expired. Resume to load the current variables.";
     if (w.period !== l.period || await lease.available(w, m) < 0) return "Workspace allowance changed or exhausted.";
     if (driver.requiresModel && !await models.read(m.creator, m.modelProvider)) return "Reconnect the model provider before resuming.";
     if (shutdown && !driver.reconnect) return "Service stopped. Resume to continue from disk.";
@@ -292,5 +357,6 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     requireThat(machines.every(m => m.state === "stopped" && !busy.has(m.id)), "Wait for all machines to stop.", 409);
     for (const m of machines) await exclusive(m.id, () => stop(m, true));
   }
-  return { act, sweep, testTask, finishTask, discardStopped, annotate: lease.annotate, jobEnabled };
+  return { act, sweep, testTask, finishTask, discardStopped, annotate: lease.annotate, jobEnabled,
+    prepare, recipe: configApi.recipe, review: (w, user, data) => start(w, user.id, data, true, true) };
 }

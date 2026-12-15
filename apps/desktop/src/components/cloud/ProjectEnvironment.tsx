@@ -3,7 +3,8 @@ import { KeyRound, Puzzle, SquareTerminal, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { request, type Project } from "@/lib/workspaceCloud";
+import { request, type Overview, type Project, type Workspace } from "@/lib/workspaceCloud";
+import { ProjectSetup } from "./ProjectSetup";
 
 export const panels = {
   setup: { label: "Setup and snapshots", icon: SquareTerminal },
@@ -16,20 +17,24 @@ type Config = {
   variables: string[]; shared: string[]; servers: { name: string; url: string }[];
 };
 
-export function ProjectEnvironment({ panel, close, workspace, project, owner, simulated }: {
+export function ProjectEnvironment({ panel, close, workspace, project, owner, simulated, w, overview }: {
   panel: Panel; close: () => void; workspace: string; project: Project; owner: boolean; simulated: boolean;
+  w?: Workspace; overview?: Overview;
 }) {
   const [config, setConfig] = useState<Config>();
   const [shared, setShared] = useState(false);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const [changed, setChanged] = useState(false);
   const mcp = panel === "mcp";
   const setup = panel === "setup";
+  const supportsSetup = overview && "projectSetup" in overview && overview.projectSetup === true;
+  const versioned = setup && w && supportsSetup;
   useEffect(() => {
     let closed = false;
     request<Config>("projectConfig", { workspace, project: project.id }).then(value => {
       if (!closed) setConfig(value);
-    }).catch(e => setError(e.message));
+    }).catch(e => { if (!closed) setError(e.message); });
     return () => { closed = true; };
   }, [workspace, project.id]);
 
@@ -39,34 +44,34 @@ export function ProjectEnvironment({ panel, close, workspace, project, owner, si
     try {
       const updated = await request<Config>("projectConfig", { workspace, project: project.id, edit: panel, shared, ...values });
       setConfig(updated);
-      if (setup) close();
-      else form?.reset();
+      if (setup) {
+        setChanged(false);
+        if (!versioned) close();
+      } else form?.reset();
     } catch (e) { setError((e as Error).message); }
     finally { setPending(false); }
   }
   const editable = !shared || owner;
-  return <Dialog open onOpenChange={open => { if (!open) close(); }}>
-    <DialogContent className="max-h-[85vh] max-w-lg overflow-auto rounded-3xl text-ui [&_button]:rounded-full">
-      <div>
-        <DialogTitle>{panels[panel].label}</DialogTitle>
-        <DialogDescription>{project.name || project.repo} · New Cloud tasks</DialogDescription>
-      </div>
+  const content = <>
       {simulated && <p className="text-muted-foreground">Test mode saves these settings. Setup, snapshots and variables run on Boat only.</p>}
-      {config && <form className="grid gap-3" onSubmit={event => {
+      {!config && !error && <p role="status">Loading settings…</p>}
+      {config && <form className="grid gap-3" onChange={() => { if (versioned) setChanged(true); }} onSubmit={event => {
         event.preventDefault();
         const form = event.currentTarget;
         const data = new FormData(form);
         void save({ ...Object.fromEntries(data), snapshots: data.has("snapshots") }, form);
       }}>
         {setup ? <>
+          {versioned && <p className="text-muted-foreground">Only your machines run these scripts, after the project scripts. Keep secrets in environment variables.</p>}
           <label className="grid gap-1">Setup script
-            <textarea name="setup" defaultValue={config.setup} className="resize-y rounded-xl border bg-background p-3 font-mono" rows={4} placeholder="pnpm install" />
+            <textarea name="setup" aria-label="Setup script" disabled={pending} defaultValue={config.setup} className="resize-y rounded-xl border bg-background p-3 font-mono" rows={4} placeholder="pnpm install" />
           </label>
-          <label className="flex items-center gap-2"><input type="checkbox" name="snapshots" defaultChecked={config.snapshots} />Snapshots enabled</label>
-          <p className="text-muted-foreground">{config.built ? "Last built " + new Date(config.built.at * 1000).toLocaleString() + ". " : ""}
-            Your next task builds a private snapshot after setup, before variables load. Matching tasks reuse it. Save again to rebuild.</p>
+          <label className="flex items-center gap-2"><input type="checkbox" name="snapshots" disabled={pending} defaultChecked={config.snapshots} />
+            {versioned ? "Allow private snapshots even when project snapshots are off" : "Snapshots enabled"}</label>
+          {!versioned && <p className="text-muted-foreground">{config.built ? "Last built " + new Date(config.built.at * 1000).toLocaleString() + ". " : ""}
+            Snapshots are private and only apply to matching machines. Keep secrets out of scripts.</p>}
           <label className="grid gap-1">Startup script
-            <textarea name="startup" defaultValue={config.startup} className="resize-y rounded-xl border bg-background p-3 font-mono" rows={3} placeholder="pnpm run build" />
+            <textarea name="startup" aria-label="Startup script" disabled={pending} defaultValue={config.startup} className="resize-y rounded-xl border bg-background p-3 font-mono" rows={3} placeholder="pnpm run build" />
             <span className="text-muted-foreground">Runs on every start with your environment variables.</span>
           </label>
         </> : <>
@@ -78,7 +83,8 @@ export function ProjectEnvironment({ panel, close, workspace, project, owner, si
           </div>}
           <p className="text-muted-foreground">{mcp ? "Add an HTTPS MCP endpoint for your Cloud tasks." :
             shared ? "Available to all project members. Only the project creator can change shared variables." :
-            "Personal values override shared names. Anyone who can direct your task may use them. Values are encrypted and masked after saving."}</p>
+            (supportsSetup ? "Task values override personal values, which override shared values." : "Personal values override shared names.") +
+            " Anyone who can direct your task may use them. Values are encrypted and masked after saving."}</p>
           {(mcp ? config.servers : (shared ? config.shared : config.variables).map(name => ({ name, url: "••••••••" }))).map(({ name, url }) =>
             <div className="flex items-center gap-2 border-b border-border pb-2" key={name}>
               <span className="truncate">{name}</span><span className="ml-auto truncate text-muted-foreground">{url}</span>
@@ -92,11 +98,21 @@ export function ProjectEnvironment({ panel, close, workspace, project, owner, si
           </div>}
         </>}
         <div className="flex justify-end gap-2">
-          <Button type="button" variant="ghost" onClick={close}>Close</Button>
-          {editable && <Button disabled={pending}>{pending ? "Saving…" : "Save"}</Button>}
+          {!versioned && <Button type="button" variant="ghost" onClick={close}>Close</Button>}
+          {editable && <Button disabled={pending || (!!versioned && !changed)}>{pending ? "Saving…" : versioned ? "Save personal settings" : "Save"}</Button>}
         </div>
       </form>}
       {error && <p role="alert" className="text-destructive">{error}</p>}
+  </>;
+  if (versioned) return <ProjectSetup key={project.id} w={w} overview={overview} project={project} owner={owner} close={close}
+    personal={content} personalSnapshots={config?.snapshots} personalPending={pending} personalChanged={changed} />;
+  return <Dialog open onOpenChange={open => { if (!open) close(); }}>
+    <DialogContent className="max-h-[85vh] max-w-lg overflow-auto rounded-3xl text-ui [&_button]:rounded-full">
+      <div>
+        <DialogTitle>{panels[panel].label}</DialogTitle>
+        <DialogDescription>{project.name || project.repo} · New Cloud tasks</DialogDescription>
+      </div>
+      {content}
     </DialogContent>
   </Dialog>;
 }

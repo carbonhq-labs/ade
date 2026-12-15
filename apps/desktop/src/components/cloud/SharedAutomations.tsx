@@ -11,7 +11,7 @@ import { request, useCloudAccount, type Overview, type Provider, type Workspace 
 
 type Copy = { name: string; prompt: string };
 type Job = Copy & {
-  id: string; runner: string; creator: string; atom: string | null; harness: string; provider: string;
+  id: string; runner: string; creator: string; atom: string | null; project?: string; harness: string; provider: string;
   state: "Pending" | "Active" | "Paused"; due: number; interval: number; cap: number; size: string;
   history: { started: number; state: string }[];
 };
@@ -83,6 +83,7 @@ function Schedules({ w, overview, copy }: { w: Workspace; overview: Overview; co
         {!jobs?.length && <p className="py-6 text-center text-muted-foreground">{jobs ? "No workspace automations yet." : "Loading…"}</p>}
         {jobs?.map(job => {
           const runner = job.runner === me;
+          const project = w.projects.find(p => p.id === job.project);
           const manage = w.owner || runner || job.creator === me;
           const action = (name: string) => void act(name, { id: job.id });
           return <section key={job.id} className="mt-4 grid gap-2 border-t border-border pt-4">
@@ -91,6 +92,7 @@ function Schedules({ w, overview, copy }: { w: Workspace; overview: Overview; co
             <div className="text-muted-foreground">
               <p>Created by {person(job.creator)} · Runs as {person(job.runner)}</p>
               <p>{job.atom ? w.machines.find(m => m.id === job.atom)?.name ?? "Cloud Atom" : `New ${job.size} task · ${agentLabel(job.harness, job.provider)}`}</p>
+              {overview.projectSetup && !job.atom && job.project && <p>Project: {project?.name || project?.repo || "Unavailable"}</p>}
               <p>{cadence.find(c => c.value === job.interval)?.label ?? `Every ${job.interval / 60} minutes`} · Up to {job.cap} per day (UTC)</p>
               {job.state === "Active" && <p>Next run {time(job.due)}</p>}
             </div>
@@ -121,33 +123,42 @@ function Editor({ w, overview, copy, create, cancel }: {
 }) {
   const [runner, setRunner] = useState(overview.user.id);
   const [atom, setAtom] = useState("");
+  const [project, setProject] = useState("");
   const [interval, setIntervalSeconds] = useState(86400);
   const [size, setSize] = useState(overview.sizes.find(s => sizeAllowed(w, s))?.id ?? "");
   const agents = Object.entries(overview.agents).flatMap(([agent, providers]) =>
     providers.map(provider => ({ value: agent + "/" + provider, label: agentLabel(agent, provider) })));
   const [agent, setAgent] = useState(agents[0]?.value);
   const atoms = w.machines.filter(m => m.kind === "atom" && m.creator === runner);
+  const projects = w.projects.filter(p => !p.archived && (p.creator !== overview.user.id || p.creator === runner ||
+    p.audience === "workspace" || (p.audience === "specific" && p.users.includes(runner))));
   return <form className="grid gap-3" onSubmit={event => {
     event.preventDefault();
     const { name, prompt, cap } = Object.fromEntries(new FormData(event.currentTarget));
     const [harness, provider] = agent.split("/");
-    create({ name, prompt, runner, atom: atom || null, interval, cap: Number(cap), size, harness, provider });
+    create({ name, prompt, runner, atom: atom || null, interval, cap: Number(cap), size, harness, provider,
+      ...(!atom && overview.projectSetup && project && { project }) });
   }}>
     {copy && <p>The local automation stays unchanged. Review the copied instructions and choose a new schedule.</p>}
     <Input aria-label="Name" name="name" required maxLength={80} placeholder="Name" defaultValue={copy?.name} />
     <textarea aria-label="Instructions" name="prompt" required maxLength={12000} placeholder="Instructions" rows={4}
       defaultValue={copy?.prompt} className="resize-y rounded-lg border border-border bg-background p-3" />
     <label className="grid gap-1">Runner
-      <SelectField label="Runner" value={runner} onChange={id => { setRunner(id); setAtom(""); }}
+      <SelectField label="Runner" value={runner} onChange={id => { setRunner(id); setAtom(""); setProject(""); }}
         options={w.members.map(m => ({ value: m.id, label: m.name + " · " + m.email }))} />
     </label>
-    <SelectField label="Run destination" value={atom} onChange={setAtom} options={[
+    <SelectField label="Run destination" value={atom} onChange={id => { setAtom(id); setProject(""); }} options={[
       { value: "", label: "New Cloud task per run" }, ...atoms.map(m => ({ value: m.id, label: m.name })),
     ]} />
+    {!atom && overview.projectSetup && <label className="grid gap-1">Project
+      <SelectField label="Project" value={project} onChange={setProject}
+        options={[{ value: "", label: "No project" }, ...projects.map(p => ({ value: p.id, label: p.name || p.repo }))]} />
+      {project && <span className="text-xs text-muted-foreground">Each task uses this project’s setup and the runner’s environment.</span>}
+    </label>}
     {!atom && <div className="grid grid-cols-2 gap-2">
       <SelectField label="Agent and connection" value={agent} options={agents} onChange={setAgent} />
       <SelectField label="Machine size" value={size} onChange={setSize}
-        options={overview.sizes.filter(s => sizeAllowed(w, s)).map(s => ({ value: s.id, label: s.cpu + " CPU · " + s.ram + " GB" }))} />
+        options={overview.sizes.filter(s => sizeAllowed(w, s)).map(s => ({ value: s.id, label: `${s.cpu} CPU · ${s.ram} GB · ${s.weight}× minutes` }))} />
     </div>}
     <div className="grid grid-cols-2 gap-2">
       <label className="grid gap-1">Frequency<SelectField label="Frequency" options={cadence} onChange={setIntervalSeconds} value={interval} /></label>

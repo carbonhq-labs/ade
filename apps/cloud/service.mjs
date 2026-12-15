@@ -19,6 +19,9 @@ import { machines } from "./machines.mjs";
 import { deliveries, deliverySchema } from "./delivery.mjs";
 import { leaseSchema } from "./leases.mjs";
 import { jobSchema } from "./jobs.mjs";
+import { recipeSchema, recipes } from "./recipes.mjs";
+import { buildSchema, setupBuilds } from "./setupBuilds.mjs";
+import { environmentSchema, environments } from "./environments.mjs";
 
 async function read(req, limit = 512 * 1024) {
   const chunks = [];
@@ -57,6 +60,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     await store.exec(deliverySchema);
     await store.exec(leaseSchema);
     await store.exec(jobSchema);
+    await store.exec(recipeSchema + buildSchema + environmentSchema);
   }
   if (typeof polar === "function") polar = await polar(store);
   const auth = betterAuth(config);
@@ -65,13 +69,20 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
   const billingApi = billing(store, polar, url);
   const models = await connections(store, authSecret);
   const configApi = projectConfig(store, authSecret);
+  const setupEnabled = !!driver.setup && !driver.disabled && !driver.simulated && !previewCode && !polar.demo;
+  const setup = recipes(store, models, authSecret, setupEnabled ? driver.github : async () => {
+    throw new Refusal(503, "Repository setup sync requires a private Boat worker.");
+  });
+  const builds = setupBuilds(store, driver, setup, setupEnabled);
+  const environment = environments(store, configApi, setup, builds, driver);
   const publishing = !!publisher && !driver.disabled && !driver.simulated && !previewCode;
-  const fleet = machines(store, driver, models, configApi, {
-    authSecret, checkout: publishing ? (m, repo, info) => delivery.checkout(m, repo, info) : null,
+  const fleet = machines(store, driver, models, environment, {
+    authSecret, builds, checkout: publishing ? (m, repo, info) => delivery.checkout(m, repo, info) : null,
   });
   const delivery = publishing ? deliveries({ store, fleet, driver, models, publisher, authSecret, webhookSecret }) : null;
   const collaborate = await shared(store, fleet);
   const catalog = { preview: !!previewCode, compute: !driver.disabled, publishing, lifecycle: !driver.disabled, jobs: fleet.jobEnabled,
+    projectSetup: true, setupBuilds: setupEnabled,
     agents: driver.simulated ? { claude_code: agents.claude_code } : agents, plans, sizes: driver.sizes ?? sizes,
     providers: Object.keys(social), local: !!driver.simulated, demo: !!polar.demo };
   const scheduler = await automations(store, fleet, catalog);
@@ -140,6 +151,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
             await store.run(`DELETE FROM grants WHERE resource IN (SELECT id FROM ${table} WHERE workspace=?)`, id);
           }
           await store.run("DELETE FROM project_config WHERE project IN (SELECT id FROM projects WHERE workspace=?)", id);
+          await builds.retire("project IN (SELECT id FROM projects WHERE workspace=?)", id);
           for (const table of ["task_labels", "transcripts", "usage", "machines", "projects", "invites", "sharing_defaults", "members"]) {
             await store.run(`DELETE FROM ${table} WHERE workspace=?`, id);
           }
@@ -174,7 +186,16 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     if (action.startsWith("transcript")) return transcript(store, w, uid, action, data);
     if (action === "reviewSettings") return reviewer.dispatch(w, uid, data);
     if (action === "projectFiles") return configApi.files(w, uid, data);
-    if (action === "projectConfig") return configApi.dispatch(w, uid, data);
+    if (action === "projectSetup") {
+      const result = await setup.dispatch(w, uid, data);
+      return { ...result, builds: await builds.list(data.project, uid) };
+    }
+    if (action === "projectBuild") return builds.start(w, uid, data, fleet);
+    if (action === "projectConfig") {
+      const result = await configApi.dispatch(w, uid, data);
+      if (data.edit === "variable" || data.edit === "mcp") await fleet.sweep();
+      return result;
+    }
     if (action.startsWith("schedule")) return scheduler.dispatch(action, w, user, data);
     if (action.startsWith("shared") || action.startsWith("canvas")) return collaborate(action, w, user, data);
     if (action === "issueSource") {
@@ -223,6 +244,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
       requireThat(member !== uid && member !== w.owner, "The owner must remain a member.");
       requireThat(w.owner === uid || !await store.admin(id, member), "Only the owner can remove admins.", 403);
       await store.removeMember(id, member);
+      await store.atomic(() => builds.retire("creator=? AND project IN (SELECT id FROM projects WHERE workspace=?)", member, id));
       await delivery?.pause("workspace=? AND creator=?", id, member);
       await fleet.sweep();
       return;
@@ -326,13 +348,20 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
   };
   if (stateless) return { handle, close: store.close };
   const server = createServer(handle);
+  await builds.recover();
   await fleet.sweep();
   await store.run("UPDATE reviews SET state='Interrupted' WHERE state IN ('Starting','Publishing')");
   let reviewWork;
   let deliveryWork;
   let scheduleWork;
+  let setupWork;
+  let nextSetup = 0;
   const cleanups = new Set();
   const timer = setInterval(() => {
+    if (setupEnabled && !setupWork && now() >= nextSetup) {
+      nextSetup = now() + 60;
+      setupWork = builds.tick(fleet).catch(() => console.error("Could not check project setups")).finally(() => { setupWork = null; });
+    }
     if (delivery) deliveryWork ??= delivery.tick().catch(() => console.error("Couldn’t sync task pull requests")).finally(() => { deliveryWork = null; });
     reviewWork ??= reviewer.tick().catch(() => console.error("Couldn’t check reviews")).finally(() => { reviewWork = null; });
     const cleanup = fleet.sweep(false, true).catch(() => console.error("Cleanup failed")).finally(() => cleanups.delete(cleanup));
@@ -344,12 +373,12 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
   async function shutdown() {
     clearInterval(timer);
     await new Promise(resolve => server.close(resolve));
-    await Promise.all([...cleanups, reviewWork, deliveryWork, scheduleWork]);
+    await Promise.all([...cleanups, reviewWork, deliveryWork, scheduleWork, setupWork, builds.close()]);
     await fleet.sweep(true);
     await driver.close?.();
     await store.close();
   }
-  return { server, store, fleet, scheduler, reviewer, delivery, close: () => closing ??= shutdown() };
+  return { server, store, fleet, scheduler, reviewer, delivery, builds, close: () => closing ??= shutdown() };
 }
 
 export async function listen(app, port, host = "127.0.0.1") {
