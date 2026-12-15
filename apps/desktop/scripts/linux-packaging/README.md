@@ -12,7 +12,7 @@ archive and stages Chromium, the helper, resources and notices for all formats.
 
 CI extracts each package, checks the executables and licenses, runs the CLI,
 starts and stops an isolated desktop server and verifies updater signatures.
-Each package also opens under Xvfb, starts Island and uses the bundled
+Each package also opens under Xvfb and uses the bundled
 CLI to navigate a local page and click a button in Chromium. The smoke test
 checks the sandbox status of Chromium child processes. CI also runs the
 Debian package under Sway with Xwayland. The debug check runs that test

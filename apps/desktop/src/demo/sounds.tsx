@@ -6,9 +6,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import DemoThemeBar from "@/demo/ThemeBar";
 import { playCelebration, playDictationSound, playNotification } from "@/lib/sound";
 import "../App.css";
-import sendUrl from "../../../island/Island/send.wav?url";
 
-/// Every sound Carbon and Carbon Island make, and where each one plays.
+/// Every sound Carbon makes, and where each one plays.
 ///
 /// Played through the app's own functions, so volume and clip are what the
 /// reader hears. The macOS sounds play from local copies in
@@ -63,49 +62,6 @@ const APP: Sound[] = [
 
 ];
 
-const ISLAND: Sound[] = [
-  {
-    name: "Notification",
-    file: "public/notification.wav, bundled",
-    play: playNotification,
-    where: [
-      "A permission or question card arrived while the panel is shut. Not while Carbon is the app in front.",
-      "A session finished where Carbon would have posted its banner: the done pill.",
-      "News held while the reader was busy in the panel, once the pill can be seen.",
-    ],
-  },
-  {
-    name: "Dictation start",
-    file: "src/assets/dictate-start.wav, bundled",
-    play: () => playDictationSound("start"),
-    where: [
-      "The microphone opened, from the orb or a tap of the island's key. Full volume there.",
-      "Heard with Mute while recording on, as in Carbon.",
-    ],
-  },
-  {
-    name: "Dictation stop",
-    file: "src/assets/dictate-stop.wav, bundled",
-    play: () => playDictationSound("stop"),
-    where: ["Dictated words became a row in the draft."],
-  },
-  {
-    name: "Send",
-    file: "apps/island/Island/send.wav",
-    play: () => void new Audio(sendUrl).play().catch(() => {}),
-    where: [
-      "A message sent from the island, as the panel says Sent, and once with the flash after the last card is answered. Not per card, nor on drafts.",
-      "Shimmer lift, picked on the send-sound page and rendered at 25%.",
-    ],
-  },
-  {
-    name: "Screen Capture",
-    file: "macOS: SystemSounds/system/Screen Capture.aif",
-    play: system("screen-capture"),
-    where: ["A screenshot taken into the draft, from the camera or ⌘⇧2."],
-  },
-];
-
 const BANNER: Sound[] = [
   {
     name: "System default",
@@ -157,10 +113,9 @@ function Demo() {
       <DemoThemeBar />
       <div>
         <h1 className="text-lg font-semibold">Sounds</h1>
-        <p className="text-muted-foreground">Every sound Carbon and Carbon Island make, and where each one plays.</p>
+        <p className="text-muted-foreground">Every sound Carbon makes, and where each one plays.</p>
       </div>
       <Section title="Carbon" note="Played in the window." sounds={APP} />
-      <Section title="Carbon Island" note="Carbon's files, bundled into the island, and one of macOS's own." sounds={ISLAND} />
       <Section
         title="Desktop banners"
         note="macOS plays these with the banner. The default is whatever alert sound the reader picked."

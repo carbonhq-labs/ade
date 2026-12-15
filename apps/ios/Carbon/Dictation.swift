@@ -223,7 +223,7 @@ struct DictationBar: View {
     var body: some View {
         let state = shared.state(draft)
         HStack(spacing: Theme.Space.s) {
-            // Polled at the island's ~20fps; the orb eases between readings itself.
+            // Polled at ~20fps; the orb eases between readings itself.
             TimelineView(.animation(minimumInterval: 1 / 20, paused: state != .recording)) { _ in
                 VoiceOrb(size: 36, level: state == .recording ? shared.level(draft) : 0, state: state)
             }

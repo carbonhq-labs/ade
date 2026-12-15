@@ -21,15 +21,15 @@ For completion and requests, the channel depends on where you are:
 
 | You are | You get |
 |---|---|
-| In another app | For local sessions, the Island shows permission and question cards and completion pills while it is running. Otherwise, a macOS banner opens the session in Carbon. Remote sessions and secret requests use banners. |
+| In another app | A desktop notification. Click it to open the session in Carbon. |
 | In Carbon, looking at something else | A card in the top-left corner of the window, and a sound. |
 | In Carbon, looking at that session | Nothing. The transcript already shows it. |
 
 **Ready to merge** works differently. It is always a card, never a banner, even when you are looking at the session — the panel line changing quietly is easy to miss. It appears when a PR changes to ready, not for one that was already ready when Carbon first saw it.
 
-Sessions filed in another [Profile](/using-carbon/profiles) raise no in-app card or macOS banner until you switch to that Profile. They keep running. The Island's pending permission and question cards are independent of this filter.
+Sessions filed in another [Profile](/using-carbon/profiles) raise no in-app card or macOS banner until you switch to that Profile. They keep running.
 
-When a crew member's question is already visible in the pinned summary, Carbon plays a sound without adding a second notification card. Configure the floating panel in [Settings → Island](/settings/island).
+When a crew member's question is already visible in the pinned summary, Carbon plays a sound without adding a second notification card.
 
 ## Cards
 
@@ -61,7 +61,7 @@ A card going away does not mean the work is done. A session still waiting on you
 - A banner for a finished task plays the macOS default sound. A banner asking for permission or an answer plays Ping.
 - Settling a session plays a short celebration.
 
-Turn off **Sounds** in [Settings → Personalization](/settings/personalization) to silence Carbon Island’s notification chime and the in-app card and celebration sounds, along with dictation tones. Banner sounds are set in macOS, under System Settings → Notifications → Carbon.
+Turn off **Sounds** in [Settings → Personalization](/settings/personalization) to silence the in-app card and celebration sounds, along with dictation tones. Banner sounds are set in macOS, under System Settings → Notifications → Carbon.
 
 ## Sidebar marks and the dock badge
 

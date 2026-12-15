@@ -26,8 +26,6 @@ pub mod agent_updates;
 pub mod analytics;
 pub mod apps;
 #[cfg(all(feature = "desktop", windows))]
-mod island_windows;
-#[cfg(all(feature = "desktop", windows))]
 mod windows_window;
 pub mod attachments;
 pub mod auto_continue;
@@ -363,9 +361,7 @@ async fn send_msg(
             if let Some(snapshot) = outcome.snapshot.as_mut() { snapshot.index_item = item; }
         }
     }
-    // The new entry rides back to the caller alone, so every other client — the
-    // app beside an Island or a phone that started it — hears of it as `carbon new`'s
-    // sessions are heard of. The caller's own copy replaces itself.
+    // Only the caller receives the snapshot. Other clients need the new index entry too.
     if let Some(snap) = &outcome.snapshot {
         sink.emit(orchestration::SESSION_CREATED, &snap.index_item).ok();
     }
@@ -920,9 +916,7 @@ async fn mark_session_read(
     sink: Sink,
 ) -> Result<Option<SessionStatus>, Fail> {
     let next = manager().mark_read(session_id, read).await?;
-    // The island and the phone keep their own unread marks and hear of a read
-    // only here. Unread is not echoed: the app's listener reads `completed` as a
-    // turn finishing and would announce it.
+    // Sync reads with the phone. Echoing unread would announce another completion.
     if next == Some(SessionStatus::Idle) {
         let event = session::SessionStatusEvent {
             session_id: session_id.to_string(),
@@ -1007,7 +1001,6 @@ pub fn run() {
     let state = tauri_plugin_window_state::Builder::new();
     #[cfg(windows)]
     let state = state
-        .with_denylist(&["island", "island-capture", "island-ink"])
         .with_state_flags(tauri_plugin_window_state::StateFlags::all() - tauri_plugin_window_state::StateFlags::VISIBLE);
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
@@ -1037,10 +1030,7 @@ pub fn run() {
         })
         .setup(move |app| {
             #[cfg(windows)]
-            {
-                windows_window::install(app.handle(), activation)?;
-                island_windows::init(app.handle().clone());
-            }
+            windows_window::install(app.handle(), activation)?;
             // Chromium first: it patches NSApp and starts its pump, and every
             // window already exists here for it to parent a view into.
             #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux", windows)))]
@@ -1049,6 +1039,8 @@ pub fn run() {
             trackpad::watch(app.handle());
             #[cfg(unix)]
             cli::install();
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            apps::retire_legacy_companion();
             // Dictations kept past a failure. Pruning on write alone left the
             // last one on disk forever, since nothing else sweeps them and a
             // reader who gives up after one failure writes no more.
@@ -1212,28 +1204,6 @@ pub fn run() {
             apps::list_open_apps,
             fonts::list_font_families,
             apps::open_in_app,
-            apps::configure_island,
-            apps::island_running,
-            apps::set_app_selection,
-            apps::island_done,
-            apps::island_prefs,
-            apps::set_island_pref,
-            #[cfg(windows)]
-            island_windows::island_panel,
-            #[cfg(windows)]
-            island_windows::island_dictation,
-            #[cfg(windows)]
-            island_windows::island_ink_snapshot,
-            #[cfg(windows)]
-            island_windows::island_ink_save,
-            #[cfg(windows)]
-            island_windows::island_capture_start,
-            #[cfg(windows)]
-            island_windows::island_capture_image,
-            #[cfg(windows)]
-            island_windows::island_capture_save,
-            #[cfg(windows)]
-            island_windows::island_capture_cancel,
             apps::open_login_terminal,
             accounts::run_agent_login,
             agent_updates::update_agent_in_terminal,

@@ -23,12 +23,10 @@ import {
   DropdownMenuClass,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Kbd, KbdGroup } from "@/components/ui/kbd";
+import { Kbd } from "@/components/ui/kbd";
 import Spinner from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -53,7 +51,6 @@ import AgentsSettings from "@/components/settings/AgentsSettings";
 import McpSettings from "@/components/settings/McpSettings";
 import SkillsSettings from "@/components/settings/SkillsSettings";
 import {
-  ArrowRotateAnticlockwiseOutline18,
   CheckOutline18,
   ChevronDownOutline18,
   StarOutline18,
@@ -72,11 +69,7 @@ import ShortcutsSettings from "@/components/settings/ShortcutsSettings";
 import SpacesSettings from "@/components/settings/SpacesSettings";
 import TranscriptionSettings from "@/components/settings/TranscriptionSettings";
 import { useTranscriptionSettings } from "@/hooks/useTranscription";
-import { IS_MAC, IS_WINDOWS, FILE_MANAGER, LOCAL_MACHINE } from "@/lib/platform";
-import { HAS_ISLAND, applyIsland, applyIslandNotificationSound, ISLAND_ENABLED, ISLAND_KEY, ISLAND_KEYS, type IslandKey } from "@/lib/island";
-import { captureCaps, captureFrom, decodeCapture, DEFAULT_CAPTURE, encodeCapture } from "@/lib/islandCapture";
-import { useWindowFocused } from "@/lib/focus";
-import { invoke } from "@/lib/transport";
+import { IS_MAC, FILE_MANAGER, LOCAL_MACHINE } from "@/lib/platform";
 import { hasLightMode, modeFor, type ThemeMode } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import type {
@@ -227,8 +220,7 @@ export default function SettingsPage({
         ),
         composer: <><InputSettings /><HandoffSettings /></>,
         notifications: <NotificationSettings />,
-        shortcuts: <ShortcutsSettings reveal={target} onOpenIsland={() => goTo("island")} />,
-        island: <IslandSettings />,
+        shortcuts: <ShortcutsSettings reveal={target} />,
         spaces: (
           <SpacesSettings
             projects={projects}
@@ -697,20 +689,9 @@ function SoundsRow() {
     <SettingRow
       id={id}
       label="Sounds"
-      description={
-        HAS_ISLAND
-          ? "Notifications, dictation tones and the sidebar swipe in this window, plus Carbon Island notification chimes."
-          : "Notifications, dictation tones and the sidebar swipe in this window."
-      }
+      description="Notifications, dictation tones and the sidebar swipe in this window."
     >
-      <Switch
-        id={id}
-        checked={on}
-        onCheckedChange={(next) => {
-          setOn(next);
-          void applyIslandNotificationSound(next);
-        }}
-      />
+      <Switch id={id} checked={on} onCheckedChange={setOn} />
     </SettingRow>
   );
 }
@@ -961,340 +942,6 @@ function SupportBlock() {
 /// Untitled it is still worth being: the tab panel spaces its groups apart at
 /// `gap-7` and this holds rows together at `gap-4`, which is the whole of how a
 /// heading ends up nearer what it names than what it follows.
-/// Carbon Island's picks. The switch and the key are Carbon's to keep, in local
-/// storage, and handed to the island at every launch; the rest are the island's
-/// own preferences, which its right-click menu writes too, so they are read
-/// back from it — on arrival and every few seconds while the window is in
-/// front, since a pick made in the island's menu moves no focus here. Every row
-/// works while the island is off, so it opens the way the reader left it.
-const ISLAND_TAPS = [
-  { id: "single", label: "Single tap" },
-  { id: "double", label: "Double tap" },
-] as const;
-
-function IslandSettings() {
-  const [on, setOn] = useLocalStorage<boolean>(ISLAND_ENABLED, true);
-  const [key, setKey] = useLocalStorage<IslandKey>(ISLAND_KEY, "control");
-  const [prefs, setPrefs] = useState<Record<string, string>>({});
-  const focused = useWindowFocused();
-  useEffect(() => {
-    if (!focused) return;
-    const read = () => void invoke<Record<string, string>>("island_prefs").then(setPrefs).catch(() => {});
-    read();
-    const timer = setInterval(read, 3000);
-    return () => clearInterval(timer);
-  }, [focused]);
-  const save = (name: string, value: string) => {
-    setPrefs((p) => ({ ...p, [name]: value }));
-    invoke("set_island_pref", { name, value }).catch((err) => console.warn("[island]", err));
-  };
-  const onId = useId();
-  const keyId = useId();
-  const tapId = useId();
-  const placeId = useId();
-  const layoutId = useId();
-  const messagesId = useId();
-  const waylandScript = prefs["island.wayland"];
-  const double = prefs["island.tap"] === "double";
-
-  return (
-    <>
-      <Section>
-        <SettingRow id={onId} label="Carbon Island" description="A composer that floats over every app, for prompts, dictation and answering cards.">
-          <Switch
-            id={onId}
-            checked={on}
-            onCheckedChange={(next) => {
-              setOn(next);
-              void applyIsland({ on: next, key });
-            }}
-          />
-        </SettingRow>
-      </Section>
-      <Section title="Activation">
-        {waylandScript ? (
-          <SettingRow id={keyId} label="Wayland shortcuts" stacked description="Use your desktop’s shortcut settings to bind these commands if it doesn’t offer a shortcut picker.">
-            <div className="space-y-2 break-all text-ui">
-              <div>Open or dictate <code>python3 &quot;{waylandScript}&quot; --toggle</code></div>
-              <div>Capture <code>python3 &quot;{waylandScript}&quot; --capture</code></div>
-            </div>
-          </SettingRow>
-        ) : <>
-        <SettingRow id={keyId} label="Shortcut" description="Press and let go of this key on its own to open Carbon Island. Do it again while it is open to dictate.">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button id={keyId} type="button" size="sm" variant="ghost" className="justify-between">
-                {ISLAND_KEYS.find((k) => k.value === key)?.label}
-                <ChevronDownOutline18 className="size-3 shrink-0 opacity-60" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuRadioGroup
-                value={key}
-                onValueChange={(next) => {
-                  setKey(next as IslandKey);
-                  void applyIsland({ on, key: next as IslandKey });
-                }}
-              >
-                {ISLAND_KEYS.map((k) => (
-                  <DropdownMenuRadioItem key={k.value} value={k.value}>
-                    {k.label}
-                  </DropdownMenuRadioItem>
-                ))}
-              </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </SettingRow>
-        <SettingRow
-          id={tapId}
-          asGroup
-          label="Open with"
-          description={
-            double
-              ? "Two quick taps open it, so a stray tap never does. One tap in the open panel dictates."
-              : "One tap opens it. Two quick taps open it listening."
-          }
-        >
-          <SegmentedRadio
-            options={ISLAND_TAPS}
-            value={double ? "double" : "single"}
-            onPick={(v) => save("island.tap", v)}
-            labelledBy={tapId}
-          />
-        </SettingRow>
-        <CaptureKeyRow
-          value={prefs["island.captureKey"]}
-          taken={on && prefs["island.captureTaken"] === "1"}
-          onChange={(v) => save("island.captureKey", v)}
-        />
-        </>}
-      </Section>
-      <Section title="Display">
-        <SettingRow id={placeId} asGroup stacked label="Position">
-          <PictureRadio
-            options={ISLAND_PLACEMENTS}
-            value={(prefs["island.placement"] ?? (IS_WINDOWS ? "bottom" : "notch")) === "bottom" ? "bottom" : "notch"}
-            onPick={(v) => save("island.placement", v)}
-            labelledBy={placeId}
-          />
-        </SettingRow>
-        <SettingRow id={layoutId} asGroup stacked label="Layout">
-          <PictureRadio
-            options={ISLAND_LAYOUTS}
-            value={prefs["island.mode"] === "compact" ? "compact" : "expanded"}
-            onPick={(v) => save("island.mode", v)}
-            labelledBy={layoutId}
-          />
-        </SettingRow>
-        <SettingRow
-          id={messagesId}
-          label="Messages"
-          description={IS_MAC ? "Pinch on the island to hide them, spread two fingers to bring them back." : IS_WINDOWS ? "Use Transcript in Island to show or hide messages." : "Show recent messages in Carbon Island."}
-        >
-          <Switch
-            id={messagesId}
-            checked={prefs["island.transcript"] !== "hidden"}
-            onCheckedChange={(next) => save("island.transcript", next ? "shown" : "hidden")}
-          />
-        </SettingRow>
-      </Section>
-    </>
-  );
-}
-
-/// A pick drawn as pictures rather than words, since "Compact" or "Bottom"
-/// says little until it is seen. The island is drawn in its own black whatever
-/// the theme, which is how it looks on screen.
-function PictureRadio<T extends string>({
-  options,
-  value,
-  onPick,
-  labelledBy,
-}: {
-  options: readonly { id: T; label: string; hint: string; picture: ReactNode }[];
-  value: T;
-  onPick: (next: T) => void;
-  labelledBy: string;
-}) {
-  const index = options.findIndex((o) => o.id === value);
-  const { refs, onKeyDown } = useRovingGroup(options.length, index, (next) => onPick(options[next].id));
-
-  return (
-    <div role="radiogroup" aria-labelledby={labelledBy} onKeyDown={onKeyDown} className="grid grid-cols-2 gap-3">
-      {options.map(({ id, label, hint, picture }, i) => (
-        <button
-          key={id}
-          ref={(el) => {
-            refs.current[i] = el;
-          }}
-          type="button"
-          role="radio"
-          aria-checked={value === id}
-          tabIndex={value === id ? 0 : -1}
-          onClick={() => onPick(id)}
-          className={cn(
-            "flex cursor-pointer flex-col gap-2 rounded-lg p-2 text-left outline-offset-2 transition-colors",
-            "focus-visible:outline-2 focus-visible:outline-ring",
-            value === id ? "outline-2 outline-ring" : "outline-1 outline-border hover:bg-sidebar-accent/50",
-          )}
-        >
-          {picture}
-          <div className="flex flex-col gap-0.5 px-0.5">
-            <span className="text-ui font-medium">{label}</span>
-            <span className="text-ui text-muted-foreground">{hint}</span>
-          </div>
-        </button>
-      ))}
-    </div>
-  );
-}
-
-const orb = (size: string) => <span className={cn("shrink-0 rounded-full bg-gradient-to-br from-sky-300 to-violet-500", size)} />;
-const inputLine = (
-  <>
-    <span className="h-1.5 flex-1 rounded-full bg-white/20" />
-    <span className="size-3 shrink-0 rounded-full bg-white/80" />
-  </>
-);
-
-/// The open panel, with the orb beside the input or alone above it.
-function LayoutPicture({ expanded }: { expanded: boolean }) {
-  return (
-    <div className="flex h-24 flex-col justify-center gap-3 rounded-[18px] bg-black px-4">
-      {expanded && <span className="mx-auto">{orb("block size-8")}</span>}
-      <div className="flex items-center gap-2">
-        {!expanded && orb("size-4")}
-        {inputLine}
-      </div>
-    </div>
-  );
-}
-
-/// A screen with the panel on it: hanging from the notch, or sitting on the Dock.
-function PositionPicture({ bottom }: { bottom: boolean }) {
-  const panel = (
-    <div className={cn("flex w-3/5 items-center gap-1.5 bg-black px-2", bottom ? "h-6 rounded-lg" : "h-7 rounded-b-lg")}>
-      {orb("size-2.5")}
-      <span className="h-1 flex-1 rounded-full bg-white/20" />
-    </div>
-  );
-  return (
-    <div className={cn("flex h-24 flex-col items-center overflow-hidden rounded-lg bg-muted ring-1 ring-border", bottom ? "justify-end gap-1 pb-1.5" : "justify-start")}>
-      {bottom ? (
-        <>
-          {panel}
-          <div className="flex h-3 items-center gap-1 rounded-md bg-foreground/10 px-1.5">
-            {[0, 1, 2, 3, 4].map((i) => (
-              <span key={i} className="size-1.5 rounded-sm bg-foreground/25" />
-            ))}
-          </div>
-        </>
-      ) : (
-        <div className="flex w-full flex-col items-center">
-          <span className="h-1.5 w-full bg-foreground/10" />
-          <div className="-mt-1.5 flex w-full justify-center">{panel}</div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-const ISLAND_PLACEMENTS = [
-  { id: "notch", label: IS_MAC ? "Notch" : "Top", hint: IS_MAC ? "Hanging from the notch." : "At the top of the screen.", picture: <PositionPicture bottom={false} /> },
-  { id: "bottom", label: "Bottom", hint: IS_MAC ? "Above the Dock." : IS_WINDOWS ? "Above the taskbar." : "At the bottom of the screen.", picture: <PositionPicture bottom /> },
-] as const;
-const ISLAND_LAYOUTS = [
-  { id: "compact", label: "Compact", hint: IS_WINDOWS ? "A shorter window." : "The orb beside the input.", picture: <LayoutPicture expanded={false} /> },
-  { id: "expanded", label: "Expanded", hint: IS_WINDOWS ? "More room for the transcript." : "The orb alone, the input under it.", picture: <LayoutPicture expanded /> },
-] as const;
-
-/// A global chord, since a screenshot is taken from whatever app is in front.
-/// Recorded like the Shortcuts tab's: click, press, Escape backs out and
-/// Backspace leaves no chord at all.
-function CaptureKeyRow({
-  value,
-  taken,
-  onChange,
-}: {
-  value: string | undefined;
-  /// The island could not register the chord, so pressing it does nothing.
-  taken: boolean;
-  onChange: (next: string) => void;
-}) {
-  const id = useId();
-  const [recording, setRecording] = useState(false);
-  const [refused, setRefused] = useState<string | null>(null);
-  const capture = decodeCapture(value);
-  const fallback = encodeCapture(DEFAULT_CAPTURE);
-  const isDefault = value === undefined || encodeCapture(capture) === fallback;
-
-  return (
-    <div className="flex flex-col gap-1.5">
-      <SettingRow id={id} label="Screenshot key" description="Take a screenshot into the draft from any app.">
-        <span className="flex items-center gap-0.5">
-          {!isDefault && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button variant="ghost" size="icon-xs" aria-label="Reset to default" onClick={() => onChange(fallback)}>
-                  <ArrowRotateAnticlockwiseOutline18 />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent side="left">Reset to default</TooltipContent>
-            </Tooltip>
-          )}
-          <button
-            id={id}
-            type="button"
-            className={cn(
-              "flex h-6 cursor-pointer items-center rounded-md px-1 outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
-              recording && "bg-muted",
-            )}
-            onClick={(e) => {
-              e.currentTarget.focus();
-              setRecording(true);
-              setRefused(null);
-            }}
-            onBlur={() => setRecording(false)}
-            onKeyDown={(e) => {
-              if (!recording) return;
-              // Stopped here, or the page's Escape listener leaves Settings.
-              e.preventDefault();
-              e.stopPropagation();
-              if (e.key === "Escape") return setRecording(false);
-              if (e.key === "Backspace") {
-                onChange("none");
-                setRecording(false);
-                return;
-              }
-              if (["Meta", "Control", "Alt", "Shift"].includes(e.key)) return;
-              const got = captureFrom(e.nativeEvent);
-              if ("refused" in got) return setRefused(got.refused);
-              onChange(encodeCapture(got.key));
-              setRefused(null);
-              setRecording(false);
-            }}
-          >
-            {recording ? (
-              <span className="text-ui text-muted-foreground">Press a shortcut, {IS_WINDOWS ? "Backspace" : "⌫"} for none…</span>
-            ) : capture ? (
-              <KbdGroup>
-                {captureCaps(capture).map((cap) => (
-                  <Kbd key={cap}>{cap}</Kbd>
-                ))}
-              </KbdGroup>
-            ) : (
-              <span className="text-ui text-muted-foreground">Not set</span>
-            )}
-          </button>
-        </span>
-      </SettingRow>
-      {(refused || taken) && (
-        <p className="text-ui text-destructive">{refused ?? "Another app already uses this shortcut. Pick another."}</p>
-      )}
-    </div>
-  );
-}
-
 function Section({ title, children }: { title?: string; children: ReactNode }) {
   return (
     <section className="settings-section" data-setting={title}>
@@ -1314,7 +961,6 @@ const TAB_SUBTITLES: Partial<Record<SettingsTab, string>> = {
   skills: `Skills on ${LOCAL_MACHINE}, read from each agent’s resources. New sessions pick up changes.`,
   composer:
     "The buttons that rise out of the composer's top edge on hover. Each sends its prompt as if you had typed it.",
-  island: IS_MAC ? "Right-click the island to change these from the island itself." : undefined,
 };
 
 /// Bodies are switched, not hidden, unlike the right panel's. There is no

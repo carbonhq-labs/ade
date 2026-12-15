@@ -1,11 +1,10 @@
-"""Exercise the packaged CLI, webview, companion and embedded Chromium on X11."""
+"""Exercise the packaged CLI, webview and embedded Chromium on X11."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import re
 import runpy
-import socket
 import subprocess
 import sys
 import tempfile
@@ -22,14 +21,6 @@ class Page(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html")
         self.end_headers()
         self.wfile.write(b"""<button onclick="this.textContent='Done'">Click</button>""")
-
-
-def companion(home, command):
-    with socket.socket(socket.AF_UNIX) as control:
-        control.settimeout(3)
-        control.connect(str(home / "island.sock"))
-        control.sendall(command)
-        assert control.recv(2) == b"ok"
 
 
 def check_chromium_sandbox(pid):
@@ -77,15 +68,18 @@ def smoke(desktop, cli, path, url):
     with log.open("w") as stream, subprocess.Popen([desktop], env=env, stderr=stream) as app:
         try:
             deadline = time.monotonic() + 40
+            while not (home / "carbon.sock").exists() or not (home / "serve-port").exists():
+                assert app.poll() is None and time.monotonic() < deadline, "Desktop server did not start"
+                time.sleep(.1)
+            before, pid = server["connect"](home)
             while True:
                 try:
-                    companion(home, b"ping")
+                    assert server["call"](before, "transcription_level") == 0
                     break
-                except (FileNotFoundError, ConnectionRefusedError):
-                    pass
-                assert app.poll() is None and time.monotonic() < deadline, "Island did not start"
-                time.sleep(.1)
-            companion(home, b"toggle")
+                except AssertionError as err:
+                    if "Open Carbon to dictate" not in str(err) or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(.1)
             env.update(CARBON_SESSION_ID=str(uuid.uuid4()), CARBON_ENDPOINT=str(home / "carbon.sock"))
 
             def browser(*args):
@@ -99,7 +93,6 @@ def smoke(desktop, cli, path, url):
             assert 'button "Done"' in browser("snapshot")
             browser("tab", "close")
             assert app.poll() is None
-            before, pid = server["connect"](home)
             if model:
                 before.settimeout(90)
                 assert server["call"](before, "start_transcription") is None
@@ -126,10 +119,6 @@ def smoke(desktop, cli, path, url):
             print(log.read_text(), file=sys.stderr)
             if app.poll() is None:
                 app.terminate()
-            try:
-                companion(home, b"quit")
-            except OSError:
-                pass
             if (home / "serve-port").exists():
                 ws, _ = server["connect"](home)
                 server["call"](ws, "stop_desktop_server")

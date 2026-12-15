@@ -340,360 +340,80 @@ pub async fn open_in_app(app_path: String, path: String, line: Option<u32>) -> R
     }
 }
 
-/// During an in-place update two processes can share the installed path. Keep the newer one.
-#[cfg(target_os = "macos")]
-fn installed_island(installed: &Path, running: impl Iterator<Item = (Option<PathBuf>, f64)>) -> Option<usize> {
-    running
-        .enumerate()
-        .filter_map(|(index, (path, launched))| {
-            (path?.canonicalize().ok()? == installed).then_some((index, launched))
-        })
-        .max_by(|(_, a), (_, b)| a.total_cmp(b))
-        .map(|(index, _)| index)
-}
-
-#[cfg(target_os = "linux")]
-#[path = "island_linux.rs"]
-mod island_linux;
-
-const ISLAND_BUNDLE_ID: &str = "com.yogesh.carbon.island";
-
-/// Return the processes asked to quit so the launcher can wait for their shortcuts to be released.
-#[cfg(target_os = "macos")]
-fn quit_other_islands(app: &Path) -> Result<Vec<objc2::rc::Retained<objc2_app_kit::NSRunningApplication>>, String> {
+/// An update replaces the bundle while its independently launched helper can still own global shortcuts.
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+pub(crate) fn retire_legacy_companion() {
     use objc2_app_kit::NSRunningApplication;
     use objc2_foundation::NSString;
 
-    let installed = app.canonicalize().map_err(|err| format!("could not locate Carbon Island: {err}"))?;
-    let mut islands = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(ISLAND_BUNDLE_ID))
-        .to_vec();
-    let instances = islands.iter().map(|island| {
-        let path = island.bundleURL().and_then(|url| url.to_file_path());
-        let launched = island.launchDate().map_or(0.0, |date| date.timeIntervalSince1970());
-        (path, launched)
+    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(contents) = exe.parent().and_then(Path::parent) else { return };
+    if !contents.ends_with("Contents") {
+        return;
+    }
+    let helper = contents.join("Helpers/Carbon Island.app");
+    let id = NSString::from_str("com.yogesh.carbon.island");
+    for app in NSRunningApplication::runningApplicationsWithBundleIdentifier(&id).to_vec() {
+        if app.bundleURL().and_then(|url| url.to_file_path()).as_ref() == Some(&helper) {
+            app.terminate();
+        }
+    }
+}
+
+/// The GTK helper survives its parent and can be relaunched by a desktop shortcut.
+#[cfg(all(feature = "desktop", target_os = "linux"))]
+pub(crate) fn retire_legacy_companion() {
+    tauri::async_runtime::spawn(async {
+        if let Ok(home) = crate::store::get_home_app_dir().await {
+            retire_gtk_helper(&home).await;
+        }
     });
-    if let Some(index) = installed_island(&installed, instances) {
-        islands.swap_remove(index);
-    }
-    for island in &islands {
-        if !island.terminate() && !island.isTerminated() {
-            return Err("could not quit the previous Carbon Island".into());
+}
+
+#[cfg(all(feature = "desktop", any(target_os = "linux", all(test, unix))))]
+async fn retire_gtk_helper(home: &std::path::Path) {
+    use sha2::{Digest, Sha256};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let quit = async {
+        let mut socket = tokio::net::UnixStream::connect(home.join("island.sock")).await?;
+        socket.write_all(b"quit").await?;
+        // The old helper discards the command if it cannot send its acknowledgement.
+        socket.read_exact(&mut [0; 2]).await
+    };
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), quit).await;
+
+    // Only remove the exact launcher extracted by the previous release.
+    let script = home.join("island-linux.py");
+    let Ok(meta) = tokio::fs::symlink_metadata(&script).await else { return };
+    if meta.is_file() && meta.len() == 53038 {
+        let Ok(bytes) = tokio::fs::read(&script).await else { return };
+        let hash: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+        if hash == "f642ce1ab36b0461e52375efcd4f11f730d1a18f25f8dcb74992fc29b461e5cd" {
+            let _ = tokio::fs::remove_file(script).await;
         }
     }
-    Ok(islands)
 }
 
-/// Dictation can delay a graceful quit. Only the latest configuration should finish the handoff.
-#[cfg(target_os = "macos")]
-async fn wait_for_island_handoff(still_running: impl Fn() -> bool, superseded: impl Fn() -> bool) -> bool {
-    while !superseded() {
-        if !still_running() {
-            return true;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    false
-}
+#[cfg(all(test, feature = "desktop", unix))]
+#[tokio::test]
+async fn retires_the_old_helper_and_preserves_modified_launchers() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// Writes the modifier that opens Carbon Island (`control`, `option`, `command`)
-/// into the island's own preferences, which it reads at every tap, and starts it
-/// to match — or quits it, for `off`.
-///
-/// Its own defaults domain rather than `settings.json`, since the island is the
-/// one that reads it. `open` without `-n` is a no-op for an island already up,
-/// and it outlives Carbon on purpose: it talks to the background server, which
-/// does too — so the launch also pings it, and an island left on a binary an
-/// update replaced restarts onto the new one. A dev build with no island built
-/// into `apps/island/out` only writes the pick.
-#[cfg_attr(feature = "desktop", tauri::command)]
-#[cfg(not(target_os = "windows"))]
-pub async fn configure_island(key: String) -> Result<(), String> {
-    if !matches!(key.as_str(), "control" | "option" | "command" | "off") {
-        return Err(format!("unknown island key {key}"));
-    }
-    #[cfg(target_os = "linux")]
-    { island_linux::configure(key).await }
-    #[cfg(not(target_os = "linux"))]
-    {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        use tokio::process::Command;
-        // A new pick supersedes a handoff still waiting for dictation to finish.
-        static REVISION: AtomicU64 = AtomicU64::new(0);
-        static CONFIGURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-        let revision = REVISION.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        let superseded = || REVISION.load(Ordering::Relaxed) != revision;
-        let _guard = CONFIGURE.lock().await;
-        if superseded() {
-            return Ok(());
-        }
-        async fn run(cmd: &mut Command) -> Result<std::process::Output, String> {
-            cmd.output().await.map_err(|err| format!("could not configure the island: {err}"))
-        }
-        run(Command::new("defaults").args(["write", ISLAND_BUNDLE_ID, "island.key", "-string", &key])).await?;
-        if key == "off" {
-            // Exit 1 is "nothing running", which is what was asked for.
-            run(Command::new("pkill").args(["-x", "Carbon Island"])).await?;
-            return Ok(());
-        }
-        let bundled = std::env::current_exe()
-            .ok()
-            .and_then(|exe| Some(exe.parent()?.parent()?.join("Helpers/Carbon Island.app")));
-        // `tauri dev` bundles no island, so a debug build falls back to the one
-        // `apps/island/build.sh apps/island/out` leaves in the tree.
-        let local = cfg!(debug_assertions)
-            .then(|| std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../island/out/Carbon Island.app")));
-        let Some(app) = bundled.into_iter().chain(local).find(|app| app.exists())
-        else {
-            return Ok(());
-        };
-        #[cfg(target_os = "macos")]
-        let retiring = quit_other_islands(&app)?;
-        #[cfg(target_os = "macos")]
-        if !wait_for_island_handoff(|| retiring.iter().any(|island| !island.isTerminated()), superseded).await {
-            return Ok(());
-        }
-        let mut open = Command::new("open");
-        open.arg("-g");
-        // The island finds its server through the home, so a moved one must ride along.
-        if let Some(home) = crate::store::home_override() {
-            open.arg("--env").arg(format!("CARBON_HOME={}", home.display()));
-        }
-        let out = run(open.arg(&app)).await?;
-        if out.status.success() {
-            run(Command::new("notifyutil").args(["-p", "com.yogesh.carbon.island.update"])).await?;
-            return Ok(());
-        }
-        Err(crate::git::stderr_or(&out, || "could not start Carbon Island".into()))
-    }
-}
-
-/// Configure the native Windows companion without starting a Mac helper.
-#[cfg(all(target_os = "windows", feature = "desktop"))]
-#[tauri::command]
-pub async fn configure_island(key: String) -> Result<(), String> {
-    if !matches!(key.as_str(), "control" | "option" | "command" | "off") {
-        return Err(format!("unknown island key {key}"));
-    }
-    crate::island_windows::configure(key).await
-}
-
-/// The session Carbon's window has open, which the island opens on when tapped
-/// over a frontmost Carbon. Held here since the island asks through the server,
-/// and the server can only ask the app's Rust side.
-static APP_SELECTION: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
-/// The frontend reports its selection on every change; `None` is no session open.
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub fn set_app_selection(session_id: Option<String>) {
-    *APP_SELECTION.lock().unwrap_or_else(|e| e.into_inner()) = session_id;
-}
-
-pub fn app_selection() -> Option<String> {
-    APP_SELECTION.lock().unwrap_or_else(|e| e.into_inner()).clone()
-}
-
-/// Whether Carbon Island is running, asked at each permission or question so a
-/// island the reader quit never swallows the banner that would have replaced it.
-#[cfg_attr(feature = "desktop", tauri::command)]
-#[cfg(not(target_os = "windows"))]
-pub async fn island_running() -> bool {
-    #[cfg(target_os = "linux")]
-    { island_linux::running().await }
-    #[cfg(not(target_os = "linux"))]
-    {
-        tokio::process::Command::new("pgrep")
-            .args(["-x", "Carbon Island"])
-            .output()
-            .await
-            .is_ok_and(|out| out.status.success())
-    }
-}
-
-/// Only a loaded Windows companion can replace a notification banner.
-#[cfg(all(target_os = "windows", feature = "desktop"))]
-#[tauri::command]
-pub async fn island_running() -> bool {
-    crate::island_windows::running()
-}
-
-/// Hands a finished session to Carbon Island, which shows it in place of the
-/// banner. A Darwin notification carries no payload, so each session is an
-/// empty file named for it in `island_done_dir`: the island deletes only the
-/// files it read, where a shared list read and then cleared would drop one
-/// written between the two.
-#[cfg_attr(feature = "desktop", tauri::command)]
-#[cfg(not(target_os = "windows"))]
-pub async fn island_done(session_id: String) -> Result<(), String> {
-    // The id names a file, so nothing that could step out of the directory.
-    if session_id.is_empty() || !session_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return Err("not a session id".into());
-    }
-    #[cfg(target_os = "linux")]
-    { island_linux::done(session_id).await }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let dir = island_done_dir().ok_or("no home directory")?;
-        tokio::fs::create_dir_all(&dir).await.map_err(|err| format!("could not reach the island: {err}"))?;
-        tokio::fs::write(dir.join(&session_id), b"").await.map_err(|err| format!("could not reach the island: {err}"))?;
-        tokio::process::Command::new("notifyutil").args(["-p", "com.yogesh.carbon.island.done"]).output().await.ok();
-        Ok(())
-    }
-}
-
-/// Send completion directly to the Windows companion, which shares the app's lifetime.
-#[cfg(all(target_os = "windows", feature = "desktop"))]
-#[tauri::command]
-pub async fn island_done(session_id: String) -> Result<(), String> {
-    crate::island_windows::done(session_id)
-}
-
-/// The island's inbox for finished sessions; `Delegate.doneDir` in the island names it too.
-fn island_done_dir() -> Option<std::path::PathBuf> {
-    Some(std::env::home_dir()?.join("Library/Caches/com.yogesh.carbon.island/done"))
-}
-
-/// The island preferences Settings draws. The island's own right-click menu
-/// writes the first three as well (a pinch writes the transcript too), so they
-/// are read back rather than kept here, and `captureTaken` is the island's
-/// alone: the chord it could not register.
-const ISLAND_PREFS: [&str; 6] =
-    ["island.placement", "island.mode", "island.transcript", "island.tap", "island.captureKey", "island.captureTaken"];
-
-fn island_pref_valid(name: &str, value: &str) -> bool {
-    match name {
-        "island.placement" => matches!(value, "notch" | "bottom"),
-        "island.mode" => matches!(value, "compact" | "expanded"),
-        "island.transcript" => matches!(value, "shown" | "hidden"),
-        "island.notificationSound" => matches!(value, "on" | "off"),
-        "island.tap" => matches!(value, "single" | "double"),
-        // A Carbon key code and modifier mask, or none.
-        "island.captureKey" => {
-            value == "none" || matches!(value.split_once(' '), Some((k, m)) if k.parse::<u32>().is_ok() && m.parse::<u32>().is_ok())
-        }
-        _ => false,
-    }
-}
-
-/// The island's stored picks, by name; an absent one is the island's default.
-#[cfg_attr(feature = "desktop", tauri::command)]
-#[cfg(not(target_os = "windows"))]
-pub async fn island_prefs() -> std::collections::HashMap<String, String> {
-    #[cfg(target_os = "linux")]
-    {
-        let mut prefs = island_linux::prefs().await;
-        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            prefs.insert("island.wayland".into(), island_linux::script().to_string_lossy().into_owned());
-        }
-        prefs
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let reads = ISLAND_PREFS.map(|name| async move {
-            let out = tokio::process::Command::new("defaults")
-                .args(["read", ISLAND_BUNDLE_ID, name])
-                .output()
-                .await
-                .ok()
-                .filter(|out| out.status.success())?;
-            Some((name.to_string(), String::from_utf8_lossy(&out.stdout).trim().to_string()))
-        });
-        futures_util::future::join_all(reads).await.into_iter().flatten().collect()
-    }
-}
-
-/// Read Windows picks from the shared configuration home.
-#[cfg(all(target_os = "windows", feature = "desktop"))]
-#[tauri::command]
-pub async fn island_prefs() -> std::collections::HashMap<String, String> {
-    crate::island_windows::prefs().await
-}
-
-/// Writes one island pick and tells a running island to read it again, through a
-/// Darwin notification: it caches the picks, and holds its capture key.
-#[cfg_attr(feature = "desktop", tauri::command)]
-#[cfg(not(target_os = "windows"))]
-pub async fn set_island_pref(name: String, value: String) -> Result<(), String> {
-    if !island_pref_valid(&name, &value) {
-        return Err(format!("not an island setting: {name} = {value}"));
-    }
-    #[cfg(target_os = "linux")]
-    { island_linux::set_pref(name, value).await }
-    #[cfg(not(target_os = "linux"))]
-    {
-        use tokio::process::Command;
-        let out = Command::new("defaults")
-            .args(["write", ISLAND_BUNDLE_ID, &name, "-string", &value])
-            .output()
-            .await
-            .map_err(|err| format!("could not save the island setting: {err}"))?;
-        if !out.status.success() {
-            return Err(crate::git::stderr_or(&out, || "could not save the island setting".into()));
-        }
-        // An island that is not running reads the file when it starts. Position and
-        // layout, and the transcript, are only judged on screen, so those open the panel to show them.
-        let ping = match name.as_str() {
-            "island.notificationSound" => return Ok(()), // Read at each chime.
-            "island.placement" | "island.mode" | "island.transcript" => "com.yogesh.carbon.island.show",
-            _ => "com.yogesh.carbon.island.prefs",
-        };
-        Command::new("notifyutil").args(["-p", ping]).output().await.ok();
-        Ok(())
-    }
-}
-
-/// Apply the same preference vocabulary to Windows without changing Mac storage.
-#[cfg(all(target_os = "windows", feature = "desktop"))]
-#[tauri::command]
-pub async fn set_island_pref(name: String, value: String) -> Result<(), String> {
-    if !island_pref_valid(&name, &value) {
-        return Err(format!("not an island setting: {name} = {value}"));
-    }
-    crate::island_windows::set_pref(name, value).await
-}
-
-#[cfg(test)]
-mod island_pref_tests {
-    use super::island_pref_valid;
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn only_keeps_the_latest_instance_of_the_installed_bundle() {
-        let installed = std::env::current_exe().unwrap().canonicalize().unwrap();
-        let other_install = installed.parent().unwrap().to_owned();
-        let gone = other_install.join(uuid::Uuid::new_v4().to_string());
-        let stale = [(Some(gone), 4.0), (Some(other_install), 5.0), (None, 6.0)];
-        assert_eq!(super::installed_island(&installed, stale.clone().into_iter()), None);
-        let running = [(Some(installed.clone()), 2.0), (Some(installed.clone()), 1.0)];
-        assert_eq!(super::installed_island(&installed, stale.into_iter().chain(running)), Some(3));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[tokio::test(start_paused = true)]
-    async fn a_slow_quit_can_finish_or_be_superseded() {
-        use tokio::time::{Duration, Instant};
-
-        let started = Instant::now();
-        let still_running = || started.elapsed() < Duration::from_secs(10);
-        assert!(super::wait_for_island_handoff(still_running, || false).await);
-
-        let started = Instant::now();
-        let switch_off = || started.elapsed() >= Duration::from_secs(1);
-        assert!(!super::wait_for_island_handoff(|| true, switch_off).await);
-    }
-
-    #[test]
-    fn takes_only_what_the_island_can_read() {
-        assert!(island_pref_valid("island.notificationSound", "on"));
-        assert!(island_pref_valid("island.notificationSound", "off"));
-        assert!(!island_pref_valid("island.notificationSound", "false"));
-        assert!(island_pref_valid("island.placement", "bottom"));
-        assert!(island_pref_valid("island.captureKey", "19 768"));
-        assert!(island_pref_valid("island.captureKey", "none"));
-        assert!(!island_pref_valid("island.captureKey", "19"));
-        assert!(!island_pref_valid("island.mode", "voice"));
-        assert!(!island_pref_valid("island.tap", "triple"));
-        assert!(!island_pref_valid("island.key", "control"));
-    }
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let script = home.join("island-linux.py");
+    std::fs::write(&script, vec![0; 53038]).unwrap();
+    let listener = tokio::net::UnixListener::bind(home.join("island.sock")).unwrap();
+    let helper = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut command = [0; 4];
+        socket.read_exact(&mut command).await.unwrap();
+        assert_eq!(&command, b"quit");
+        socket.write_all(b"ok").await.unwrap();
+    };
+    tokio::join!(retire_gtk_helper(home), helper);
+    assert!(script.exists());
 }
 
 /// Terminal.app, and never the terminal the reader picked in the panel beside

@@ -10,7 +10,7 @@ use windows_sys::Win32::{
     System::Threading::{CreateEventW, SetEvent, WaitForSingleObject, INFINITE},
 };
 
-/// A second Start menu launch restores the first window, even while Island is active.
+/// A second Start menu launch restores the first window.
 pub fn claim() -> io::Result<Option<OwnedHandle>> {
     let path =
         crate::orchestration::socket_path().ok_or_else(|| io::Error::other("No Carbon home"))?;

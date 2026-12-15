@@ -91,7 +91,6 @@ carbon automation new "Run the link checker and list broken links" --schedule "d
 | `apps/cli`          | The `carbon` CLI agents use to fan work out.             |
 | `crates/carbon-proto` | Wire types shared by the CLI and the app.              |
 | `apps/ios`          | SwiftUI client for Carbon servers. XcodeGen project.    |
-| `apps/island`       | Native macOS companion, sharing parts of the iOS client. |
 
 ## Getting started
 

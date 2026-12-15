@@ -44,7 +44,7 @@ Worth reading for how it draws routines. Not a dependency.
 | an agent calling `carbon` unasked | Claude Code is spawned with `--allowedTools "Bash(carbon:*)"` |
 | running it on another machine | `--machine` |
 | delegating | `carbon session new`, depth cap 2, the crew column |
-| approval | permission and question cards, already on the app, the island and iOS |
+| approval | permission and question cards, already on the app and iOS |
 | memory the reader can read and edit | Pages: `carbon pages read` and `update`, with revisions |
 | what it cost | `tokens` on the index entry, counted off the log |
 | a run dying on the usage limit | auto-continue |
@@ -168,7 +168,7 @@ Read and report whose job is "say what ran since yesterday".
 
 ### Reaching the reader
 
-Phase 1 uses what exists: the desktop banner, the island, and the iOS app
+Phase 1 uses desktop notifications and the iOS app
 while it is open.
 
 Phase 3 adds a **notify URL** in Settings. The server POSTs a title and a

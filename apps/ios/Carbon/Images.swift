@@ -1,17 +1,5 @@
 import SwiftUI
 
-// Pictures in a transcript, shared with the island by path: a prompt's
-// attachments, a tool's result, a markdown image. Archived ones are read off
-// the server's `/file`, the desktop's `fileSrc`.
-
-#if os(macOS)
-typealias PlatformImage = NSImage
-extension Image { init(platform image: PlatformImage) { self.init(nsImage: image) } }
-#else
-typealias PlatformImage = UIImage
-extension Image { init(platform image: PlatformImage) { self.init(uiImage: image) } }
-#endif
-
 extension EnvironmentValues {
     /// The server a transcript's archived images are read from, set where it is drawn.
     @Entry var imageServer: Connection?
@@ -20,19 +8,19 @@ extension EnvironmentValues {
 /// Loaded images held for the life of the process, so a scroll or a re-render never refetches.
 @MainActor
 enum ImageLoader {
-    private static let cache = NSCache<NSString, PlatformImage>()
+    private static let cache = NSCache<NSString, UIImage>()
 
-    static func cached(_ ref: ImageRef, _ server: Connection?) -> PlatformImage? {
+    static func cached(_ ref: ImageRef, _ server: Connection?) -> UIImage? {
         key(ref, server).flatMap { cache.object(forKey: $0) }
     }
 
-    static func load(_ ref: ImageRef, from server: Connection?) async -> PlatformImage? {
+    static func load(_ ref: ImageRef, from server: Connection?) async -> UIImage? {
         guard let key = key(ref, server) else { return nil }
         if let hit = cache.object(forKey: key) { return hit }
         guard let request = request(ref, server),
               let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode ?? 200 == 200,
-              let image = PlatformImage(data: data) else { return nil }
+              let image = UIImage(data: data) else { return nil }
         cache.setObject(image, forKey: key)
         return image
     }
@@ -86,13 +74,13 @@ struct RemoteImage: View {
     /// Fill the frame and crop, for a thumbnail; otherwise fit it whole.
     var fill = false
     /// Kept with its ref, so a view handed another picture never shows the last one meanwhile.
-    @State private var loaded: (ref: ImageRef, image: PlatformImage)?
+    @State private var loaded: (ref: ImageRef, image: UIImage)?
     @State private var failed = false
 
     var body: some View {
         Group {
             if let image = ImageLoader.cached(ref, server) ?? (loaded?.ref == ref ? loaded?.image : nil) {
-                Image(platform: image)
+                Image(uiImage: image)
                     .resizable()
                     .aspectRatio(contentMode: fill ? .fill : .fit)
             } else {

@@ -40,7 +40,6 @@ import {
   useAnyModsOverride,
   useMods,
 } from "@/lib/digitChords";
-import { HAS_ISLAND } from "@/lib/island";
 import { IS_MAC, IS_WINDOWS } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 
@@ -187,7 +186,7 @@ function DigitRow({ id, label, slots }: { id: DigitChordId; label: string; slots
 /// default is what clashes. A cross per row was the first shape and read as
 /// noise down a column of keycaps; the recorder already owns "what is this
 /// key", so emptying it lives there, named in its own prompt.
-export default function ShortcutsSettings({ onOpenIsland, reveal }: { onOpenIsland: () => void; reveal?: string }) {
+export default function ShortcutsSettings({ reveal }: { reveal?: string }) {
   const { pagesEnabled } = useFeatureFlags();
   const overrides = useShortcutOverrides();
   const [recording, setRecording] = useState<ShortcutId | null>(null);
@@ -204,7 +203,6 @@ export default function ShortcutsSettings({ onOpenIsland, reveal }: { onOpenIsla
     rows: SHORTCUTS.filter((s) => s.group === group && ((s.id !== "spaces.open" && s.id !== "page.new") || pagesEnabled) && matches(s.label, group)),
     digits: DIGIT_CHORDS.filter((c) => c.group === group && matches(c.label, group)),
   })).filter((g) => g.rows.length + g.digits.length > 0);
-  const islandShown = HAS_ISLAND && matches("Open Carbon Island", "Carbon Island");
 
   return (
     <div className="flex flex-col gap-5">
@@ -225,20 +223,7 @@ export default function ShortcutsSettings({ onOpenIsland, reveal }: { onOpenIsla
         aria-label="Search shortcuts"
         spellCheck={false}
       />
-      {islandShown && (
-        <p className="text-ui text-muted-foreground">
-          Carbon Island's open and screenshot keys are under{" "}
-          <button
-            type="button"
-            onClick={onOpenIsland}
-            className="cursor-pointer text-foreground underline-offset-4 hover:underline"
-          >
-            Island
-          </button>
-          .
-        </p>
-      )}
-      {shown.length === 0 && !islandShown && <p className="text-ui text-muted-foreground">No shortcut matches.</p>}
+      {shown.length === 0 && <p className="text-ui text-muted-foreground">No shortcut matches.</p>}
       {shown.map(({ group, rows, digits }) => (
         <section key={group} data-setting={group} className="settings-section">
           <h2>{group}</h2>

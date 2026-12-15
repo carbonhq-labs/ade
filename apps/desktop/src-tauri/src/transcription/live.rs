@@ -32,7 +32,7 @@ use super::engine::{run_whole, Engine};
 /// finds little unread, long enough that a feed is worth its call.
 const PULL_EVERY: Duration = Duration::from_millis(160);
 
-/// Unread audio at a stop or cut past which the stream is skipped for the batch
+/// Unread audio at a stop past which the stream is skipped for the batch
 /// run. Feeding runs at ~5x real time, so a backlog this size — a stop landing
 /// before the model had loaded — decodes slower streamed than in one run.
 const BACKLOG_SECS: usize = 2;
@@ -43,17 +43,15 @@ pub struct Heard {
     pub text: Result<String>,
 }
 
-enum Ask {
-    /// Close the stretch and start the next. No reply means the stretch is
-    /// thrown away rather than transcribed — a cut that caught only silence.
-    Cut { unpulled: Vec<f32>, reply: Option<oneshot::Sender<Heard>> },
-    Finish { unpulled: Vec<f32>, reply: oneshot::Sender<Heard> },
+struct Finish {
+    unpulled: Vec<f32>,
+    reply: oneshot::Sender<Heard>,
 }
 
 /// A recording's live decode. Dropping it abandons the stream and hands the
 /// model back.
 pub struct Live {
-    tx: mpsc::Sender<Ask>,
+    tx: mpsc::Sender<Finish>,
 }
 
 impl Live {
@@ -85,24 +83,14 @@ impl Live {
         Self { tx }
     }
 
-    /// Closes the stretch a cut just took. `transcribe` false throws it away.
-    ///
-    /// Sent now, answered later: the caller sends under the same lock its
-    /// take ran under, so a stop cannot reach the worker ahead of the cut.
-    pub fn cut(&self, unpulled: Vec<f32>, transcribe: bool) -> Pending {
-        let (reply, answer) = oneshot::channel();
-        let reply = transcribe.then_some(reply);
-        Pending(self.tx.send(Ask::Cut { unpulled, reply }).ok().map(|_| answer))
-    }
-
     /// Closes the recording.
     pub fn finish(self, unpulled: Vec<f32>) -> Pending {
         let (reply, answer) = oneshot::channel();
-        Pending(self.tx.send(Ask::Finish { unpulled, reply }).ok().map(|_| answer))
+        Pending(self.tx.send(Finish { unpulled, reply }).ok().map(|_| answer))
     }
 }
 
-/// The worker's answer to a cut or a stop, still on its way.
+/// The worker's answer to a stop, still on its way.
 pub struct Pending(Option<oneshot::Receiver<Heard>>);
 
 impl Pending {
@@ -116,62 +104,42 @@ impl Pending {
 fn decode(
     mut session: Session,
     tap: &Tap,
-    rx: &mpsc::Receiver<Ask>,
+    rx: &mpsc::Receiver<Finish>,
     model_id: &'static str,
 ) -> (Session, Option<(oneshot::Sender<Heard>, Heard)>) {
-    loop {
-        let mut stretch = Stretch::new(tap);
-        let mut stream = session.stream(&RunOptions::default(), &StreamOptions::default()).ok();
+    let mut stretch = Stretch::new(tap);
+    let mut stream = session.stream(&RunOptions::default(), &StreamOptions::default()).ok();
 
-        let ask = loop {
-            match rx.recv_timeout(PULL_EVERY) {
-                Ok(ask) => break ask,
-                Err(RecvTimeoutError::Timeout) => {
-                    let speech = stretch.push(&tap.pull());
-                    feed(&mut stream, &speech);
-                }
-                Err(RecvTimeoutError::Disconnected) => {
-                    drop(stream);
-                    return (session, None);
-                }
+    let Finish { unpulled, reply } = loop {
+        match rx.recv_timeout(PULL_EVERY) {
+            Ok(ask) => break ask,
+            Err(RecvTimeoutError::Timeout) => {
+                let speech = stretch.push(&tap.pull());
+                feed(&mut stream, &speech);
             }
-        };
-
-        let (unpulled, reply, last) = match ask {
-            Ask::Cut { unpulled, reply } => (unpulled, reply, false),
-            Ask::Finish { unpulled, reply } => (unpulled, Some(reply), true),
-        };
-
-        let heard = if reply.is_some() {
-            let behind = unpulled.len() / tap.channels.max(1) as usize > tap.rate as usize * BACKLOG_SECS;
-            if behind {
-                stream = None;
+            Err(RecvTimeoutError::Disconnected) => {
+                drop(stream);
+                return (session, None);
             }
-            let speech = stretch.close(&unpulled);
-            feed(&mut stream, &speech);
-            let streamed = stream.as_mut().and_then(|s| {
-                s.finalize().ok()?;
-                Some(s.text().full.trim().to_string()).filter(|t| !t.is_empty())
-            });
-            drop(stream);
-            let text = match streamed {
-                Some(text) => Ok(text),
-                None => run_whole(&mut session, stretch.heard),
-            };
-            Some(Heard { model_id, text })
-        } else {
-            drop(stream);
-            None
-        };
+        }
+    };
 
-        if last {
-            return (session, reply.zip(heard));
-        }
-        if let (Some(reply), Some(heard)) = (reply, heard) {
-            let _ = reply.send(heard);
-        }
-        tap.release();
+    let behind = unpulled.len() / tap.channels.max(1) as usize > tap.rate as usize * BACKLOG_SECS;
+    if behind {
+        stream = None;
     }
+    let speech = stretch.close(&unpulled);
+    feed(&mut stream, &speech);
+    let streamed = stream.as_mut().and_then(|s| {
+        s.finalize().ok()?;
+        Some(s.text().full.trim().to_string()).filter(|t| !t.is_empty())
+    });
+    drop(stream);
+    let text = match streamed {
+        Some(text) => Ok(text),
+        None => run_whole(&mut session, stretch.heard),
+    };
+    (session, Some((reply, Heard { model_id, text })))
 }
 
 /// Feeds speech to a live stream, giving it up on the first error — the

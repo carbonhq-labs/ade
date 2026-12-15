@@ -125,7 +125,7 @@ helper. [Cargo.toml](src-tauri/Cargo.toml) enables CEF on Windows, shares
 PNG support and scopes Unix and Mac dependencies to their targets.
 [Windows configuration](src-tauri/tauri.windows.conf.json) uses native
 window controls. [Hide to tray](src-tauri/src/windows_window.rs) keeps
-Island open. Quit exits the UI and leaves the server running.
+Carbon running. Quit exits the UI and leaves the server running.
 
 ### 2. Run the server, CLI and local tools
 
@@ -166,10 +166,6 @@ Island open. Quit exits the UI and leaves the server running.
   the [headless download table](src-tauri/src/headless/download.rs) and
   [recording encoder](src-tauri/src/recording.rs). Test DevTools, keyboard
   navigation, downloads, browser isolation and recovery from a failed download.
-- Build a Windows equivalent of the [Swift Island](../island/Island/).
-  Test the global shortcut over another app, edge placement, task switching,
-  transcript, permission cards, dictation, capture, annotation and sending
-  while the main window is closed. Cover multiple displays and mixed scaling.
 - Replace silent fallbacks for [file and image paste](src-tauri/src/attachments.rs),
   [notification clicks](src-tauri/src/notifications.rs), [fonts](src-tauri/src/fonts.rs),
   [opening editors](src-tauri/src/apps.rs) and [mute restoration](src-tauri/src/transcription/audio.rs).
