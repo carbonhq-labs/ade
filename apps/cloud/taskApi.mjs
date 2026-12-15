@@ -21,7 +21,7 @@ function message(data, reply) {
 
 export function taskApi(store, fleet, models, catalog, authSecret, split) {
   const { one, run, paid, atomic } = store;
-  const { manage, authenticate, byId } = apiKeys(store, models, catalog, split?.verify);
+  const { manage, authenticate, byId, desktop } = apiKeys(store, models, catalog, split?.verify);
   const events = apiEvents(store);
   const identity = hkdfSync("sha256", authSecret, "", "carbon/api-request/v1", 32);
 
@@ -29,6 +29,8 @@ export function taskApi(store, fleet, models, catalog, authSecret, split) {
     const m = await fleet.access(w.id, member, id, write);
     requireThat(m.project === key.project && ["task","atom"].includes(m.kind) &&
       !["deleted","deleting"].includes(m.state), unavailable, 403);
+    if (key.desktop) requireThat(m.kind === "task" && m.creator === member && m.audience === "private" &&
+      (!write || m.size === policy.size), unavailable, 403);
     if (write) {
       requireThat(m.harness === policy.harness && m.modelProvider === policy.modelProvider, unavailable, 403);
       requireThat(catalog.sizes.some(s => s.id === m.size && s.weight === m.weight && canRun(w.plan, s)),
@@ -98,16 +100,51 @@ export function taskApi(store, fleet, models, catalog, authSecret, split) {
     const { job } = claim;
     const reply = job.action === "reply";
     requireThat(reply ? uuid.test(job.machine) : job.action === "create" && job.machine === null, unavailable, 403);
-    const resolve = byId(job.keyId, reply ? "tasks:reply" : "tasks:create");
+    requireThat(!job.desktop || split.chats, unavailable, 403);
+    const resolve = job.desktop ? lock => desktop(job.workspace, job.member, job.desktop, lock)
+      : byId(job.keyId, reply ? "tasks:reply" : "tasks:create");
     const check = async lock => {
       const context = await resolve(lock);
-      requireThat(context.w.id === job.workspace && context.member === job.member && job.expires > now(), unavailable, 403);
+      requireThat(context.key.id === job.keyId && context.w.id === job.workspace && context.member === job.member &&
+        job.expires > now(), unavailable, 403);
       await split.validate(claim);
       return context;
     };
     const body = { requestId: job.requestId, prompt: job.prompt };
     if (job.delivery !== undefined) body.delivery = job.delivery;
     return write(check, job.machine ?? undefined, message(body, reply), claim);
+  }
+
+  async function enqueue(context, id, data, desktop) {
+    const { key, w, member } = context;
+    if (id) await target(context, id, true);
+    const job = await split.queue.enqueue({ ...data, workspace: w.id, member, keyId: key.id,
+      expires: Math.min(w.expires, key.expires), action: id ? "reply" : "create", machine: id ?? null, desktop });
+    if (job.taskId) await target(context, job.taskId);
+    return job;
+  }
+
+  async function desktopTask(action, workspace, member, session, body) {
+    requireThat(split?.chats, unavailable, 404);
+    const { workspace: _, project, id, size, consent, ...data } = body;
+    const reply = action === "reply";
+    requireThat(reply || action === "read" ? typeof id === "string" && uuid.test(id) : id === undefined, unavailable);
+    return atomic(async () => {
+      if (reply || action === "create") {
+        const input = message(data, reply);
+        const context = await desktop(workspace, member, { session, project, size, consent }, true);
+        return enqueue(context, id, input, { session, project, size, consent: context.policy.consent });
+      }
+      const { w, key } = await desktop(workspace, member, { session, project }, false, true);
+      if (action === "read") {
+        const m = await target({ w, member, key }, id);
+        return split.chats.read(m);
+      }
+      requireThat(action === "receipt" && typeof data.requestId === "string" && uuid.test(data.requestId), "Unknown request.", 404);
+      const result = await split.queue.lookup({ workspace, member, keyId: key.id, requestId: data.requestId });
+      if (result.taskId) await target({ w, member, key }, result.taskId);
+      return result;
+    });
   }
 
   async function handle(req, res, path, read, json) {
@@ -150,15 +187,7 @@ export function taskApi(store, fleet, models, catalog, authSecret, split) {
     const data = message(JSON.parse((await read(req, 100 * 1024)).toString("utf8")), !!id);
     try {
       if (split) {
-        const result = await atomic(async () => {
-          const context = await check(true);
-          const { key, w, member } = context;
-          if (id) await target(context, id, true);
-          const job = await split.queue.enqueue({ ...data, workspace: w.id, member, keyId: key.id,
-            expires: Math.min(w.expires, key.expires), action: id ? "reply" : "create", machine: id ?? null });
-          if (job.taskId) await target(context, job.taskId);
-          return job;
-        });
+        const result = await atomic(async () => enqueue(await check(true), id, data));
         return json(result, ["queued","claimed"].includes(result.state) ? 202 : 200);
       }
       const receipt = await write(check, id, data);
@@ -168,5 +197,5 @@ export function taskApi(store, fleet, models, catalog, authSecret, split) {
       throw new Refusal(502, "Delivery could not be confirmed. Retry only with the same requestId.");
     }
   }
-  return { handle, manage, execute, close: events.close };
+  return { handle, manage, execute, desktopTask, close: events.close };
 }

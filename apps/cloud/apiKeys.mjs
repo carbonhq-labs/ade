@@ -49,7 +49,7 @@ export function apiKeys(store, models, catalog, verify) {
     return p;
   }
 
-  async function approve(w, member, project, config) {
+  async function approve(w, member, project, config, changed = stale) {
     const { harness, modelProvider, size, consent } = config;
     requireThat(typeof harness === "string" && Object.hasOwn(catalog.agents, harness) &&
       catalog.agents[harness].includes(modelProvider), "Choose a supported agent.");
@@ -59,7 +59,7 @@ export function apiKeys(store, models, catalog, verify) {
     requireThat(versions[modelProvider] && consent?.model === versions[modelProvider] &&
       consent.github === (versions.github ?? null) && (!size || !project.repo || versions.github || catalog.local) &&
       consent.weight === (rate?.weight ?? null) && consent.setup === project.setup &&
-      consent.copy === project.copy && consent.branch === (project.branch ?? ""), stale, 409);
+      consent.copy === project.copy && consent.branch === (project.branch ?? ""), changed, 409);
     return { model: consent.model, github: consent.github, weight: consent.weight,
       setup: consent.setup, copy: consent.copy, branch: consent.branch };
   }
@@ -139,5 +139,19 @@ export function apiKeys(store, models, catalog, verify) {
       return { key, policy, w, member };
     };
   }
-  return { manage, authenticate, byId: (id, scope) => authorize("id", id, scope) };
+  async function desktop(workspace, member, { session, project, size, consent }, lock, readOnly = false) {
+    const w = await access(workspace, member, false, lock);
+    paid(w);
+    await verify(w, member);
+    const login = await one(`SELECT "expiresAt" FROM session WHERE id=? AND "userId"=?`, session, member);
+    const expires = login && Math.floor(new Date(login.expiresAt).getTime() / 1000);
+    requireThat(expires > now(), "This sign-in has ended.", 403);
+    const p = await projectFor(workspace, member, field(project, "project"));
+    const key = { id: "desktop:" + digest(JSON.stringify([workspace, member, project])), project, expires, desktop: true };
+    if (readOnly) return { w, member, key };
+    const policy = { harness: "claude_code", modelProvider: "anthropic", size: field(size, "size"), dailyLimit: 100 };
+    policy.consent = await approve(w, member, p, { ...policy, consent }, "The connection or project changed. Refresh before sending.");
+    return { w, member, policy, key };
+  }
+  return { manage, authenticate, desktop, byId: (id, scope) => authorize("id", id, scope) };
 }

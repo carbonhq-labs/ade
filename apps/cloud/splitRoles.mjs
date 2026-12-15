@@ -8,7 +8,7 @@ const common = {
   select: "cloud_mode split_manifest workspaces split_entitlements",
   insert: "workspace_log",
 };
-const tasks = "split_runtime members projects project_details project_copies grants machines usage task_events dispatch_lock dispatch_jobs";
+const tasks = "split_runtime members projects project_details project_copies grants machines usage task_events dispatch_lock dispatch_jobs split_chats";
 const policies = {
   api: {
     select: `${common.select} ${tasks} user session account api_keys member_details task_labels issue_sources
@@ -27,13 +27,13 @@ const policies = {
   worker: {
     select: `${common.select} ${tasks} provider_connections project_recipes project_config machine_leases machine_setup
       pending_prompts api_pins api_writes task_follows task_cursors`,
-    insert: `${common.insert} machines usage project_config machine_leases machine_setup pending_prompts api_pins api_writes
+    insert: `${common.insert} machines usage project_config machine_leases machine_setup pending_prompts api_pins api_writes split_chats
       task_events task_follows task_cursors task_notices dispatch_audit`,
-    update: "split_runtime machines machine_leases machine_setup pending_prompts task_cursors",
+    update: "split_runtime machines machine_leases machine_setup pending_prompts task_cursors split_chats",
     delete: `machine_leases machine_setup pending_prompts api_pins api_writes task_events task_follows task_cursors
       task_labels grants project_config machine_jobs task_delivery`,
     columns: {
-      select: { user: "id name emailVerified", api_keys: "id workspace member project scopes policy expires lastUsed",
+      select: { user: "id name emailVerified", session: "id userId expiresAt", api_keys: "id workspace member project scopes policy expires lastUsed",
         artifacts: "machine revision", task_labels: "resource", machine_jobs: "machine", task_delivery: "machine" },
       update: { workspaces: "split_guard", members: "split_guard", dispatch_lock: "split_guard", api_keys: "lastUsed",
         dispatch_jobs: "attempts state lease leaseUntil status task finished payload", usage: "end", api_writes: "accepted",

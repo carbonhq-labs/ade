@@ -438,7 +438,7 @@ function App() {
   }, [drafts, openDraftId]);
   const composerKey = selectedSessionId ?? (openDraftId ? draftKey(openDraftId) : null);
 
-  const { w: cloudTeam, overview: cloudOverview } = useCloudAccount();
+  const { w: cloudTeam, overview: cloudOverview } = useCloudAccount("tasks");
   const [cloudTaskId, selectCloudTask] = useState("");
   const cloudTask = !selectedSessionId && cloudTeam?.plan && cloudTeam.machines.find(m => m.id === cloudTaskId && m.kind === "task");
   useEffect(() => {
@@ -3967,7 +3967,7 @@ function App() {
   );
   const homeSidebar = (
     <Sidebar
-      cloudTasks={cloudTeam?.plan && (cloudTeam.feed || cloudTeam.machines.some(m => m.kind === "task")) ?
+      cloudTasks={cloudTeam?.plan && (cloudOverview?.privateTasks || cloudTeam.feed || cloudTeam.machines.some(m => m.kind === "task")) ?
         <CloudTaskRows w={cloudTeam} search={search} selected={cloudTaskId} /> : null}
       items={searchedSessions}
       search={search}

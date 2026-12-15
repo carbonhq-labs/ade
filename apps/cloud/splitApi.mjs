@@ -72,16 +72,17 @@ export async function hostedApi(config) {
         return json({});
       }
       if (path === "/api/auth/sign-in/email" || path === "/api/auth/sign-out") return await handleAuth(req, res);
-      const data = async () => {
+      const data = async (limit = 16384) => {
         requireThat(/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? ""), "Send JSON.", 415);
-        return JSON.parse((await read(req, 16384)).toString("utf8"));
+        return JSON.parse((await read(req, limit)).toString("utf8"));
       };
       if (path === "/onboarding/start" || path === "/onboarding/finish") {
         return json(await enroll(path.slice("/onboarding/".length), await data()));
       }
       const action = path.slice(1);
+      const task = app.chats && /^desktop\/(create|reply|receipt|read)$/.exec(action);
       const handoff = app.checkout && ["checkout","portal"].includes(action);
-      requireThat(handoff || ["overview","apiKeyCreate","apiKeyList","apiKeyRevoke","onboarding/workspace"].includes(action), "Unknown route.", 404);
+      requireThat(task || handoff || ["overview","apiKeyCreate","apiKeyList","apiKeyRevoke","onboarding/workspace"].includes(action), "Unknown route.", 404);
       const session = await auth.api.getSession({ headers: new Headers({ authorization: req.headers.authorization ?? "" }) });
       requireThat(session?.user, "Sign in again.", 401);
       const { id, name, email } = session.user;
@@ -103,10 +104,18 @@ export async function hostedApi(config) {
           }
         }
         const versions = await models.versions(id);
-        return json({ ...catalog, user: { id, name, email }, workspaces, versions, connections: Object.keys(versions), providers: [] });
+        return json({ ...catalog, privateTasks: !!app.chats, user: { id, name, email }, workspaces, versions, connections: Object.keys(versions), providers: [] });
       }
-      const body = await data();
+      const body = await data(task ? 100 * 1024 : undefined);
       const workspace = field(body?.workspace, "workspace");
+      if (task) {
+        const result = await api.desktopTask(task[1], workspace, id, session.session.id, body);
+        if (task[1] === "receipt" && ["queued","claimed"].includes(result.state)) {
+          result.workerOnline = (await store.one("SELECT expires FROM split_runtime WHERE id=1")).expires > Date.now() / 1000;
+        }
+        const pending = task[1] !== "receipt" && ["queued","claimed"].includes(result.state);
+        return json(result, pending ? 202 : 200);
+      }
       if (handoff) return json(await app.checkout.issue(action, workspace, id, body.plan));
       const result = await api.manage(action, workspace, id, body);
       await recordActivity(store, action, id, { workspace });

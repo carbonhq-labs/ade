@@ -5,7 +5,11 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
+import { connections } from "./connections.mjs";
 import { fixturePolar } from "./fixture-polar.mjs";
+import { local } from "./local.mjs";
+import { now } from "./plans.mjs";
+import { privateWorker } from "./splitWorker.mjs";
 import { hostedApi } from "./splitApi.mjs";
 import { deployment } from "./splitDeployment.mjs";
 import { billingService } from "./splitProviders.mjs";
@@ -78,7 +82,21 @@ export async function desktopFixture({ desktopOrigin, mail, port = 0 }) {
   }
 }
 
+export async function prepareTasks(fixture) {
+  const { store, encryptionSecret } = fixture;
+  const models = await connections(store, encryptionSecret);
+  const rows = await store.all(`SELECT id,owner FROM workspaces WHERE plan IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM projects WHERE workspace=workspaces.id)`);
+  for (const { id, owner } of rows) await store.atomic(async () => {
+    const project = randomUUID();
+    await store.run("INSERT INTO projects VALUES(?,?,?,'','private')", project, id, owner);
+    await store.run("INSERT INTO project_details VALUES(?,'Sandbox project','','small','',0,?)", project, now());
+    if (!await models.read(owner, "anthropic")) await models.save(owner, "anthropic", "sk-ant-api-" + secret());
+  });
+}
+
 if (import.meta.main) {
+  if (process.env.BOAT_API_KEY) throw new Error("Remove live credentials before running this fixture.");
   process.umask(0o077);
   const dir = await mkdtemp(join(tmpdir(), "carbon-test-mail-"));
   try {
@@ -87,11 +105,25 @@ if (import.meta.main) {
     const mailbox = join(dir, "latest");
     const fixture = await desktopFixture({ desktopOrigin, port,
       mail: ({ code }) => writeFile(mailbox, code, { mode: 0o600 }) });
-    console.log(`Test API: ${fixture.url}\nPrivate test mailbox: ${mailbox}\nPress Ctrl+C to remove the fixture.`);
-    await new Promise(resolve => {
-      process.once("SIGINT", resolve);
-      process.once("SIGTERM", resolve);
-    });
-    await fixture.close();
+    let worker, driver, timer, preparing;
+    try {
+      driver = await local();
+      worker = await privateWorker(fixture.workerConfig, driver);
+      timer = setInterval(() => {
+        preparing ??= prepareTasks(fixture).catch(() => console.error("Could not prepare the test project."))
+          .finally(() => { preparing = null; });
+      }, 1000);
+      console.log(`Test API: ${fixture.url}\nPrivate test mailbox: ${mailbox}\nPress Ctrl+C to remove the fixture.`);
+      await new Promise(resolve => {
+        process.once("SIGINT", resolve);
+        process.once("SIGTERM", resolve);
+        worker.failed.then(resolve);
+      });
+    } finally {
+      clearInterval(timer);
+      await preparing;
+      try { await (worker ?? driver)?.close(); }
+      finally { await fixture.close(); }
+    }
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
