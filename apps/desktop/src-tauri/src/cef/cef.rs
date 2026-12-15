@@ -785,7 +785,7 @@ fn tabs_of(session: &str) -> Vec<TabInfo> {
         .iter()
         .filter(|t| t.session == session)
         .map(|t| TabInfo {
-            busy: t.closing || t.loading || t.waking || t.opener.is_some(),
+            busy: t.closing || t.loading || t.waking || (t.discarded && t.browser.is_some()),
             id: t.id,
             url: t.url.clone(),
             title: t.title.clone(),
@@ -799,6 +799,23 @@ fn tabs_of(session: &str) -> Vec<TabInfo> {
             background: t.background.clone(),
         })
         .collect()
+}
+
+/// Both pages must survive while a popup can still post a result to its opener.
+fn popup_pairs(tabs: impl Iterator<Item = (i32, Option<i32>)>) -> HashSet<i32> {
+    let by_id: HashMap<_, _> = tabs.collect();
+    by_id.iter()
+        .filter_map(|(&id, &opener)| Some((id, opener?)))
+        .filter(|(_, opener)| by_id.contains_key(opener))
+        .flat_map(|(id, opener)| [id, opener])
+        .collect()
+}
+
+fn reusable_tabs(session: &str) -> Vec<TabInfo> {
+    let mut tabs = tabs_of(session);
+    let paired = popup_pairs(TABS.lock().unwrap().iter().filter(|t| t.session == session).map(|t| (t.id, t.opener)));
+    tabs.retain(|t| !paired.contains(&t.id) && !annotate::active(t.id) && !downloads::active(t.id));
+    tabs
 }
 
 /// Tells the frontend a session's tabs changed. Every change goes through
@@ -1217,27 +1234,39 @@ fn is_ghost(id: i32) -> bool {
 /// the same id. Its history and page state are gone, as in Chrome. Main
 /// thread; a no-op on any other tab.
 fn wake(id: i32) {
-    let target = {
+    if is_ghost(id) {
+        let _ = wake_at(id, None);
+    }
+}
+
+/// Reuse the discarded slot without loading a stale URL before an explicit navigation.
+fn wake_at(id: i32, destination: Option<&str>) -> Result<i32, String> {
+    let (session, previous) = {
         let mut tabs = TABS.lock().unwrap();
-        let Some(t) = tabs.iter_mut().find(|t| t.id == id && t.discarded && t.browser.is_none()) else { return };
+        let t = tabs.iter_mut().find(|t| t.id == id && t.discarded && t.browser.is_none() && !t.closing)
+            .ok_or("tab is not discarded")?;
         t.discarded = false;
         t.waking = true;
         t.loading = true;
         t.seen = Instant::now();
         (t.session.clone(), t.url.clone())
     };
-    let (session, url) = target;
-    let url = if url.is_empty() { "about:blank".to_string() } else { url };
-    if let Err(e) = create_tab(&session, &url, false, Some(id)) {
+    let url = destination.unwrap_or(&previous);
+    let url = if url.is_empty() { "about:blank" } else { url };
+    if let Err(e) = create_tab(&session, url, false, Some(id)) {
         update_tab(id, |t| {
             t.discarded = true;
             t.waking = false;
             t.loading = false;
-            t.error = Some(e);
+            t.error = Some(e.clone());
         });
-        return;
+        return Err(e);
     }
-    publish(&session);
+    update_tab(id, |t| {
+        t.url = url.to_string();
+        t.error = None;
+    });
+    Ok(id)
 }
 
 /// Discards every tab not seen for `DISCARD_AFTER`: its browser is closed
@@ -1255,14 +1284,11 @@ fn sweep() {
     }
     let candidates: Vec<(i32, String)> = {
         let tabs = TABS.lock().unwrap();
-        // A pair is live while both halves are: a popup outliving its opener
-        // is an ordinary tab, and an opener outliving its popup too.
-        let ids: HashSet<i32> = tabs.iter().map(|t| t.id).collect();
-        let openers: HashSet<i32> = tabs.iter().filter_map(|t| t.opener).collect();
+        let paired = popup_pairs(tabs.iter().map(|t| (t.id, t.opener)));
         tabs.iter()
             .filter(|t| t.browser.is_some() && !t.discarded && !t.loading && !t.closing)
             .filter(|t| t.seen.elapsed() >= DISCARD_AFTER)
-            .filter(|t| t.opener.map_or(true, |o| !ids.contains(&o)) && !openers.contains(&t.id))
+            .filter(|t| !paired.contains(&t.id))
             .map(|t| (t.id, t.session.clone()))
             .collect()
     };
@@ -2210,8 +2236,8 @@ async fn awake(tab: i32) -> Result<(), String> {
     automation::wait_loaded(tab).await
 }
 
-async fn open_url(session: &str, url: String, tab: Option<i32>, activate: bool) -> Result<i32, String> {
-    let id = load(session.to_string(), url, LoadTarget::Agent(tab), activate)?;
+async fn open_url(session: &str, url: String, target: automation::OpenTarget) -> Result<i32, String> {
+    let id = load(session.to_string(), url, LoadTarget::Agent(target), target == automation::OpenTarget::New)?;
     // Another tab can arrive first if the reader opens one at the same time.
     let start = Instant::now();
     while session_of(id).is_none() {
@@ -2430,7 +2456,7 @@ pub(super) fn browser_open(session_id: String, url: String, new_tab: bool, backg
 
 enum LoadTarget {
     Reader(Option<i32>),
-    Agent(Option<i32>),
+    Agent(automation::OpenTarget),
 }
 
 /// Loads `url` in `tab`, or in a new tab where that is `None` or has no
@@ -2439,12 +2465,19 @@ enum LoadTarget {
 fn load(session_id: String, url: String, target: LoadTarget, activate: bool) -> Result<i32, String> {
     let (tx, rx) = mpsc::channel();
     on_main(move || {
-        // A discarded tab can become the reader's selection while it wakes.
         let tab = match target {
             LoadTarget::Reader(tab) => tab,
-            LoadTarget::Agent(tab) => tab.filter(|&id| {
-                active_id(&session_id) != Some(id) && !annotate::active(id) && !downloads::active(id)
-            }),
+            LoadTarget::Agent(target) => match target.choose(&session_id, &url) {
+                Ok(Some(id)) if is_ghost(id) => {
+                    let _ = tx.send(wake_at(id, Some(&url)));
+                    return;
+                }
+                Ok(tab) => tab,
+                Err(error) => {
+                    let _ = tx.send(Err(error));
+                    return;
+                }
+            },
         };
         if let Some((id, frame)) = tab.and_then(|id| Some((id, browser_of(id)?.main_frame()?))) {
             frame.load_url(Some(&CefString::from(url.as_str())));
@@ -2538,7 +2571,14 @@ fn move_among<T>(v: &mut Vec<T>, from: usize, to: usize, mine: impl Fn(&T) -> bo
 
 #[cfg(test)]
 mod tests {
-    use super::move_among;
+    use super::{move_among, popup_pairs, HashSet};
+
+    #[test]
+    fn popup_and_opener_are_reserved_only_while_both_are_open() {
+        let tabs = [(1, None), (2, Some(1)), (3, Some(4)), (5, None)];
+        assert_eq!(popup_pairs(tabs.into_iter()), HashSet::from([1, 2]));
+        assert!(popup_pairs([(1, None), (3, Some(4))].into_iter()).is_empty());
+    }
 
     #[test]
     fn moves_within_one_session_only() {

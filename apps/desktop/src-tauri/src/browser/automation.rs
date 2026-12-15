@@ -17,7 +17,7 @@
 
 use super::{
     activate_tab, active_id, awake, browser_dir, close_tab, cover, emit, nav, open_url, reader_tab, relayout,
-    reveal_for_input, send_cdp, set_zoom, tab_state, tabs_of, touch, uncover, TabInfo,
+    reusable_tabs, reveal_for_input, send_cdp, set_zoom, tab_state, tabs_of, touch, uncover, TabInfo,
 };
 use base64::Engine;
 use carbon_proto::{BrowserAction, Get, Is, Locator};
@@ -558,6 +558,33 @@ fn idle_tab(tabs: &[TabInfo], selected: Option<i32>, url: &str, allow_blank: boo
         .map(|(_, _, id)| id)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum OpenTarget {
+    Reuse,
+    New,
+    Recover,
+}
+
+impl OpenTarget {
+    /// CEF chooses on the main thread so the reader cannot select the tab between the check and navigation.
+    pub(super) fn choose(self, session: &str, url: &str) -> Result<Option<i32>, String> {
+        if self != Self::Reuse {
+            return Ok(None);
+        }
+        let mut tabs = reusable_tabs(session);
+        let recorded = RECORDING.lock().unwrap().get(session).filter(|r| !r.closed).map(|r| r.tab);
+        let filming = recorded.filter(|&id| driven_id(session) == Some(id));
+        if filming.is_none() {
+            tabs.retain(|t| Some(t.id) != recorded);
+        }
+        let target = idle_tab(&tabs, reader_tab(session), url, true);
+        if filming.is_some() && target != filming {
+            return Err("Opening this page would leave the recorded tab. Run `carbon browser record stop` first.".into());
+        }
+        Ok(target)
+    }
+}
+
 /// Recover a closed page on the same origin without taking over the reader's selection.
 async fn resolve(session: &str) -> Result<(), String> {
     if current(session).is_some() {
@@ -566,11 +593,11 @@ async fn resolve(session: &str) -> Result<(), String> {
     let Some(url) = DRIVEN.lock().unwrap().get(session).filter(|d| !d.closed).map(|d| d.url.clone()) else {
         return Ok(());
     };
-    let tabs = tabs_of(session);
+    let tabs = reusable_tabs(session);
     let tab = match idle_tab(&tabs, reader_tab(session), &url, false) {
         Some(id) => id,
         None if web_url(&url).is_ok() => {
-            let tab = open_url(session, url, None, false).await?;
+            let tab = open_url(session, url, OpenTarget::Recover).await?;
             wait_loaded(tab).await?;
             tab
         }
@@ -687,7 +714,7 @@ async fn set_checked(tab: i32, at: &Locator, on: bool) -> Result<(), String> {
 pub async fn run(session: &str, action: BrowserAction, frame: bool) -> Answer {
     // Listing tabs must not claim the reader's selection.
     if matches!(action, BrowserAction::Tabs) {
-        return perform(session, action, None).await;
+        return perform(session, action).await;
     }
     let input = matches!(
         action,
@@ -729,9 +756,9 @@ pub async fn run(session: &str, action: BrowserAction, frame: bool) -> Answer {
             | BrowserAction::TabClose { .. }
             | BrowserAction::Close
     );
-    let tab = if let BrowserAction::Open { url } = &action {
-        web_url(url)?;
-        idle_tab(&tabs_of(session), reader_tab(session), url, true)
+    // Open recreates discarded tabs directly at the requested URL.
+    let tab = if matches!(action, BrowserAction::Open { .. }) {
+        None
     } else {
         if wakes {
             resolve(session).await?;
@@ -755,7 +782,7 @@ pub async fn run(session: &str, action: BrowserAction, frame: bool) -> Answer {
     let run = NEXT_RUN.fetch_add(1, AtomicOrdering::Relaxed);
     RUN.scope(run, async {
         emit_driven(session, tab, verb.as_deref());
-        let mut answer = perform(session, action, tab).await;
+        let mut answer = perform(session, action).await;
         if input {
             let _ = relayout();
         }
@@ -869,16 +896,15 @@ pub fn driving(session: &str) -> bool {
     DRIVING.lock().unwrap().iter().any(|s| s == session)
 }
 
-async fn perform(session: &str, action: BrowserAction, target: Option<i32>) -> Answer {
+async fn perform(session: &str, action: BrowserAction) -> Answer {
     let ok = |text: String| Ok((text, json!({ "ok": true })));
     let clear = matches!(action, BrowserAction::Fill { .. });
     match action {
         BrowserAction::Open { url } => {
-            let tab = open_url(session, url, target, false).await?;
-            if Some(tab) != target {
-                drive(session, tab);
-                emit_driven(session, Some(tab), Some("open"));
-            }
+            web_url(&url)?;
+            let tab = open_url(session, url, OpenTarget::Reuse).await?;
+            drive(session, tab);
+            emit_driven(session, Some(tab), Some("open"));
             wait_loaded(tab).await?;
             Ok(page(tab))
         }
@@ -924,7 +950,7 @@ async fn perform(session: &str, action: BrowserAction, target: Option<i32>) -> A
         BrowserAction::TabNew { url } => {
             let url = url.unwrap_or_else(|| "about:blank".into());
             web_url(&url)?;
-            let tab = open_url(session, url, None, true).await?;
+            let tab = open_url(session, url, OpenTarget::New).await?;
             drive(session, tab);
             // Marked before it loads: `run` marked the tab it was opened from.
             emit_driven(session, Some(tab), Some("tab_new"));
