@@ -114,6 +114,31 @@ At [Boat's published rates](https://docs.boat.dev/pricing), a 4 GB machine costs
 
 `pnpm test` includes a simulated 75-minute build, interrupted renewals, concurrent budget exhaustion, sleep and wake. The Boat tests run local command wrappers with a fake CLI transport. The chat tests use a real local `carbon-serve` with a fixture agent. None of these tests starts a paid VM or measures live Boat costs.
 
+## Inspect a machine and continue work elsewhere
+
+Open **Machine** on a running private-service project task or Atom. **Overview** shows setup logs, test commands, job output and exit codes. **Inspect** lets the creator browse visible text files in the primary checkout, see changes against HEAD, or attach to one interactive Bash terminal. Switching tabs detaches without closing the shell. The guest helper keeps 64 KiB of scrollback and closes after 15 minutes without a client. Normal sleep still applies. Use Jobs for unattended commands. The terminal runs as the machine user, not in a second sandbox. Don’t type credentials. Neither the simulated demo nor the hosted collaboration preview offers these tools.
+
+**Previews → Browser** takes a fresh Chromium screenshot of a local port and path. **Desktop** captures the existing X11 display. These are owner-only stills, not provider stream URLs. The guest needs a sandbox-capable Chrome or Chromium for the browser, or X11 with ffmpeg, scrot or ImageMagick for the desktop. Large images need ffmpeg.
+
+### Private preview links
+
+Leave `CARBON_PREVIEW_DOMAIN` unset to disable links. To enable them on a private test network:
+
+1. Use a dedicated wildcard HTTPS domain on a **different registrable domain** from Carbon and other trusted apps. For `*.apps.example.test`, set `CARBON_PREVIEW_DOMAIN=apps.example.test`. No scheme or wildcard in the setting.
+2. Terminate TLS at the private reverse proxy. Forward only those wildcard hosts to `127.0.0.1:4720` (`CARBON_PREVIEW_PORT` overrides it). Preserve the original Host without a port. Never route preview requests to the API, trust this origin for sign-in, log cookies or request bodies, or cache responses.
+3. Start an HTTP app on an IPv4 port from 1024 to 65535, excluding 7317 and 7412. **Create link** starts private. **Share** allows people who also have machine and project access to use the application, including writes. Never share admin, debug or credential-bearing services. **Make private** ends browser grants; **Revoke** retires the link without stopping the server.
+
+The stable URL alone grants nothing. Choose **Open** in Carbon to authorize a browser for up to 30 minutes via a one-use code. A service restart requires opening again. Each request checks the session, membership, project and task grants, preview and running lease. Requests keep the VM awake at normal rates. Resume in Carbon, then reload the same URL. A missing server restarts on wake if the pinned setup has a startup command with that port. Restart ad hoc commands yourself. The relay uses Boat loopback forwarding, not a public Boat host. Limits: eight links per machine, HTTP only, 1 MiB request, 8 MiB response, 15 seconds. No application cookies, authorization headers, service workers, WebSockets or streaming.
+
+### Handoff
+
+Both ends need an updated `carbon-serve`. Open **Machine → Handoff** on your idle private task. Use the same GitHub repository, agent and exact HEAD commit. Review the before/after files and conversation for credentials, then confirm. Carbon copies settled user and assistant messages, not tools, permissions, attachments or processes. The new session starts in manual permission mode. Handoff is unavailable for pi because it cannot enforce that mode. The source stays intact.
+
+- **Cloud to local** creates an isolated worktree in the attached local project. It never resets your current checkout.
+- **Local to Cloud** uses the existing task’s clean primary checkout. Save or move any conflicting destination work first. The old conversation remains read-only under **Previous Cloud conversations → Load older messages**. A restore pauses automatic publishing and retires preview links. It does not run worktree setup on the primary checkout. If the connection drops, reopen the task. Carbon checks the reserved session ID on the machine before allowing further writes or sharing. It does not apply the checkpoint twice. If the guest itself died mid-write and cannot confirm the outcome, access stays blocked pending inspection.
+
+This is a manual checkpoint of the primary repository, not continuous sync. Staged and unstaged edits travel as working files, along with nonignored untracked files and deletions. Push commits separately. Up to 100 regular text files, 200 KiB including originals and patch, and 2 MiB of dialogue. Hidden paths, symlinks, executables and suspected secrets block the transfer. Detection is not proof of safety. Use LF checkouts without Git content filters. If Git changes the bytes on checkout, commit and push those changes instead.
+
 ## Sharing and setup
 
 - New local tasks start private. Access can publish a read-only transcript with messages, tool inputs and tool outputs. These may contain sensitive text. Files, model reasoning and remote control stay local. The desktop syncs while connected. Stop sharing in Machines removes the Cloud copy.
@@ -146,6 +171,8 @@ Only private, compatible machines restore a cache. No uploaded folders, lazy che
 | [Projects](https://docs.capy.ai/projects) | `recipes.test.mjs` and desktop fixtures: multiple checkouts, file sync, history and rollback | On-demand selection is at launch; no live checkout picker inside a running task. |
 | [Environment](https://docs.capy.ai/environment) | Live Boat small machine: initialization, scoped variable, TCP readiness, supervised command and disk persistence over stop/resume. Local fixtures: separate disk restore, changed source and lockfiles, activation, failure, leases and invalidation. | Saved snapshot restore still needs live verification on an eligible account. Hourly invalidation, explicit rebuild. No separate child VM launcher yet. |
 | [Secrets](https://docs.capy.ai/secrets) | Two-user tests cover precedence, expiry and review isolation. | Variable edits interrupt the machine instead of hot-patching live processes. No cloud-provider credential broker. |
+| [Machines](https://docs.capy.ai/machines) · 2026-12-15 | Local PTY, real loopback HTTP, X11 capture, two-user revocation, mocked Boat wake and terminal recovery. | Private HTTP links require wildcard TLS. No live Boat or external TLS verification for these tools. |
+| [Device moves](https://docs.capy.ai/desktop) · 2026-12-15 | `handoff.test.mjs` moves edits and dialogue between two real local servers, refuses a conflict and preserves a dirty checkout. | Manual, online, primary repo only. No offline checkpoint or transfer of local commits. |
 | Deployment | Demo saves recipes without executing them. Hosted preview blocks compute. Private worker uses Boat. | Production activation remains separate. Run the preview migration before deploying. |
 
 After explicit billing approval only, run `node check-setup-boat.mjs --bill-boat` from `apps/cloud` with the CLI signed in. This creates two disposable small machines sequentially with 600-second TTLs and one temporary saved snapshot. It checks a generated disk marker and a loopback service without a model key or customer repository. Check the printed labels, snapshot name and provider usage after any interruption.

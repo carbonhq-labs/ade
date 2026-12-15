@@ -104,7 +104,7 @@ def blob(sha):
         fail("path")
     return base64.b64encode(data).decode()
 try:
-    os.chdir(os.path.expanduser("~/project"))
+    os.fchdir(os.open(os.path.expanduser("~/project"), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
     with tempfile.TemporaryDirectory() as tmp:
         os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
         os.environ["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = git("rev-parse", "--path-format=absolute", "--git-path", "objects").decode().strip()

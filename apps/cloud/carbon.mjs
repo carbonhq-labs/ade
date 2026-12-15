@@ -23,6 +23,11 @@ export function rpc({ port, token }, cmd, args = {}) {
           socket.onclose = null;
           resolve(reply.ok);
           done();
+        } else if (reply.err && ["managed_capture", "managed_restore", "managed_install"].includes(cmd)) {
+          const error = new Refusal(409, "Checkpoint refused. Use the same commit and LF checkouts without Git filters. Check for local edits, sensitive files or an outdated Carbon server.");
+          if (cmd === "managed_install") error.restoreRefused = true;
+          reject(error);
+          done();
         } else if (reply.err) fail();
       } catch { fail(); }
     };
@@ -145,15 +150,14 @@ export async function control(conn, machine, task, data) {
   return transcript(conn, machine, target, sessions);
 }
 
-async function transcript(conn, machine, target, sessions) {
-  const tasks = sessions.filter(s => s.parentSessionId === machine.session)
-    .map(({ sessionId, title }) => ({ id: sessionId, title }));
-  const [snapshot, { asks, queued }] = await Promise.all([
-    rpc(conn, "get_session_by_id", { sessionId: target.sessionId, turns: 30 }),
-    liveState(conn, [target]),
-  ]);
-  requireThat(snapshot?.sessionId === target.sessionId, "Session unavailable.", 409);
-  const events = snapshot.events.filter(e => e.sessionId === target.sessionId);
+const validCursor = value => Number.isSafeInteger(value) && value > 0;
+
+async function messagePage(conn, machine, sessionId, before) {
+  const snapshot = await rpc(conn, before === undefined ? "get_session_by_id" : "get_session_page",
+    { sessionId, turns: 30, before });
+  requireThat(Array.isArray(snapshot?.events) && (snapshot.sessionId === sessionId ||
+    (before !== undefined && snapshot.sessionId === undefined)), "Session unavailable.", 409);
+  const events = snapshot.events.filter(e => e.sessionId === sessionId);
   const messages = events.flatMap(({ payload }) => {
     if (machine.kind === "atom" && payload.type === "user_message" &&
         payload.text.startsWith("Read ATOM.md and AGENTS.md in your folder.")) return [];
@@ -169,6 +173,25 @@ async function transcript(conn, machine, target, sessions) {
     }
     return [];
   });
+  return { events, messages, status: snapshot.status, olderBefore: snapshot.olderBefore ?? null };
+}
+
+export async function history(conn, machine, before) {
+  requireThat(conn && machine.session, "Session unavailable.", 409);
+  requireThat(before === undefined || validCursor(before), "Check the conversation cursor.");
+  const { messages, olderBefore } = await messagePage(conn, machine, machine.session, before);
+  requireThat(olderBefore === null || (validCursor(olderBefore) && (before === undefined || olderBefore < before)),
+    "Invalid conversation cursor from Carbon.", 502);
+  return { messages, olderBefore };
+}
+
+async function transcript(conn, machine, target, sessions) {
+  const tasks = sessions.filter(s => s.parentSessionId === machine.session)
+    .map(({ sessionId, title }) => ({ id: sessionId, title }));
+  const [{ events, messages, status }, { asks, queued }] = await Promise.all([
+    messagePage(conn, machine, target.sessionId),
+    liveState(conn, [target]),
+  ]);
   const outcomes = {};
   let run;
   for (const { payload } of events) {
@@ -179,6 +202,6 @@ async function transcript(conn, machine, target, sessions) {
     }
   }
   const last = events.findLast(e => e.payload.type === "turn_completed")?.payload;
-  return { tasks, messages, outcomes, lastTurn: last?.authFailed ? "error" : last?.status,
-    working: snapshot.status === "in_progress" || queued.length > 0, queued, asks };
+  return { session: target.sessionId, tasks, messages, outcomes, lastTurn: last?.authFailed ? "error" : last?.status,
+    working: status === "in_progress" || queued.length > 0, queued, asks };
 }

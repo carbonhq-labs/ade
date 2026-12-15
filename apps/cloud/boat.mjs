@@ -14,6 +14,9 @@ import { requireThat, Refusal, sizes } from "./plans.mjs";
 import { captureChanges } from "./taskChanges.mjs";
 import { boatSetup, checkout } from "./boatSetup.mjs";
 import { launchAgent } from "./boatSetupGuest.mjs";
+import { inspect } from "./inspection.mjs";
+import { screen } from "./screens.mjs";
+import { portRelay } from "./portRelay.mjs";
 
 export { checkout };
 
@@ -84,11 +87,13 @@ function processId(pid) {
 
 export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = carbon) {
   const connections = new Map();
+  const ports = portRelay(openTunnel, availablePort);
   function taskVM(m) {
     requireThat(m.kind === "task" && /^bx_[\w]+$/.test(m.provider), "Resume this Cloud task first.", 409);
     return m.provider;
   }
   function disconnect(id) {
+    ports.disconnect(id);
     const conn = connections.get(id);
     conn?.gateway.close();
     conn?.incoming?.kill();
@@ -170,7 +175,23 @@ export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = c
       await m.beforeResume?.();
       const raw = await boat("exec", vm, "--json", "--", "python3", "-c", probeServer);
       const state = JSON.parse(raw).stdout.trim();
-      if (state === "warm" && !config?.reload) return connect(m, vm, credential, deadline);
+      if (state === "warm" && !config?.reload) {
+        if (config?.restartPorts?.length) {
+          const probe = `import socket, sys, json
+def missing(port):
+    with socket.socket() as s:
+        s.settimeout(1)
+        return s.connect_ex(("127.0.0.1", int(port))) != 0
+print(json.dumps([int(p) for p in sys.argv[1:] if missing(p)]))`;
+          const result = await boat("exec", vm, "--json", "--", "python3", "-I", "-c", probe, ...config.restartPorts.map(String));
+          const missing = JSON.parse(JSON.parse(result).stdout);
+          const restart = config.restartPorts.filter(port => missing.includes(port));
+          if (restart.length) await boatSetup(boat, vm, m, {
+            upload: (...args) => upload(boat, vm, ...args), checkpoint, deadline: () => deadline,
+          }).startup(restart);
+        }
+        return connect(m, vm, credential, deadline);
+      }
       requireThat(state === "cold" || state === "warm", "Couldn’t check the machine.", 502);
     }
     if (config) {
@@ -228,6 +249,17 @@ export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = c
   }
   return {
     start, stop, reconnect, connected, providerInfo, requiresModel: true, verify: verifyProvider, setup: true,
+    inspect: (m, data) => ["desktop", "browser"].includes(data.op)
+      ? screen(boat, machineId(m), data) : inspect(boat, machineId(m), data),
+    previewPort: (m, port) => ports.port(m, port),
+    capture: m => api.rpc(connections.get(m.id), "managed_capture", { sessionId: m.session }),
+    async restore(m, checkpoint, operation) {
+      const session = await api.rpc(connections.get(m.id), "managed_install", { cwd: home + "/project", checkpoint, operation });
+      requireThat(session === operation, "Couldn’t confirm the handoff.", 502);
+      return session;
+    },
+    outcome: async (m, operation) => api.rpc(connections.get(m.id), "managed_outcome", { operation }),
+    history: (m, before) => api.history(connections.get(m.id), m, before),
     checkSnapshots: async () => (await availableFleet(boat)).savedSnapshots,
     async removeSnapshot(name) {
       requireThat(typeof name === "string" && /^[a-z0-9][a-z0-9_-]*$/i.test(name), "Invalid snapshot name.");
@@ -281,6 +313,6 @@ export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = c
     pulse: m => api.pulse(connections.get(m.id), m),
     chat: (m, prompt, task, delivery) => api.chat(connections.get(m.id), m, prompt, task, delivery),
     control: (m, task, data) => api.control(connections.get(m.id), m, task, data),
-    close() { for (const id of connections.keys()) disconnect(id); },
+    close() { ports.disconnect(); for (const id of connections.keys()) disconnect(id); },
   };
 }

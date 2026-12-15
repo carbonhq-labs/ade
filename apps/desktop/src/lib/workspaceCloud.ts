@@ -34,6 +34,7 @@ export type Job = {
 export type PendingPrompt = { id: string; text: string; state: "queued" | "uncertain" | "interrupted" };
 export type Provider = "anthropic" | "openai" | "xai" | "mistral" | "vercel" | "github";
 export type Catalog = {
+  inspection?: boolean; portPreviews?: boolean; handoff?: boolean;
   preview?: boolean; compute?: boolean; publishing?: boolean; lifecycle?: boolean; jobs?: boolean;
   projectSetup?: boolean; setupBuilds?: boolean;
   agents: Record<string, Provider[]>;

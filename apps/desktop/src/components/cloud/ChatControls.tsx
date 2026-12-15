@@ -11,17 +11,20 @@ export type Control =
   | { op: "permission"; requestId: string; optionId: string }
   | { op: "answer"; requestId: string; answers: Record<string, string> };
 
-export function usePresence(log: RefObject<HTMLDivElement | null>, workspace: string, id: string, enabled: boolean) {
+export function usePresence(log: RefObject<HTMLDivElement | null>, workspace: string, id: string, enabled: boolean, justActive = false) {
   useEffect(() => {
     const pane = log.current;
     if (!enabled || !pane) return;
     let timer: number;
+    let last = justActive ? Date.now() : -Infinity;
     function sync() {
       clearInterval(timer);
       if (document.visibilityState !== "visible" || !document.hasFocus()) return;
       const pulse = () => {
         if (document.visibilityState !== "visible" || !document.hasFocus() || !pane?.getClientRects().length ||
             pane.closest('[aria-hidden="true"], [inert]')) return;
+        if (justActive && Date.now() - last < 45000) return;
+        last = Date.now();
         void request("presence", { workspace, id, kind: "interactive" }).catch(() => {});
       };
       pulse();
@@ -37,7 +40,7 @@ export function usePresence(log: RefObject<HTMLDivElement | null>, workspace: st
       window.removeEventListener("focus", sync);
       window.removeEventListener("blur", sync);
     };
-  }, [log, workspace, id, enabled]);
+  }, [log, workspace, id, enabled, justActive]);
 }
 
 type Act = (data: Control) => Promise<boolean>;
