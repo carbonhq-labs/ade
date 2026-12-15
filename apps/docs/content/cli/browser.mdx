@@ -7,7 +7,9 @@ sidebar:
 
 Every session has its own browser, drawn in the app beside the chat. `carbon browser` drives it from the command line. It is mostly for agents: an agent checks the dev server it just changed, fills a form, or records a video of a feature working, and you watch the same tabs it acts on.
 
-Each command acts on one session's tabs: the session running the command, or the one `--session` names. It does not use tabs from other sessions or your usual web browser. Every verb lands on that session's active tab, and `open` makes a tab if there is none.
+Each command acts on the tabs of the session running it or the one you name with `--session`. It does not use tabs from other sessions or your usual web browser. Actions like `click` and `fill` stay on the agent's tab when you switch tabs in the pane.
+
+Each `open` looks for an idle tab in this session. It prefers the requested URL, then a blank tab, then a page on the same origin. Carbon skips your selected tab even when the pane is hidden. It also skips a popup and the page that opened it while both are open in the desktop app. If no tab qualifies, Carbon opens a new one and keeps your current selection.
 
 ```bash
 carbon browser open http://localhost:3000
@@ -98,13 +100,13 @@ Waits for an element to appear, for a number of milliseconds (up to a minute), f
 
 | Verb | What it does |
 |---|---|
-| `open <url>` | Opens a page in the active tab and waits for it to load. Only `http` and `https` pages. |
+| `open <url>` | Reuses an idle tab or opens a new one and waits for the page to load. Only `http` and `https` pages. |
 | `back`, `forward`, `reload` | What the buttons do. |
-| `close` | Closes the active tab. |
-| `tab` | Lists the session's tabs with their ids. The active one is marked `*`. |
+| `close` | Closes the agent's tab. |
+| `tab` | Lists the session's tabs with their ids. The agent's target is marked `*`. |
 | `tab new [url]` | Opens a new tab. |
 | `tab <id>` | Switches to a tab. |
-| `tab close [id]` | Closes a tab, or the active one. |
+| `tab close [id]` | Closes the given tab or the agent's tab. |
 
 A tab nobody has looked at for a while is put to sleep to save memory. It is listed as `(discarded, reloads when used)` and reloads the next time a verb uses it.
 
@@ -143,7 +145,7 @@ carbon browser record stop "checkout flow"
 
 Recordings are saved under `~/.carbon/browser/recordings/<session-id>/` and deleted with the session. When an agent puts a recording's path in its reply, the app plays it inline in the transcript.
 
-While a recording runs, the pane shows a notice in place of the page, and you cannot switch the session's tabs. Screenshots still work. One recording per session at a time.
+The pane shows a notice over the recorded page. You can switch tabs and take screenshots while it records. If `open` would move the agent off the recorded tab, it asks you to run `carbon browser record stop` first. Each session can record one tab at a time.
 
 ## On a server
 

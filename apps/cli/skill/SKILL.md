@@ -932,7 +932,7 @@ browser` drives it: the user watches the same tabs you act on, and no other
 session's pages are reachable from here. The verbs are agent-browser's.
 
 ```bash
-carbon browser open http://localhost:3000       # a page, in the active tab
+carbon browser open http://localhost:3000       # reuse an idle match or open a background tab
 carbon browser snapshot -i                      # what is on it, with @refs
 carbon browser click @e4                        # a @ref or a CSS selector
 carbon browser fill @e2 "hello"                 # fill clears first; type appends
