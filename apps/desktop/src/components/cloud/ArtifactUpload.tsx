@@ -9,6 +9,7 @@ import { looksSecret } from "@/lib/wake";
 import { request, type Machine, type Workspace } from "@/lib/workspaceCloud";
 
 export type Artifact = {
+  nameUnavailable?: boolean;
   id: string; name: string; creator: string; project: string | null; machine: string | null;
   shared: boolean; revision: number; version: number; size: number; updated: number; sha256: string;
 };
@@ -40,9 +41,12 @@ export function ArtifactPreview({ source }: { source: Source }) {
   </div>;
 }
 
+const sensitive = /(?:^|[._ -])(?:node_modules|credentials?|secrets?|passwords?|tokens?|id_rsa|id_ed25519|id_dsa|id_ecdsa|env|pem|key|p8|p12|pfx|jks|keystore|npmrc|pypirc|netrc|ssh|aws)(?:[._ -]|$)/i;
+
 function invalid(name: string) {
-  return !name || name.startsWith(".") || name.endsWith(".") || name.length > 160 || /[\\/:*?"<>|\p{Cc}\p{Cf}]/u.test(name)
-    || /^(id_rsa|id_ed25519|credentials|secrets?)(\.|$)|\.(env|key|pem|p12|pfx)$/i.test(name) || looksSecret(name);
+  const normalized = name.normalize("NFKC");
+  return !name || name.length > 160 || /^[. ]|[. ]$|[\\/:*?"<>|\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(normalized)
+    || sensitive.test(normalized) || looksSecret(normalized);
 }
 
 type UploadProps = {

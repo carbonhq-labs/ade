@@ -124,6 +124,20 @@ it("validates local files before upload and reuses the private create id on retr
   expect(retry).toEqual(first);
 });
 
+it("rejects sensitive source names when replacing a shared artifact", async () => {
+  const { render, file, calls } = fixture();
+  file.shared = true;
+  await render();
+  await click("Artifacts");
+  await click("notes.md");
+  await click("Replace");
+  for (const name of ["backup.credentials.json", "id_ecdsa", "config.ENV.local", "backup.pfx", "backup.ｋｅｙ"]) {
+    await pick(name);
+    expect(button("Replace and share")!.disabled, name).toBe(true);
+  }
+  expect(calls("artifactReplace")).toHaveLength(0);
+});
+
 it("requires explicit saving after live machine capture and never wakes a stopped machine", async () => {
   const { render, calls } = fixture();
   await render({ ...machine, state: "stopped" });
@@ -229,6 +243,27 @@ it("confirms audience changes, shared replacements, restores and deletion agains
   await click("Delete permanently");
   expect(calls("artifactDelete")).toEqual([{ ...scope, revision: 9 }]);
   expect(button("notes.md")).toBeUndefined();
+});
+
+it("keeps recovery controls available if a version cannot be verified", async () => {
+  const { render, request, calls } = fixture();
+  await render();
+  await click("Artifacts");
+  const respond = request.getMockImplementation()!;
+  request.mockImplementation(async (action, args) => {
+    if (action === "artifactRead" && (args as { version: number }).version === 2) {
+      throw Object.assign(new Error("Couldn’t verify this version."), { status: 409 });
+    }
+    return respond(action, args);
+  });
+  await click("notes.md");
+  expect(document.body.textContent).toContain("Couldn’t verify this version.");
+  expect(button("Delete")).toBeDefined();
+  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-pressed="false"]')!.click());
+  expect(document.querySelector("pre")?.textContent).toBe("older");
+  await click("Restore");
+  await click("Restore");
+  expect(calls("artifactRestore")).toEqual([{ ...scope, revision: 5, version: 1 }]);
 });
 
 it("allows a read-only machine viewer, clears a revoked file and ignores its pending download", async () => {

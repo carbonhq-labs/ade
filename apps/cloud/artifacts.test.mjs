@@ -329,3 +329,37 @@ test("only the owner can reclaim the reviewed set of orphaned files, without see
   await member("join", await owner("invite"));
   await member("artifactRead", ref(personal), 404);
 });
+
+test("restoring then revoking access invalidates cleanup approval for private copies", async t => {
+  const { owner, member, project } = await setup(t);
+  const a = await member("artifactCreate", { ...upload(), project });
+  const change = audience => owner("share", { id: project, audience, users: [] });
+  await change("private");
+  const { token } = (await owner("artifactList")).orphaned;
+  await change("workspace");
+  await member("artifactRead", ref(a));
+  await change("private");
+  await owner("artifactPurge", { token }, 409);
+  await change("workspace");
+  await member("artifactRead", ref(a));
+});
+
+test("a damaged name does not lock the library or prevent author recovery and removal", async t => {
+  const { owner, member, store } = await setup(t);
+  const good = await owner("artifactCreate", upload("normal"));
+  const a = await owner("artifactCreate", upload("recoverable"));
+  const shared = await owner("artifactShare", { ...ref(a), shared: true });
+  await store().run("UPDATE artifacts SET name='damaged' WHERE id=?", a.id);
+  const list = await owner("artifactList");
+  assert.deepEqual(list.items.find(row => row.id === good.id), good);
+  const damaged = list.items.find(row => row.id === a.id);
+  assert.equal(damaged.nameUnavailable, true);
+  assert.match(damaged.name, /\.bin$/);
+  assert.deepEqual((await member("artifactList")).items, []);
+  await member("artifactRead", ref(a), 404);
+  const recovered = await owner("artifactRead", ref(a));
+  assert.equal(recovered.content, encode("recoverable"));
+  assert.equal(recovered.name, damaged.name);
+  await owner("artifactDelete", ref(shared));
+  assert.deepEqual((await owner("artifactList")).items, [good]);
+});

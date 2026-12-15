@@ -215,7 +215,7 @@ export async function request<T>(path: string, data?: object, bearer = token, pr
   }
   const result = await response.json();
   if (!response.ok) {
-    throw new Error(result.message || "Couldn’t reach Carbon Cloud.");
+    throw Object.assign(new Error(result.message || "Couldn’t reach Carbon Cloud."), { status: response.status });
   }
   if (path === "api/auth/sign-up/email" || path === "api/auth/sign-in/email") {
     await setSession(response.headers.get("set-auth-token") ?? "", path === "api/auth/sign-up/email" ? "signup" : "login");

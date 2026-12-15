@@ -119,7 +119,7 @@ function LibraryView({ w, overview, m }: Props) {
   const used = w.owner ? data.used : null;
   const remaining = data.limit - (used ?? 0);
   return <div className={checking ? "hidden" : "contents"}>
-    {file ? <Details key={`${file.id}:${file.revision}`} file={file} workspace={workspace} owner={file.creator === user}
+    {file ? <Details key={`${file.id}:${file.revision}:${!!file.nameUnavailable}`} file={file} workspace={workspace} owner={file.creator === user}
       location={location(file) || w.name} author={author(file)} checking={checking}
       capture={capture} remaining={remaining} back={back} changed={changed} />
       : page && !page.id && canUpload ? <ArtifactUpload w={w} m={m} capture={capture} remaining={remaining}
@@ -209,6 +209,10 @@ function Access({ shared }: { shared: boolean }) {
   </span>;
 }
 
+function integrityError(e: unknown): e is Error {
+  return e instanceof Error && "status" in e && e.status === 409;
+}
+
 function Details({ file, workspace, location, author, checking, owner, capture, remaining, changed, back }: {
   file: Artifact; workspace: string; location: string; author: string; checking: boolean; owner: boolean; capture: boolean; remaining: number;
   changed: (item?: Artifact) => void; back: (error?: string) => void;
@@ -253,8 +257,12 @@ function Details({ file, workspace, location, author, checking, owner, capture, 
       if (!active.current || document.hidden) return;
       try { await saveCloudArtifact(source.name, source.content); }
       catch (e) { setError(e instanceof Error ? e.message : "Couldn’t save this file."); }
-    } catch (e) { if (active.current) fail(e); }
-    finally { setPending(""); }
+    } catch (e) {
+      if (active.current) {
+        if (integrityError(e)) setError(e.message);
+        else fail(e);
+      }
+    } finally { setPending(""); }
   }
   const audience = file.machine ? `the “${location}” machine${file.project ? " and its project" : ""}`
     : file.project ? `the “${location}” project` : "this workspace";
@@ -271,11 +279,12 @@ function Details({ file, workspace, location, author, checking, owner, capture, 
       </div>
       <Access shared={shared} />
       {owner && !replace && <div className="flex gap-1">
-        <Button size="sm" variant="outline" onClick={() => setConfirm(shared ? "Make private" : "Share")}>{shared ? "Make private" : "Share"}</Button>
-        <Button size="sm" variant="outline" disabled={full} onClick={() => setReplace(true)}>Replace</Button>
+        {(!file.nameUnavailable || shared) && <Button size="sm" variant="outline" onClick={() => setConfirm(shared ? "Make private" : "Share")}>{shared ? "Make private" : "Share"}</Button>}
+        {!file.nameUnavailable && <Button size="sm" variant="outline" disabled={full} onClick={() => setReplace(true)}>Replace</Button>}
         <Button size="icon-sm" variant="ghost" className="text-destructive" aria-label="Delete" onClick={() => setConfirm("Delete")}><Trash2 /></Button>
       </div>}
     </div>
+    {file.nameUnavailable && <p role="alert">Couldn’t verify the original file name. Download a verified version to recover it under a new name.</p>}
     {replace ? <ArtifactUpload file={file} sharing={sharing} capture={capture} remaining={remaining} workspace={workspace}
       cancel={() => setReplace(false)} done={changed} failed={fail} /> : <>
       <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-[9rem_minmax(0,1fr)]">
@@ -295,7 +304,7 @@ function Details({ file, workspace, location, author, checking, owner, capture, 
           {!checking && <ReadPreview key={selected.version} workspace={workspace} id={id} version={selected.version} failed={fail} />}
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="mr-auto text-xs text-muted-foreground">v{selected.version} · {formatBytes(selected.size)}</span>
-            {previous && owner && <Button size="sm" variant="outline" disabled={full || selected.size > remaining} onClick={() => setConfirm("Restore")}><RotateCcw />Restore</Button>}
+            {previous && owner && !file.nameUnavailable && <Button size="sm" variant="outline" disabled={full || selected.size > remaining} onClick={() => setConfirm("Restore")}><RotateCcw />Restore</Button>}
             <Button size="sm" onClick={download}><Download />Download</Button>
           </div>
           {pending && <p role="status">{pending}</p>}
@@ -328,12 +337,18 @@ function ReadPreview({ workspace, id, version, failed }: {
   workspace: string; id: string; version: number; failed: (e: unknown) => void;
 }) {
   const [source, setSource] = useState<Source>();
+  const [error, setError] = useState("");
   useEffect(() => {
     let live = true;
     request<Source>("artifactRead", { workspace, id, version }).then(data => {
       if (live) setSource(data);
-    }).catch(e => { if (live) failed(e); });
+    }).catch(e => {
+      if (!live) return;
+      if (integrityError(e)) setError(e.message);
+      else failed(e);
+    });
     return () => { live = false; };
   }, [workspace, id, version]);
+  if (error) return <p role="alert" className="text-destructive">{error}</p>;
   return source ? <ArtifactPreview source={source} /> : <p role="status" className="p-3 text-muted-foreground">Loading preview…</p>;
 }

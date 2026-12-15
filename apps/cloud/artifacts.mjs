@@ -56,7 +56,7 @@ const orphaned = `(NOT EXISTS (SELECT 1 FROM members WHERE members.workspace=art
   OR (project IS NOT NULL AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id=artifacts.project AND ${access("p", "artifacts.creator")})))`;
 
 export async function revokeArtifacts(store, workspace) {
-  await store.run(`UPDATE artifacts SET shared=0,revision=revision+1 WHERE workspace=? AND shared=1 AND ${orphaned}`, workspace);
+  await store.run(`UPDATE artifacts SET shared=0,revision=revision+1 WHERE workspace=? AND ${orphaned}`, workspace);
 }
 
 export function artifacts(store, fleet, authSecret, capture) {
@@ -94,7 +94,20 @@ export function artifacts(store, fleet, authSecret, capture) {
       AND (a.machine IS NULL OR (m.kind IN ('task','atom') AND m.state NOT IN ('deleted','deleting')
         AND (m.project=a.project OR (m.project IS NULL AND a.project IS NULL)) AND ${access("m", 'viewer."user"')}))
       ${where} ORDER BY v.updated DESC,a.id`, user, workspace, ...args);
-    return rows.map(({ workspace, ...row }) => ({ ...row, name: open({ ...row, workspace }, "name", row.name).toString(), shared: !!row.shared }));
+    const items = [];
+    for (const { workspace, ...row } of rows) {
+      row.shared = !!row.shared;
+      try {
+        row.name = open({ ...row, workspace }, "name", row.name).toString();
+      } catch (error) {
+        if (!(error instanceof Refusal)) throw error;
+        if (row.creator !== user) continue;
+        row.name = `Artifact-${row.id.slice(0, 8)}.bin`;
+        row.nameUnavailable = true;
+      }
+      items.push(row);
+    }
+    return items;
   }
   async function get(workspace, user, id) {
     const [a] = await visible(workspace, user, "AND a.id=?", field(id, "artifact"));
@@ -200,6 +213,8 @@ export function artifacts(store, fleet, authSecret, capture) {
       }
       requireThat(uid === a.creator, "Only the author can change this artifact.", 403);
       requireThat(a.revision === data.revision, changed, 409);
+      requireThat(!a.nameUnavailable || action === "artifactDelete" || (action === "artifactShare" && data.shared === false),
+        "Couldn’t verify the file name. Download a verified version and save a new copy.", 409);
       if (action === "artifactReplace") return append(a, upload(data.content));
       if (action === "artifactRestore") return append(a, await read(a, data.version));
       if (action === "artifactShare") {
