@@ -51,11 +51,14 @@ async function availablePort() {
   return port;
 }
 
-export async function availableSizes() {
-  const { machineTypes } = JSON.parse(await runBoat("limits", "--json"));
+export async function availableFleet(boat = runBoat) {
+  const { machineTypes, features } = JSON.parse(await boat("limits", "--all", "--json"));
   const available = sizes.filter(s => machineTypes.some(m => m.type === s.id && m.available));
   requireThat(available.length, "No supported Boat machine sizes available.");
-  return sizes.map(s => ({ ...s, available: available.includes(s) && s.available !== false }));
+  return {
+    sizes: sizes.map(s => ({ ...s, available: available.includes(s) && s.available !== false })),
+    savedSnapshots: features?.some(f => f.key === "savedSnapshots" && f.available === true) ?? false,
+  };
 }
 
 function machineId(m) {
@@ -220,6 +223,7 @@ export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = c
   }
   return {
     start, stop, reconnect, connected, providerInfo, requiresModel: true, verify: verifyProvider, setup: true,
+    checkSnapshots: async () => (await availableFleet(boat)).savedSnapshots,
     async removeSnapshot(name) {
       requireThat(typeof name === "string" && /^[a-z0-9][a-z0-9_-]*$/i.test(name), "Invalid snapshot name.");
       await boat("snapshot", "rm", name);

@@ -30,7 +30,7 @@ export function setupBuilds(store, driver, recipes, enabled) {
       ON CONFLICT(name) DO NOTHING`, ...args);
     await run(`UPDATE project_builds SET state='stale' WHERE ${where} AND state IN ('active','building')`, ...args);
   }
-  const active = (m, fingerprint) => one(`SELECT id,snapshot,heads FROM project_builds
+  const active = (m, fingerprint) => enabled && driver.savedSnapshots !== false && one(`SELECT id,snapshot,heads FROM project_builds
     WHERE project=? AND creator=? AND fingerprint=? AND state='active' AND due>?`, m.project, m.creator, fingerprint, now());
   async function list(project, uid) {
     const rows = await all(`SELECT id,version,mode,state,size,harness,at,logs FROM project_builds
@@ -106,6 +106,8 @@ export function setupBuilds(store, driver, recipes, enabled) {
     await check(b);
     const existing = await previous();
     if (existing) return existing;
+    requireThat(driver.savedSnapshots !== false && (!driver.checkSnapshots || await driver.checkSnapshots()),
+      "This Boat account can’t save snapshots. Start a task with fresh setup instead.", 409);
     const { config, heads } = await resolve(b, fleet);
     b.snapshot = "carbon-" + b.id.replaceAll("-", "");
     const started = await run(`INSERT INTO project_builds VALUES(?,?,?,?,?,?,'building',?,?,?,?,?,?,?,'[]') ON CONFLICT DO NOTHING`,

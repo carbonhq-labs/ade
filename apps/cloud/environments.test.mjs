@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { service } from "./service.mjs";
+import { availableFleet } from "./boat.mjs";
 import { now, secret } from "./store.mjs";
 
 const main = { repo: "org/repo", branch: "main", lazy: false, scripts: { initialize: "install" },
@@ -230,5 +231,27 @@ test("preview and demo cannot provision builds and the monorepo recipe is valid"
     await f.owner.call("projectSetup", { edit: "save", expected: 1, repositories: [{ ...main, ...recipe }], snapshots: true });
     await f.owner.call("projectBuild", { mode: "test" }, 503);
     assert.equal(f.starts.length, 0);
+  }
+});
+
+test("missing or revoked Boat snapshot access blocks a build before reserving minutes, not ordinary setup", async t => {
+  const limits = features => availableFleet(async (...args) => {
+    assert.deepEqual(args, ["limits", "--all", "--json"]);
+    return JSON.stringify({ machineTypes: [{ type: "small", available: true }], features });
+  });
+  const fleet = await limits([{ key: "savedSnapshots", available: false }]);
+  assert.equal(fleet.savedSnapshots, false);
+  assert.equal((await limits()).savedSnapshots, false);
+  assert.equal((await limits([{ key: "savedSnapshots", available: true }])).savedSnapshots, true);
+  for (const driver of [fleet, { savedSnapshots: true, checkSnapshots: async () => false }]) {
+    const f = await fixture(t, driver);
+    const { call } = f.owner;
+    assert.equal((await call("overview")).setupBuilds, driver.savedSnapshots);
+    await call("projectBuild", { requestId: randomUUID(), mode: "test", version: 1, size: "small", harness: "claude_code" }, 409);
+    assert.equal(f.starts.length, 0);
+    assert.equal((await f.store.allowance(f.w)).reserved, 0);
+    await call("create", f.task);
+    assert.equal(f.starts[0].config.restore, false);
+    assert.equal(f.starts[0].config.repositories[0].scripts.initialize, "install");
   }
 });

@@ -27,8 +27,9 @@ export function ProjectSetupBuilds({ overview, w, project, owner, setup, change,
   const building = setup.builds.some(b => b.state === "building");
   const enabled = setup.snapshots || personalSnapshots;
   const reason = project.fileCount ? "Snapshots aren’t available for uploaded folders." :
-    !("setupBuilds" in overview) || overview.setupBuilds !== true || overview.compute === false || overview.local || overview.demo || overview.preview ?
+    !("setupBuilds" in overview) || overview.compute === false || overview.local || overview.demo || overview.preview ?
       "Building snapshots requires a private worker with compute enabled." :
+    !overview.setupBuilds ? "This Boat account can’t save snapshots. New machines run setup from scratch." :
     !size || !harness ? "Choose a workspace with an available machine and agent." :
     readError ? "Refresh the build status before starting another build." :
     dirty ? "Save or discard your changes before building." :

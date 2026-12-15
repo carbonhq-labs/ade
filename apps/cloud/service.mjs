@@ -82,7 +82,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
   const delivery = publishing ? deliveries({ store, fleet, driver, models, publisher, authSecret, webhookSecret }) : null;
   const collaborate = await shared(store, fleet);
   const catalog = { preview: !!previewCode, compute: !driver.disabled, publishing, lifecycle: !driver.disabled, jobs: fleet.jobEnabled,
-    projectSetup: true, setupBuilds: setupEnabled,
+    projectSetup: true, setupBuilds: setupEnabled && driver.savedSnapshots !== false,
     agents: driver.simulated ? { claude_code: agents.claude_code } : agents, plans, sizes: driver.sizes ?? sizes,
     providers: Object.keys(social), local: !!driver.simulated, demo: !!polar.demo };
   const scheduler = await automations(store, fleet, catalog);

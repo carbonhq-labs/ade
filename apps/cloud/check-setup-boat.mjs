@@ -2,10 +2,14 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
-import { boatDriver } from "./boat.mjs";
+import { availableFleet, boatDriver } from "./boat.mjs";
 import { now } from "./plans.mjs";
 
 if (!process.argv.includes("--bill-boat")) throw new Error("Pass --bill-boat to pay for two small machines and one temporary saved snapshot.");
+const fleet = await availableFleet();
+if (!fleet.savedSnapshots || !fleet.sizes.some(s => s.id === "small" && s.available)) {
+  throw new Error("This Boat account needs small machines and saved snapshots. No machine started.");
+}
 const driver = boatDriver();
 const project = randomUUID();
 const snapshot = "carbon-" + project.replaceAll("-", "");
