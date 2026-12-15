@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { field, requireThat, Refusal } from "./plans.mjs";
+import { crewOutcomes } from "./crewProtocol.mjs";
 
 export function rpc({ port, token }, cmd, args = {}) {
   return new Promise((resolve, reject) => {
@@ -202,6 +203,6 @@ async function transcript(conn, machine, target, sessions) {
     }
   }
   const last = events.findLast(e => e.payload.type === "turn_completed")?.payload;
-  return { session: target.sessionId, tasks, messages, outcomes, lastTurn: last?.authFailed ? "error" : last?.status,
+  return { session: target.sessionId, tasks, messages, outcomes, crew: crewOutcomes(events), lastTurn: last?.authFailed ? "error" : last?.status,
     working: status === "in_progress" || queued.length > 0, queued, asks };
 }

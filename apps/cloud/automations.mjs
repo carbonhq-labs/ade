@@ -264,7 +264,7 @@ export async function automations(store, fleet, catalog, { authSecret, models, u
         if (atom.state === "stopped") await fleet.act(w, user, "resume", { id: machine });
         await fleet.automationSend(w, user, { id: machine, prompt }, dispatching);
       } else {
-        const result = await fleet.automationTask(w, user, {
+        const result = await fleet.backgroundTask(w, user, {
           name: prompt, kind: "task", project: projectId, expectedSetup, size: job.size,
           harness: job.harness, modelProvider: job.provider,
         }, dispatching);

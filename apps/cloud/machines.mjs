@@ -7,7 +7,7 @@ import { leases } from "./leases.mjs";
 import { jobs } from "./jobs.mjs";
 import { checkPort, handoff, pendingHandoff, reconcileHandoff } from "./machineTools.mjs";
 
-export function machines(store, driver, models, configApi, { checkout, authSecret, clock = now, builds, pendingCompletion, tools, pauseDelivery }) {
+export function machines(store, driver, models, configApi, { checkout, authSecret, clock = now, builds, pendingCompletion, tools, pauseDelivery, crewPins, removeCrew }) {
   const { one, all, run, atomic, allowed } = store;
   const busy = new Map();
   const changingAccess = new Set();
@@ -45,14 +45,17 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         const config = JSON.parse(settings.config);
         return models.read(m.creator, provider, provider === "github" ? config.connection : config.modelConnection);
       }
+      const pins = crewPins && ["task","atom"].includes(current.kind) ? await crewPins(m.id) : [];
       if (pendingCompletion && tools && current.kind !== "setup") {
         const event = await one(`SELECT e.approval FROM schedule_runs r JOIN schedule_events e ON e.id=r.id
           WHERE r.machine=? AND r.finished IS NULL AND r.state IN ('Starting','Sending','Running','Failed')`, m.id);
-        if (event?.approval) {
-          const approval = JSON.parse(event.approval);
-          const version = provider === "github" ? approval.github : approval.model;
-          return version ? models.read(m.creator, provider, version) : null;
-        }
+        if (event?.approval) pins.push(JSON.parse(event.approval));
+      }
+      if (pins.length) {
+        const key = provider === "github" ? "github" : "model";
+        const version = pins[0][key];
+        if (!version || pins.some(pin => pin[key] !== version)) return null;
+        return models.read(m.creator, provider, version);
       }
       return models.read(m.creator, provider);
     };
@@ -95,6 +98,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       await run("DELETE FROM task_labels WHERE resource=?", m.id);
       await run("DELETE FROM grants WHERE resource=?", m.id);
       await run("UPDATE machines SET state='deleted',deadline=NULL,provider=NULL,session=NULL,name='' WHERE id=?", m.id);
+      await removeCrew?.(m);
     });
   }
   async function exclusive(id, fn) {
@@ -144,6 +148,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     if (m.config) m.config.checkpoint = checkpoint(m);
     const launch = async () => {
       await m.config?.checkpoint();
+      if (m.session && crewPins) m.recoverCrew = (await crewPins(m.id)).length > 0;
       return driver.start(m, repo, m.deadline, credential(m), save, credential(m, "github"));
     };
     try { return await launch(); }
@@ -285,7 +290,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       }
     });
   }
-  async function act(w, user, action, data, internalReview = false, automation) {
+  async function act(w, user, action, data, internalReview = false, beforeSend, crew = false) {
     requireThat(!driver.disabled, "Cloud machines are disabled in this preview.", 503);
     if (action === "create" || action === "resume") return start(w, user.id, data, action === "create");
     const id = field(data.id, "machine");
@@ -353,11 +358,11 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         if (data.op === "cancelQueued" || (data.op === "steerQueued" && result.queued && !result.queued.some(q => q.id === data.messageId)))
           await run("DELETE FROM pending_prompts WHERE machine=? AND queued=?", id, data.messageId);
       } else if (action === "send") {
-        if (automation) {
+        if (beforeSend) {
           const chat = await driver.chat(m);
-          requireThat(m.kind === "atom", "Choose an Atom.", 409);
+          requireThat(m.kind === "atom" || (crew && m.kind === "task"), "Choose an Atom.", 409);
           if (chat.working || chat.asks?.length) throw Object.assign(new Refusal(409, "Atom busy."), { beforeDispatch: true });
-          await automation();
+          await beforeSend();
         }
         const text = field(data.prompt, "message", 16000);
         requireThat(data.delivery === undefined || ["queue","steer"].includes(data.delivery), "Choose queue or steer.");
@@ -478,7 +483,17 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       await store.share(w, uid, id, audience, users);
       await changed?.(w.id, id);
     })),
-    automationTask: (w, user, data, check) => start(w, user.id, data, true, false, check),
+    backgroundTask: (w, user, data, check) => start(w, user.id, data, true, false, check),
+    crewSend: (w, user, data, check) => act(w, user, "send", data, false, check, true),
+    crewRead: async (m, data, check) => {
+      await exclusive(m.id, async () => {
+        const { machine } = await check();
+        requireThat(machine.state === "running" && machine.deadline > clock() && !await configApi.invalid(m.id),
+          "Resume this machine first.", 409);
+        await lease.touch(m.id);
+      });
+      return driver.reader(m, data);
+    },
     automationSend: (w, user, data, check) => act(w, user, "send", data, false, check),
     reviewTurn: (w, user, id, prompt) => act(w, user, prompt ? "send" : "read", { id, prompt }, true),
     discardReview: id => exclusive(id, async () => {

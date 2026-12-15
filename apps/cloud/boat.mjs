@@ -15,6 +15,7 @@ import { captureChanges } from "./taskChanges.mjs";
 import { boatSetup, checkout } from "./boatSetup.mjs";
 import { launchAgent } from "./boatSetupGuest.mjs";
 import { inspect } from "./inspection.mjs";
+import { crewReader } from "./crewReader.mjs";
 import { screen } from "./screens.mjs";
 import { portRelay } from "./portRelay.mjs";
 
@@ -148,7 +149,7 @@ export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = c
   }
   async function start(m, repo, deadline, credential, save, github) {
     const config = m.config;
-    if (!config?.build) requireThat(await credential(), "The owner must connect this provider first.", 409);
+    if (!config?.build && !(m.session && m.recoverCrew)) requireThat(await credential(), "The owner must connect this provider first.", 409);
     const ttl = remaining(deadline);
     const checkpoint = async () => {
       deadline = await config.checkpoint?.() ?? deadline;
@@ -249,6 +250,8 @@ print(json.dumps([int(p) for p in sys.argv[1:] if missing(p)]))`;
   }
   return {
     start, stop, reconnect, connected, providerInfo, requiresModel: true, verify: verifyProvider, setup: true, reviewCheckout: true,
+    reader: (m, data) => crewReader(boat, machineId(m), { ...data, provider: m.modelProvider },
+      (...args) => upload(boat, machineId(m), ...args)),
     inspect: (m, data) => ["desktop", "browser"].includes(data.op)
       ? screen(boat, machineId(m), data) : inspect(boat, machineId(m), data),
     previewPort: (m, port) => ports.port(m, port),

@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { organization } from "@/lib/taskOptions";
 import { canPublish, loadOverview, openCloudTask, request, useCloudAccount, type Workspace, type Machine, type Overview } from "@/lib/workspaceCloud";
 import { MachineControls, machineActivity } from "./MachineControls";
+import { CloudCrew } from "./CloudCrew";
 import { TaskDelivery } from "./TaskDelivery";
 import { Access, Conversation } from "./Workspace";
 
@@ -60,7 +61,10 @@ export function CloudTaskChat({ w, m, overview, close }: { w: Workspace; m: Mach
         <p className="text-muted-foreground">{m.needsKey ? "Waiting for the owner’s model connection." : "Machine " + m.state}</p>
         {overview.lifecycle && machineActivity(m) && <p className="text-muted-foreground">{machineActivity(m)}</p>}
         {delivery}
-        {m.state === "stopped" && <MachineControls workspace={w.id} m={m} overview={overview} />}
+        {m.state === "stopped" && <>
+          <CloudCrew workspace={w.id} m={m} overview={overview} />
+          <MachineControls workspace={w.id} m={m} overview={overview} />
+        </>}
         {m.state === "stopped" && !m.needsKey && <Button onClick={() => act("resume")}>Resume machine</Button>}
         <Button variant="ghost" onClick={close}>Back to tasks</Button></div>}
   </fieldset>;

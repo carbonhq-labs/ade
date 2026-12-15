@@ -4,6 +4,7 @@ import { MachineControls, clock, machineActivity } from "./MachineControls";
 import { MachineSetupLaunch, type LaunchSetup } from "./MachineSetupLaunch";
 import { uniqueProject, useSetupReview } from "./SetupReview";
 import { ChatControls, RecoveredPrompts, usePresence, type Control } from "./ChatControls";
+import { CloudCrew } from "./CloudCrew";
 import { organization, organize, sizeAllowed } from "@/lib/taskOptions";
 import { ProjectEnvironment, type Panel } from "./ProjectEnvironment";
 import { useEffect, useRef, useState } from "react";
@@ -138,6 +139,7 @@ export default function Workspace({ w, overview, plan, launch, run, refresh, con
                 <Button size="xs" variant="ghost" onClick={() => act("stop", { id: m.id })}>Stop</Button>
               </>}
               {m.state === "stopped" && <>
+                <CloudCrew workspace={w.id} m={m} overview={overview} />
                 <MachineControls workspace={w.id} m={m} overview={overview} />
                 {m.needsKey ? <span className="text-muted-foreground">{m.creator === user ?
                   <Button type="button" size="xs" variant="outline" onClick={connect}>Connect {providers[m.modelProvider].label}</Button> : "Waiting for the owner to connect"}</span> :
@@ -347,6 +349,7 @@ export function Conversation({ m, workspace, overview, close, access, full }: {
         {activity && <p className="text-xs text-muted-foreground">{activity}</p>}
       </div>
       <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+        {!task && <CloudCrew workspace={workspace} m={m} overview={overview} />}
         <MachineControls workspace={workspace} m={m} overview={overview} />{access}
       </div>
     </div>

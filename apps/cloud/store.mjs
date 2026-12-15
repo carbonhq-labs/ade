@@ -169,7 +169,7 @@ export function open(file, databaseUrl) {
       (item.audience === "specific" && grants.some(g => g.resource === item.id && g.user === uid));
     const decorate = item => ({ ...item, labels: labels.get(item.id), users: item.creator === uid
       ? grants.filter(g => g.resource === item.id).map(g => g.user) : [] });
-    const projects = (await all(`SELECT p.*,d.name,d.branch,d.size,d.instructions,d.archived,d.updated,f.count AS "fileCount",
+    const projects = (await all(`SELECT p.*,d.name,d.branch,d.size,d.instructions,d.archived,d.updated,f.count AS "fileCount",f.updated AS "copyVersion",
       (SELECT MAX(version) FROM project_recipes WHERE project=p.id) AS "setupVersion" FROM projects p
       LEFT JOIN project_details d ON d.project=p.id LEFT JOIN project_copies f ON f.project=p.id WHERE p.workspace=?`, workspace)).filter(visible).map(decorate);
     const rows = await all(`SELECT id,name,project,kind,size,state,deadline,creator,audience,harness,"modelProvider" FROM machines
