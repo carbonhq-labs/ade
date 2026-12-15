@@ -8,8 +8,8 @@ import { splitBillingSchema, splitBilling } from "./splitBilling.mjs";
 import { dispatchSchema, dispatchQueue } from "./dispatchQueue.mjs";
 import { installRoles, verifyRole } from "./splitRoles.mjs";
 import { onboardingSchema } from "./splitOnboarding.mjs";
+import { checkoutSchema, splitCheckout } from "./splitCheckout.mjs";
 
-const version = 2;
 const schema = `
   CREATE TABLE IF NOT EXISTS split_manifest(
     id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, binding TEXT NOT NULL,
@@ -38,6 +38,10 @@ function binding(config, mode) {
     new Set(secrets).size === secrets.length, "Use distinct deployment secrets.");
   if (isolated) {
     requireThat(config.databaseUrl && deployment.length <= 45 && !proofSecret, "Use a dedicated Postgres deployment.", 503);
+    if (config.billingUrl) {
+      requireThat(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(config.billingUrl) &&
+        new URL(config.billingUrl).origin === config.billingUrl && config.billingUrl !== url, "Use a separate billing origin.", 503);
+    }
     const { publicKey, privateKey } = config.proofKeys ?? {};
     requireThat(typeof publicKey === "string", "Use the billing verification key.", 503);
     if (role === "billing") {
@@ -77,15 +81,18 @@ async function initialize(store, config, fingerprint, mode) {
     fingerprint, identity, worker, encryption);
   if (config.profile === "isolated") {
     await store.exec("ALTER TABLE split_manifest ADD COLUMN IF NOT EXISTS dispatch TEXT");
+    await store.exec("ALTER TABLE split_manifest ADD COLUMN IF NOT EXISTS billing TEXT");
     await store.run("UPDATE split_manifest SET dispatch=? WHERE id=1 AND version=0 AND dispatch IS NULL", hash(config.dispatchSecret));
   }
 }
 
-async function verifyManifest(store, config, fingerprint) {
+async function verifyManifest(store, config, fingerprint, version) {
   const manifest = await store.one("SELECT * FROM split_manifest WHERE id=1");
   const { role } = config;
   requireThat(manifest && matches(manifest.binding, fingerprint) &&
-    (manifest.version === version || (role === "migrate" && [0,1].includes(manifest.version))) &&
+    (manifest.version === version || (role === "migrate" && manifest.version >= 0 && manifest.version < version)) &&
+    (config.profile !== "isolated" || manifest.version < version || !["api","billing","migrate"].includes(role) ||
+      manifest.billing === (config.billingUrl ?? null)) &&
     (config.profile !== "isolated" || role === "billing" || matches(manifest.dispatch, hash(config.dispatchSecret))) &&
     (["status","worker","billing"].includes(role) || matches(manifest.identity, hash(config.identitySecret))) &&
     (["status","api","billing"].includes(role) || (matches(manifest.worker, hash(config.workerSecret)) &&
@@ -95,6 +102,7 @@ async function verifyManifest(store, config, fingerprint) {
 
 export async function deployment(config) {
   const isolated = config.profile === "isolated";
+  const version = isolated ? 3 : 2;
   const mode = `split-${config.profile}`;
   const fingerprint = binding(config, mode);
   requireThat(!!config.databaseUrl !== !!config.file, "Choose a dedicated database.");
@@ -106,7 +114,7 @@ export async function deployment(config) {
     if (isolated) await verifyRole(store, config);
     if (store.initializeSchema) await initialize(store, config, fingerprint, mode);
     requireThat((await store.one("SELECT mode FROM cloud_mode WHERE id=1"))?.mode === mode, "Wrong database profile.", 503);
-    const installed = await verifyManifest(store, config, fingerprint);
+    const installed = await verifyManifest(store, config, fingerprint, version);
     if (store.initializeSchema && installed !== version) {
       requireThat((await store.one("SELECT expires FROM split_runtime WHERE id=1")).expires === 0, "Stop the worker before migration.", 409);
       if (!installed) {
@@ -114,10 +122,16 @@ export async function deployment(config) {
         await connections(store, config.encryptionSecret);
       }
       await store.exec([splitBillingSchema, dispatchSchema, onboardingSchema].join("\n"));
-      if (isolated) await installRoles(store, config.deployment);
+      if (isolated) {
+        await store.exec(checkoutSchema);
+        await installRoles(store, config.deployment);
+        await store.run("UPDATE split_manifest SET billing=? WHERE id=1", config.billingUrl ?? null);
+      }
       await store.run("UPDATE split_manifest SET version=? WHERE id=1", version);
     }
-    if (config.role === "billing") return { billing, close: store.close };
+    const checkout = isolated && config.billingUrl && ["billing","api"].includes(config.role)
+      ? splitCheckout(store, config) : null;
+    if (config.role === "billing") return { billing, checkout, close: store.close };
     const queue = dispatchQueue(store, config.dispatchSecret, now, async row => {
       const write = await store.one(`SELECT machine FROM api_writes WHERE workspace=? AND member=? AND request=?
         AND issuer=? AND accepted=1`, row.workspace, row.member, row.request, row.issuer);
@@ -148,7 +162,7 @@ export async function deployment(config) {
         await deleteWorkspaceData(store, setupBuilds(store, {}, null, false), workspace);
       });
     }
-    return { store, queue, billing, verify, verified, stats, erase, close: store.close };
+    return { store, queue, billing, checkout, verify, verified, stats, erase, close: store.close };
   } catch (error) {
     await store.close();
     throw error;

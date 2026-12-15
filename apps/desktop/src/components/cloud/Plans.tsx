@@ -78,7 +78,9 @@ function PlanCard({ plan, sizes, choose }: { plan: Plan; sizes: Sizes; choose: (
 export default function Plans({ catalog, choose }: { catalog: Catalog; choose: (id: string) => void }) {
   return <section className="@container pt-3 text-center" aria-labelledby="plan-title">
     <h2 id="plan-title" className="text-[22px]! font-medium tracking-tight">Choose a plan</h2>
-    <p className="mt-1 text-sm text-muted-foreground">One monthly subscription for your workspace.</p>
+    <p className="mt-1 text-sm text-muted-foreground">{catalog.sandbox
+      ? "Polar sandbox · Test checkout only. No real charges or paid machines."
+      : "One monthly subscription for your workspace."}</p>
     <p className="mt-1.5 text-xs text-muted-foreground">Free includes local tasks with your own subscriptions and keys.</p>
     {catalog.preview && <p className="mt-2">Test checkout only. Machines and Cloud Atoms are disabled in this preview.</p>}
     <TooltipProvider delayDuration={180}>

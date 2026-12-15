@@ -75,7 +75,7 @@ export function splitBilling(store, { api, products, secret }, proofSecret) {
     if (index >= 0 && products[index] === product && w.period <= verified && verified < w.expires &&
         verified <= at && keys.valid(paidData(w, product, verified), proof)) return plans[index];
   }
-  async function verify(w) {
+  async function verifiedAccess(w) {
     const current = w?.id && await store.one(`SELECT w.*,e.product,e.verified,e.proof
       FROM workspaces w JOIN split_entitlements e ON e.workspace=w.id WHERE w.id=?`, w.id);
     const at = now();
@@ -83,8 +83,9 @@ export function splitBilling(store, { api, products, secret }, proofSecret) {
     requireThat(plan && at < current.verified + day && at < current.expires &&
       ["customer","subscription","plan","period","expires"].every(field => current[field] === w[field]),
       "A verified paid subscription is required.", 402);
-    return plan;
+    return { plan, verifiedUntil: Math.min(current.expires, current.verified + day) };
   }
+  const verify = async w => (await verifiedAccess(w)).plan;
   function entitlement(customer, sub, at) {
     const plan = plans[products.indexOf(sub?.product_id)];
     if (!plan || !identifier(sub.id) || sub.status !== "active" || sub.currency !== "usd" ||
@@ -237,5 +238,5 @@ export function splitBilling(store, { api, products, secret }, proofSecret) {
       await running;
     };
   }
-  return { webhook, verify, refresh, startRefresh };
+  return { webhook, verify, verifiedAccess, refresh, startRefresh };
 }

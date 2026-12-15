@@ -25,12 +25,23 @@ export async function billingService(config) {
   const stop = app.billing.startRefresh();
   const server = createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("X-Content-Type-Options", "nosniff");
     try {
+      const handoff = /^\/handoff\/([\w-]{43})$/.exec(req.url);
+      if (app.checkout && req.method === "GET" && handoff) {
+        const location = await app.checkout.redeem(handoff[1]);
+        return res.writeHead(303, { Location: location }).end();
+      }
+      if (config.polar.demo && req.url.startsWith("/fixture/")) {
+        return await config.polar.demo(req, res, app.billing.webhook);
+      }
       requireThat(req.method === "POST" && req.url === "/polar", "Unknown route.", 404);
       await app.billing.webhook((await read(req)).toString("utf8"), req.headers);
       res.writeHead(204).end();
     } catch (error) {
-      res.writeHead(error instanceof Refusal ? error.status : 503).end();
+      res.writeHead(error instanceof Refusal ? error.status : 503, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end(req.method === "GET" ? "This billing link is unavailable. Return to Carbon and open a new link." : "");
     }
   });
   async function close() {
