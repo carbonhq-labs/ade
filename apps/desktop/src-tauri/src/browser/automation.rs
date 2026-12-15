@@ -16,8 +16,8 @@
 //! copy for both. See HEADLESS-PLAN.md.
 
 use super::{
-    activate_tab, active_id, awake, browser_dir, close_tab, cover, emit, nav, open_url, relayout,
-    reveal_for_input, send_cdp, set_zoom, tab_state, tabs_of, touch, uncover,
+    activate_tab, active_id, awake, browser_dir, close_tab, cover, emit, nav, open_url, reader_tab, relayout,
+    reveal_for_input, send_cdp, set_zoom, tab_state, tabs_of, touch, uncover, TabInfo,
 };
 use base64::Engine;
 use carbon_proto::{BrowserAction, Get, Is, Locator};
@@ -535,9 +535,30 @@ fn driven_tab(session: &str) -> Result<i32, String> {
     })
 }
 
-/// Finds the agent's tab again once it closed: a tab on the same origin —
-/// the reader's copy of its dev server — or else a new tab at its last URL.
-/// Never a tab on another site, which is the reader's own.
+/// Only an explicit open may navigate a blank. Recovery needs a page already on the right origin.
+fn idle_tab(tabs: &[TabInfo], selected: Option<i32>, url: &str, allow_blank: bool) -> Option<i32> {
+    let target = reqwest::Url::parse(url).ok()?;
+    let origin = target.origin();
+    tabs.iter()
+        .filter(|t| Some(t.id) != selected && !t.busy)
+        .filter_map(|t| {
+            let page = reqwest::Url::parse(&t.url).ok()?;
+            let rank = if origin.is_tuple() && page == target {
+                2
+            } else if allow_blank && t.url == "about:blank" {
+                1
+            } else if origin.is_tuple() && page.origin() == origin {
+                0
+            } else {
+                return None;
+            };
+            Some((rank, t.active, t.id))
+        })
+        .max()
+        .map(|(_, _, id)| id)
+}
+
+/// Recover a closed page on the same origin without taking over the reader's selection.
 async fn resolve(session: &str) -> Result<(), String> {
     if current(session).is_some() {
         return Ok(());
@@ -546,12 +567,10 @@ async fn resolve(session: &str) -> Result<(), String> {
         return Ok(());
     };
     let tabs = tabs_of(session);
-    let tab = match tabs.iter().filter(|t| same_origin(&t.url, &url)).max_by_key(|t| t.active) {
-        Some(t) => t.id,
+    let tab = match idle_tab(&tabs, reader_tab(session), &url, false) {
+        Some(id) => id,
         None if web_url(&url).is_ok() => {
-            let before: Vec<i32> = tabs.iter().map(|t| t.id).collect();
-            open_url(session, url, None).await?;
-            let tab = new_tab(session, &before).await?;
+            let tab = open_url(session, url, None, false).await?;
             wait_loaded(tab).await?;
             tab
         }
@@ -561,11 +580,6 @@ async fn resolve(session: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn same_origin(a: &str, b: &str) -> bool {
-    let origin = |u: &str| reqwest::Url::parse(u).ok().map(|u| u.origin()).filter(|o| o.is_tuple());
-    origin(a).is_some_and(|o| Some(o) == origin(b))
-}
-
 fn page(tab: i32) -> (String, Value) {
     match tab_state(tab) {
         Some((url, title, _)) => {
@@ -573,20 +587,6 @@ fn page(tab: i32) -> (String, Value) {
             (text, json!({ "url": url, "title": title }))
         }
         None => ("no tab".into(), json!({})),
-    }
-}
-
-/// Waits for a tab that was not there when `before` was read.
-async fn new_tab(session: &str, before: &[i32]) -> Result<i32, String> {
-    let start = Instant::now();
-    loop {
-        if let Some(id) = tabs_of(session).iter().map(|t| t.id).find(|id| !before.contains(id)) {
-            return Ok(id);
-        }
-        if start.elapsed() > LOAD_TIMEOUT {
-            return Err("Chromium did not open a tab".into());
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -685,6 +685,10 @@ async fn set_checked(tab: i32, at: &Locator, on: bool) -> Result<(), String> {
 /// `frame` puts a picture of the tab on the answer, for a server that files
 /// it and strips it before the CLI sees it (`surfaces::keep_frame`).
 pub async fn run(session: &str, action: BrowserAction, frame: bool) -> Answer {
+    // Listing tabs must not claim the reader's selection.
+    if matches!(action, BrowserAction::Tabs) {
+        return perform(session, action, None).await;
+    }
     let input = matches!(
         action,
         BrowserAction::Click { .. }
@@ -702,8 +706,7 @@ pub async fn run(session: &str, action: BrowserAction, frame: bool) -> Answer {
     let pictured = frame
         && !matches!(
             action,
-            BrowserAction::Tabs
-                | BrowserAction::Snapshot { .. }
+            BrowserAction::Snapshot { .. }
                 | BrowserAction::Get { .. }
                 | BrowserAction::Is { .. }
                 | BrowserAction::Screenshot { .. }
@@ -721,16 +724,14 @@ pub async fn run(session: &str, action: BrowserAction, frame: bool) -> Answer {
     // agent's tab, so a discarded one is woken first.
     let wakes = !matches!(
         action,
-        BrowserAction::Tabs
-            | BrowserAction::TabNew { .. }
+        BrowserAction::TabNew { .. }
             | BrowserAction::TabSwitch { .. }
             | BrowserAction::TabClose { .. }
             | BrowserAction::Close
     );
-    // `open` never lands in a tab the agent did not drive: with none of its
-    // own it opens one, rather than navigate the reader's page away.
-    let tab = if matches!(action, BrowserAction::Open { .. }) {
-        driven_id(session)
+    let tab = if let BrowserAction::Open { url } = &action {
+        web_url(url)?;
+        idle_tab(&tabs_of(session), reader_tab(session), url, true)
     } else {
         if wakes {
             resolve(session).await?;
@@ -754,11 +755,11 @@ pub async fn run(session: &str, action: BrowserAction, frame: bool) -> Answer {
     let run = NEXT_RUN.fetch_add(1, AtomicOrdering::Relaxed);
     RUN.scope(run, async {
         emit_driven(session, tab, verb.as_deref());
-        let mut answer = perform(session, action).await;
+        let mut answer = perform(session, action, tab).await;
         if input {
             let _ = relayout();
         }
-        let after = current(session);
+        let after = driven_id(session);
         if let Some(tab) = after {
             touch(tab);
             drive(session, tab);
@@ -868,27 +869,16 @@ pub fn driving(session: &str) -> bool {
     DRIVING.lock().unwrap().iter().any(|s| s == session)
 }
 
-async fn perform(session: &str, action: BrowserAction) -> Answer {
+async fn perform(session: &str, action: BrowserAction, target: Option<i32>) -> Answer {
     let ok = |text: String| Ok((text, json!({ "ok": true })));
     let clear = matches!(action, BrowserAction::Fill { .. });
     match action {
         BrowserAction::Open { url } => {
-            web_url(&url)?;
-            let tab = match driven_id(session) {
-                Some(tab) => {
-                    open_url(session, url, Some(tab)).await?;
-                    tab
-                }
-                None => {
-                    let before: Vec<i32> = tabs_of(session).iter().map(|t| t.id).collect();
-                    open_url(session, url, None).await?;
-                    let tab = new_tab(session, &before).await?;
-                    drive(session, tab);
-                    // Marked before it loads: `run` had no tab to mark.
-                    emit_driven(session, Some(tab), Some("open"));
-                    tab
-                }
-            };
+            let tab = open_url(session, url, target, false).await?;
+            if Some(tab) != target {
+                drive(session, tab);
+                emit_driven(session, Some(tab), Some("open"));
+            }
             wait_loaded(tab).await?;
             Ok(page(tab))
         }
@@ -934,9 +924,7 @@ async fn perform(session: &str, action: BrowserAction) -> Answer {
         BrowserAction::TabNew { url } => {
             let url = url.unwrap_or_else(|| "about:blank".into());
             web_url(&url)?;
-            let before: Vec<i32> = tabs_of(session).iter().map(|t| t.id).collect();
-            open_url(session, url, None).await?;
-            let tab = new_tab(session, &before).await?;
+            let tab = open_url(session, url, None, true).await?;
             drive(session, tab);
             // Marked before it loads: `run` marked the tab it was opened from.
             emit_driven(session, Some(tab), Some("tab_new"));
@@ -1698,13 +1686,38 @@ mod tests {
         assert!(js.contains(r#""by":"test_id""#), "the switch in HELPERS_JS spells it test_id");
     }
 
+    fn tab(id: i32, url: &str) -> TabInfo {
+        TabInfo { id, url: url.into(), ..Default::default() }
+    }
+
     #[test]
-    fn a_closed_tab_is_found_again_on_its_origin_alone() {
-        assert!(same_origin("http://localhost:3000/a?b", "http://localhost:3000/"));
-        assert!(!same_origin("http://localhost:3000/", "http://localhost:3001/"));
-        assert!(!same_origin("http://localhost:3000/", "https://localhost:3000/"));
-        assert!(!same_origin("about:blank", "about:blank"));
-        assert!(!same_origin("", ""));
+    fn open_prefers_the_requested_url_then_a_blank_then_the_same_origin() {
+        let url = "http://localhost:3000";
+        let tabs = [
+            tab(1, "http://localhost:3000/a?b"),
+            tab(2, "about:blank"),
+            tab(3, "http://localhost:3000/"),
+        ];
+        assert_eq!(idle_tab(&tabs, None, url, true), Some(3));
+        assert_eq!(idle_tab(&tabs, Some(3), url, true), Some(2));
+        assert_eq!(idle_tab(&tabs[..2], Some(2), url, true), Some(1));
+        assert_eq!(idle_tab(&tabs, Some(3), url, false), Some(1));
+    }
+
+    #[test]
+    fn automatic_selection_skips_selected_busy_and_unrelated_pages() {
+        let url = "http://localhost:3000/";
+        let tabs = [
+            tab(1, url),
+            TabInfo { busy: true, ..tab(2, url) },
+            tab(3, "http://localhost:3001/"),
+            tab(4, "https://localhost:3000/"),
+            tab(5, "http://example.org:3000/"),
+            tab(6, ""),
+        ];
+        assert_eq!(idle_tab(&tabs, Some(1), url, true), None);
+        assert_eq!(idle_tab(&tabs, Some(1), url, false), None);
+        assert_eq!(idle_tab(&[tab(1, "about:blank")], None, "about:blank", false), None);
     }
 
     #[test]

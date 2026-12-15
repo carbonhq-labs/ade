@@ -173,9 +173,11 @@ struct OrbHole {
 }
 
 /// One tab as the frontend sees it.
-#[derive(Clone, Serialize)]
+#[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TabInfo {
+    #[serde(skip)]
+    pub busy: bool,
     pub id: i32,
     pub url: String,
     pub title: String,
@@ -683,6 +685,10 @@ wrap_browser_process_handler! {
 
 // --- Tabs ------------------------------------------------------------------
 
+fn reader_tab(session: &str) -> Option<i32> {
+    active_id(session)
+}
+
 fn active_id(session: &str) -> Option<i32> {
     ACTIVE.lock().unwrap().as_ref()?.get(session).copied()
 }
@@ -779,6 +785,7 @@ fn tabs_of(session: &str) -> Vec<TabInfo> {
         .iter()
         .filter(|t| t.session == session)
         .map(|t| TabInfo {
+            busy: t.closing || t.loading || t.waking || t.opener.is_some(),
             id: t.id,
             url: t.url.clone(),
             title: t.title.clone(),
@@ -862,7 +869,7 @@ fn child_window_info() -> Result<WindowInfo, String> {
 /// Creates a browser for `session`, as tab `tab` when waking a discarded
 /// one. Its tab appears in `on_after_created`, which is where CEF hands the
 /// browser back. Main thread.
-fn create_tab(session: &str, url: &str, activate: bool, tab: Option<i32>) -> Result<(), String> {
+fn create_tab(session: &str, url: &str, activate: bool, tab: Option<i32>) -> Result<i32, String> {
     // The saved tabs go first, so a new one lands after them as it would have.
     restore(session);
     // Before `ensure_started`, which remembers a failure for the life of the
@@ -894,7 +901,7 @@ fn create_tab(session: &str, url: &str, activate: bool, tab: Option<i32>) -> Res
         context.as_mut(),
     );
     if ok == 1 {
-        Ok(())
+        Ok(tab)
     } else {
         creation_ended();
         Err("could not create the browser".into())
@@ -2203,8 +2210,17 @@ async fn awake(tab: i32) -> Result<(), String> {
     automation::wait_loaded(tab).await
 }
 
-async fn open_url(session: &str, url: String, tab: Option<i32>) -> Result<(), String> {
-    load(session.to_string(), url, tab, true)
+async fn open_url(session: &str, url: String, tab: Option<i32>, activate: bool) -> Result<i32, String> {
+    let id = load(session.to_string(), url, LoadTarget::Agent(tab), activate)?;
+    // Another tab can arrive first if the reader opens one at the same time.
+    let start = Instant::now();
+    while session_of(id).is_none() {
+        if start.elapsed() > automation::LOAD_TIMEOUT {
+            return Err("Chromium did not open a tab".into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok(id)
 }
 
 async fn nav(tab: i32, verb: &str) -> Result<(), String> {
@@ -2409,15 +2425,27 @@ pub fn browser_shutter_ready(shot: u64) {
 /// its pending tab standing otherwise, with nothing to say why.
 pub(super) fn browser_open(session_id: String, url: String, new_tab: bool, background: bool) -> Result<(), String> {
     let tab = if new_tab { None } else { active_id(&session_id) };
-    load(session_id, url, tab, !background)
+    load(session_id, url, LoadTarget::Reader(tab), !background).map(|_| ())
+}
+
+enum LoadTarget {
+    Reader(Option<i32>),
+    Agent(Option<i32>),
 }
 
 /// Loads `url` in `tab`, or in a new tab where that is `None` or has no
 /// browser. `carbon browser` names the agent's tab, which is not the reader's.
 /// A new tab is lit only where `activate` says so, or where none is lit yet.
-fn load(session_id: String, url: String, tab: Option<i32>, activate: bool) -> Result<(), String> {
+fn load(session_id: String, url: String, target: LoadTarget, activate: bool) -> Result<i32, String> {
     let (tx, rx) = mpsc::channel();
     on_main(move || {
+        // A discarded tab can become the reader's selection while it wakes.
+        let tab = match target {
+            LoadTarget::Reader(tab) => tab,
+            LoadTarget::Agent(tab) => tab.filter(|&id| {
+                active_id(&session_id) != Some(id) && !annotate::active(id) && !downloads::active(id)
+            }),
+        };
         if let Some((id, frame)) = tab.and_then(|id| Some((id, browser_of(id)?.main_frame()?))) {
             frame.load_url(Some(&CefString::from(url.as_str())));
             // Drawn at once, as a browser does: the address otherwise
@@ -2428,7 +2456,7 @@ fn load(session_id: String, url: String, tab: Option<i32>, activate: bool) -> Re
                 t.loading = true;
                 t.error = None;
             });
-            let _ = tx.send(Ok(()));
+            let _ = tx.send(Ok(id));
             return;
         }
         let _ = tx.send(create_tab(&session_id, &url, activate, None));

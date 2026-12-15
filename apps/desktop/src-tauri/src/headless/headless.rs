@@ -48,7 +48,9 @@ use platform::{spawn_chromium, Child};
 type Child = tokio::process::Child;
 
 /// One tab as `automation.rs` reads it.
+#[derive(Default)]
 pub struct TabInfo {
+    pub busy: bool,
     pub id: i32,
     pub url: String,
     pub title: String,
@@ -124,6 +126,7 @@ fn tabs_of(session: &str) -> Vec<TabInfo> {
         .iter()
         .filter(|t| t.session == session)
         .map(|t| TabInfo {
+            busy: t.loading,
             id: t.id,
             url: t.url.clone(),
             title: t.title.clone(),
@@ -131,6 +134,10 @@ fn tabs_of(session: &str) -> Vec<TabInfo> {
             discarded: t.target.is_none() && !t.loading,
         })
         .collect()
+}
+
+fn reader_tab(_session: &str) -> Option<i32> {
+    None
 }
 
 fn active_id(session: &str) -> Option<i32> {
@@ -197,16 +204,16 @@ fn send_cdp(tab: i32, _id: i32, mut message: Value) -> Result<(), String> {
     write(&session, &message).map(|_| ()).map_err(|_| "that tab is gone".to_string())
 }
 
-async fn open_url(session: &str, url: String, tab: Option<i32>) -> Result<(), String> {
+async fn open_url(session: &str, url: String, tab: Option<i32>, _activate: bool) -> Result<i32, String> {
     if let Some(tab) = tab.filter(|&t| live(t)) {
         // An unreachable server still answers a page, Chromium's own
         // error page, as on the Mac; `errorText` is not a refusal.
         automation::cdp(tab, "Page.navigate", json!({ "url": url })).await?;
-        return Ok(());
+        return Ok(tab);
     }
     let id = create_tab(session, &url, None).await?;
     set_active(session, Some(id));
-    Ok(())
+    Ok(id)
 }
 
 /// Back, forward, reload or stop.
@@ -923,4 +930,45 @@ pub fn close_session(session: &str) {
         automation::forget(id);
     }
     set_active(session, None);
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires Carbon's installed Chromium runtime"]
+async fn open_reuses_idle_tab_after_close() {
+    use carbon_proto::BrowserAction::{Close, Open, TabNew, Tabs};
+    let session = uuid::Uuid::now_v7().to_string();
+    let run = |action| automation::run(&session, action, false);
+    let (_, first) = run(TabNew { url: None }).await.unwrap();
+    let (_, second) = run(TabNew { url: None }).await.unwrap();
+    assert_ne!(first["id"], second["id"]);
+    run(Close).await.unwrap();
+    run(Open { url: "about:blank".into() }).await.unwrap();
+    let (_, tabs) = run(Tabs).await.unwrap();
+    close_session(&session);
+    assert_eq!(tabs.as_array().unwrap().len(), 1, "{tabs}");
+    assert_eq!(tabs[0]["id"], first["id"]);
+    assert_eq!(tabs[0]["active"], true);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn listing_tabs_does_not_claim_the_readers_page() {
+    let session = uuid::Uuid::now_v7().to_string();
+    let ids = [0, 1].map(|_| NEXT_TAB.fetch_add(1, Ordering::SeqCst));
+    TABS.lock().unwrap().extend(ids.map(|id| Tab {
+        id,
+        session: session.clone(),
+        target: None,
+        cdp: None,
+        url: "https://example.com/".into(),
+        title: String::new(),
+        loading: false,
+    }));
+    set_active(&session, Some(ids[0]));
+    automation::run(&session, carbon_proto::BrowserAction::Tabs, false).await.unwrap();
+    set_active(&session, Some(ids[1]));
+    let (_, tabs) = automation::run(&session, carbon_proto::BrowserAction::Tabs, false).await.unwrap();
+    close_session(&session);
+    assert_eq!(tabs[1]["active"], true, "{tabs}");
 }
