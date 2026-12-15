@@ -136,7 +136,7 @@ export default function TaskControls({ options, change, overview, w, project, ba
         <Labels kind="tags" options={options} change={change} w={w} />
       </DropdownMenuContent>
     </DropdownMenu>
-    {panel && project && w && <ProjectEnvironment key={project.id} panel={panel} project={project} workspace={w.id}
+    {panel && project && w && overview && <ProjectEnvironment key={project.id} panel={panel} project={project} workspace={w.id} overview={overview} w={w}
       close={() => setPanel(undefined)} owner={project.creator === overview?.user.id} simulated={!!overview?.local} />}
   </>;
 }

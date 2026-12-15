@@ -82,7 +82,8 @@ export function WorkspaceProjects({ w, overview, refresh, run, launch, share, co
           <form onSubmit={e => { e.preventDefault(); save(Object.fromEntries(new FormData(e.currentTarget))); }}>
             <fieldset disabled={!mine || !!p.archived} className="grid gap-3">
               <label className="grid gap-1">Name<Input name="name" required maxLength={180} defaultValue={p.name || p.repo} /></label>
-              {p.repo && <label className="grid gap-1">Base branch<Input name="branch" placeholder="Repository default" defaultValue={p.branch ?? ""} /></label>}
+              {p.repo && ("setupVersion" in p && p.setupVersion ? <p className="text-muted-foreground">Manage branches in Setup and snapshots.</p> :
+                <label className="grid gap-1">Base branch<Input name="branch" placeholder="Repository default" defaultValue={p.branch ?? ""} /></label>)}
               <MachineDefault w={w} overview={overview} p={p} />
               <label className="grid gap-1">Instructions for the creator’s Cloud tasks
                 <textarea className="rounded-xl border border-border bg-background p-3" name="instructions" maxLength={8000} defaultValue={p.instructions} rows={3} /></label>

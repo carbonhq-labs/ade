@@ -69,6 +69,8 @@ export async function projectSettings(store, w, uid, data, catalog) {
   }
   const name = field(data.name ?? old?.name ?? p.repo, "project name", 180);
   const branch = data.branch === undefined ? old?.branch ?? null : data.branch ? field(data.branch, "branch", 200) : null;
+  if (old && branch !== old.branch) requireThat(!await store.one("SELECT 1 FROM project_recipes WHERE project=?", id),
+    "Change the branch in project setup.", 409);
   requireThat(!branch || (/^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$/.test(branch) && !branch.includes("..")), "Choose a branch name.");
   const size = data.size === undefined ? old?.size ?? null : data.size || null;
   requireThat(!data.size || (catalog.sizes ?? sizes).some(s => s.id === size && canRun(w.plan, s)), "Choose an available machine size.");
@@ -81,6 +83,9 @@ export async function projectSettings(store, w, uid, data, catalog) {
 }
 
 const actions = {
+  previewCreate: "Created a private preview", previewShare: "Changed preview access", previewRevoke: "Revoked a preview",
+  handoffCapture: "Captured a task checkpoint", handoffRestore: "Restored a task checkpoint",
+  projectBuild: "Requested a setup build", projectSetup: "Changed project setup", taskVariable: "Changed a task variable",
   jobStart: "Requested a supervised job", jobCancel: "Requested job cancellation", keepAwake: "Changed machine keep-awake",
   deliveryPublish: "Published task changes", deliveryMerge: "Merged a task pull request",
   deliveryReply: "Replied to a task review", deliveryHold: "Changed task publishing hold",
@@ -93,7 +98,7 @@ const actions = {
   scheduleCreate: "Created an automation", scheduleDelete: "Deleted an automation", scheduleEnable: "Enabled an automation",
 };
 export async function recordActivity(store, action, actor, data, result) {
-  if ((action === "reviewSettings" && data.enabled === undefined) || !Object.hasOwn(actions, action) || (action === "projectConfig" && !data.edit)) return;
+  if ((action === "reviewSettings" && data.enabled === undefined) || !Object.hasOwn(actions, action) || (["projectConfig","projectSetup"].includes(action) && !data.edit)) return;
   await store.run("INSERT INTO workspace_log VALUES(?,?,?,?,?)", randomUUID(), action === "join" ? result.id : data.workspace,
     actor, actions[action], now());
 }

@@ -12,22 +12,34 @@ import { proxy, verifyProvider } from "./proxy.mjs";
 import { now, secret } from "./store.mjs";
 import { requireThat, Refusal, sizes } from "./plans.mjs";
 import { captureChanges } from "./taskChanges.mjs";
+import { boatSetup, checkout } from "./boatSetup.mjs";
+import { launchAgent } from "./boatSetupGuest.mjs";
+import { inspect } from "./inspection.mjs";
+import { screen } from "./screens.mjs";
+import { portRelay } from "./portRelay.mjs";
+
+export { checkout };
 
 const env = { HOME: process.env.HOME, PATH: process.env.PATH, BOAT_NO_UPDATE: "1" };
 const home = "/home/user";
 const maxSeconds = 30 * 86400;
 
 async function runBoat(...args) {
-  const { stdout } = await promisify(execFile)("boat", args, { env, timeout: 150_000, maxBuffer: 1024 * 1024 })
-    .catch(() => { throw new Refusal(502, "Boat couldn’t complete " + args[0] + ". Check Cloud capacity and access."); });
+  const timeout = args[0] === "snapshot" ? 900_000 : 150_000;
+  const { stdout } = await promisify(execFile)("boat", args, { env, timeout, maxBuffer: 1024 * 1024 })
+    .catch(error => {
+      if (args[0] === "snapshot" && args[1] === "rm" &&
+          /\b(?:saved_snapshot_not_found|saved snapshot (?:was )?not found)\b/i.test(`${error.stdout}\n${error.stderr}`)) return { stdout: "" };
+      throw new Refusal(502, "Boat couldn’t complete " + args[0] + ". Check Cloud capacity and access.");
+    });
   return stdout.trim();
 }
-async function upload(boat, vm, file, content) {
+async function upload(boat, vm, file, content, destination = home + "/" + file) {
   const dir = await mkdtemp(join(tmpdir(), "carbon-cloud-"));
   try {
     const path = join(dir, file);
     await writeFile(path, content, { mode: 0o600 });
-    await boat("files", "put", vm, path, home + "/" + file);
+    await boat("files", "put", vm, path, destination);
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
@@ -46,41 +58,14 @@ async function availablePort() {
   return port;
 }
 
-export async function availableSizes() {
-  const { machineTypes } = JSON.parse(await runBoat("limits", "--json"));
+export async function availableFleet(boat = runBoat) {
+  const { machineTypes, features } = JSON.parse(await boat("limits", "--all", "--json"));
   const available = sizes.filter(s => machineTypes.some(m => m.type === s.id && m.available));
   requireThat(available.length, "No supported Boat machine sizes available.");
-  return sizes.map(s => ({ ...s, available: available.includes(s) && s.available !== false }));
-}
-
-export async function checkout(boat, vm, m, repo, gateway) {
-  const raw = await boat("exec", vm, "--timeout", "120", "--json", "--", "sh", "-ec", `
-    export GIT_TERMINAL_PROMPT=0
-    url=http://127.0.0.1:7412/repo.git
-    branch=$2
-    if test "$3" = restore; then
-      cd "$HOME/project"
-      if test -z "$branch"; then
-        branch=$(git -c http.extraHeader="Authorization: Bearer $4" ls-remote --symref "$url" HEAD |
-          awk '$1=="ref:" && $3=="HEAD" {sub("^refs/heads/", "", $2); print $2}')
-      fi
-      git check-ref-format "refs/heads/$branch"
-      git -c http.extraHeader="Authorization: Bearer $4" fetch -q --no-tags "$url" "+refs/heads/$branch:refs/remotes/origin/$branch"
-      git checkout -qf -B "$branch" "refs/remotes/origin/$branch"
-    else
-      git -c http.extraHeader="Authorization: Bearer $4" clone -q -- "$url" "$HOME/project"
-      cd "$HOME/project"
-      if test -n "$branch"; then git checkout -q -B "$branch" "refs/remotes/origin/$branch"; fi
-    fi
-    git remote set-url origin "https://github.com/$1.git"
-    ${m.onCheckout ? "git symbolic-ref HEAD; git rev-parse --verify HEAD^{commit}" : ""}
-  `, "carbon", repo, m.branch ?? "", m.config?.restore ? "restore" : "fresh", gateway.token);
-  gateway.finishClone();
-  if (m.onCheckout) {
-    const match = /^refs\/heads\/([^\s\x00-\x1f]{1,240})\n([a-f0-9]{40})\n?$/.exec(JSON.parse(raw).stdout);
-    requireThat(match && (!m.branch || match[1] === m.branch), "Couldn’t identify the task’s pushed branch.", 502);
-    await m.onCheckout({ base: match[1], baseSha: match[2] });
-  }
+  return {
+    sizes: sizes.map(s => ({ ...s, available: available.includes(s) && s.available !== false })),
+    savedSnapshots: features?.some(f => f.key === "savedSnapshots" && f.available === true) ?? false,
+  };
 }
 
 function machineId(m) {
@@ -102,11 +87,13 @@ function processId(pid) {
 
 export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = carbon) {
   const connections = new Map();
+  const ports = portRelay(openTunnel, availablePort);
   function taskVM(m) {
     requireThat(m.kind === "task" && /^bx_[\w]+$/.test(m.provider), "Resume this Cloud task first.", 409);
     return m.provider;
   }
   function disconnect(id) {
+    ports.disconnect(id);
     const conn = connections.get(id);
     conn?.gateway.close();
     conn?.incoming?.kill();
@@ -126,9 +113,15 @@ export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = c
     try {
       conn.outgoing = openTunnel(vm, 7412, gateway.port, true);
       const path = m.project ? home + "/project" : null;
-      if (startup) await prepare(m, vm, clone, gateway, path);
+      if (startup) {
+        if (clone) await checkout(boat, vm, m, clone.repo, { token: clone.token, finishClone: gateway.finishClone });
+        await upload(boat, vm, ".carbon-gateway", gateway.token);
+        const launch = m.config ? ["python3", "-I", "-c", launchAgent, m.id, startup.launch] : ["sh", "-ec", startup.launch];
+        await boat("exec", vm, "--detach", "--", ...launch);
+      }
       await attach(m, vm, conn);
-      return m.session ?? await api.initialize(conn, m, path);
+      if (m.session && !m.config?.previousServers) return m.session;
+      return await api.initialize(conn, m, path);
     } catch (error) {
       disconnect(m.id);
       throw error;
@@ -154,82 +147,80 @@ export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = c
     return connect(m, vm, credential, m.deadline);
   }
   async function start(m, repo, deadline, credential, save, github) {
-    requireThat(await credential(), "The owner must connect this provider first.", 409);
-    const ttl = remaining(deadline);
     const config = m.config;
+    if (!config?.build) requireThat(await credential(), "The owner must connect this provider first.", 409);
+    const ttl = remaining(deadline);
+    const checkpoint = async () => {
+      deadline = await config.checkpoint?.() ?? deadline;
+      remaining(deadline);
+    };
+    function preflightFailed(error) {
+      if (config?.restore && !m.session && !config.build) error.restoreFailed = true;
+      throw error;
+    }
     let vm = m.provider;
+    let setup, plan;
+    const agent = config?.build ? null : runtime(m);
     if (!vm) {
       const out = await boat("new", "--type", m.size, "--ttl", ttl, "--visibility", "private",
         ...(config?.restore ? ["--from", config.snapshot] : []),
-        "--no-monitoring", "--no-env", "--label", "carbon_cloud=" + m.id, "--json");
+        "--no-monitoring", "--no-env", "--label", "carbon_cloud=" + m.id, "--json").catch(preflightFailed);
       vm = out.split("\n").map(line => JSON.parse(line)).find(event => event.event === "ready")?.id;
       requireThat(/^bx_[\w]+$/.test(vm), "Boat did not return a machine.", 502);
       await save(vm);
     } else {
-      requireThat(m.session, "Machine setup is incomplete.", 409);
+      requireThat(m.session && !config?.build, "Machine setup is incomplete.", 409);
+      disconnect(m.id);
       await boat("resume", machineId(m), "--ttl", ttl);
+      await m.beforeResume?.();
+      const raw = await boat("exec", vm, "--json", "--", "python3", "-c", probeServer);
+      const state = JSON.parse(raw).stdout.trim();
+      if (state === "warm" && !config?.reload) {
+        if (config?.restartPorts?.length) {
+          const probe = `import socket, sys, json
+def missing(port):
+    with socket.socket() as s:
+        s.settimeout(1)
+        return s.connect_ex(("127.0.0.1", int(port))) != 0
+print(json.dumps([int(p) for p in sys.argv[1:] if missing(p)]))`;
+          const result = await boat("exec", vm, "--json", "--", "python3", "-I", "-c", probe, ...config.restartPorts.map(String));
+          const missing = JSON.parse(JSON.parse(result).stdout);
+          const restart = config.restartPorts.filter(port => missing.includes(port));
+          if (restart.length) await boatSetup(boat, vm, m, {
+            upload: (...args) => upload(boat, vm, ...args), checkpoint, deadline: () => deadline,
+          }).startup(restart);
+        }
+        return connect(m, vm, credential, deadline);
+      }
+      requireThat(state === "cold" || state === "warm", "Couldn’t check the machine.", 502);
     }
-    if (!m.gatewayToken) Object.defineProperty(m, "gatewayToken", { value: secret() });
-    return connect(m, vm, credential, deadline, { repo, github });
-  }
-  async function prepare(m, vm, clone, gateway, path) {
-    const config = m.config;
-    const agent = runtime(m);
-    if (!m.session) {
-      await boat("exec", vm, "--timeout", "120", "--", "sh", "-ec", `
+    if (config) {
+      setup = boatSetup(boat, vm, m, {
+        upload: (...args) => upload(boat, vm, ...args), openTunnel, forward, github, checkpoint, deadline: () => deadline,
+      });
+      if (m.session) await setup.reset();
+      else plan = await setup.prepare(repo).catch(preflightFailed);
+      if (plan) await setup.initialize(plan.scripts);
+      if (config.build === "bake") return "build";
+    }
+    if (!m.session && agent) {
+      const install = () => boat("exec", vm, "--timeout", "120", "--", "sh", "-ec", `
         curl -fsSL https://carbonhq.sh/install.sh -o /tmp/install-carbon.sh
         CARBON_UPDATING=1 sh /tmp/install-carbon.sh >/dev/null 2>&1
         test -x "$HOME/.local/bin/carbon-serve"
         ${agent.install}
       `);
-      if (clone) await checkout(boat, vm, m, clone.repo, { token: clone.token, finishClone: gateway.finishClone });
-      if (m.project && !clone && !config?.restore) {
-        await boat("exec", vm, "--", "mkdir", "-p", path);
-        if (config?.files) {
-          await upload(boat, vm, ".carbon-copy", JSON.stringify(config.files));
-          await boat("exec", vm, "--", "python3", "-c", `from pathlib import Path
-import base64,json
-source = Path.home() / ".carbon-copy"
-root = (Path.home() / "project").resolve()
-for f in json.loads(source.read_text()):
-    target = (root / f["path"]).resolve()
-    target.relative_to(root)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("xb") as out:
-        out.write(base64.b64decode(f["content"], validate=True))
-source.unlink()`);
-        }
+      if (setup) await setup.phase("Install Carbon", install);
+      else {
+        await install();
+        if (m.project && !repo) await boat("exec", vm, "--", "mkdir", "-p", home + "/project");
       }
-      if (config && !config.restore) {
-        if (config.setup) {
-          await upload(boat, vm, ".carbon-setup", config.setup);
-          await boat("exec", vm, "--timeout", "120", "--", "sh", "-ec", 'cd "$HOME/project" && bash -e "$HOME/.carbon-setup" && rm "$HOME/.carbon-setup"');
-        }
-        // Capture dependencies before introducing personal variables, MCP or chat history.
-        if (config.snapshot) {
-          await boat("snapshot", vm, config.snapshot);
-          await config.builtSnapshot();
-        }
-      }
-      if (config) {
-        await upload(boat, vm, ".carbon-env", JSON.stringify(config.variables));
-        await upload(boat, vm, ".carbon-startup", config.startup);
-      }
-    } else {
-      const raw = await boat("exec", vm, "--json", "--", "python3", "-c", probeServer);
-      const state = JSON.parse(raw).stdout.trim();
-      if (state === "warm") return;
-      requireThat(state === "cold", "Couldn’t check the machine.", 502);
     }
-    await upload(boat, vm, ".carbon-gateway", gateway.token);
-    const launch = `if test -f "$HOME/.carbon-env"; then
-      cd "$HOME/project"
-      exec python3 -c 'import json,os,sys,subprocess
-os.environ.update(json.load(open(os.path.expanduser("~/.carbon-env"))))
-subprocess.run(["bash","-e",os.path.expanduser("~/.carbon-startup")],check=True)
-os.execl("/bin/sh","sh","-ec",sys.argv[1])' "$1"
-    else exec /bin/sh -ec "$1"; fi`;
-    await boat("exec", vm, "--detach", "--", "sh", "-ec", launch, "carbon", agent.launch);
+    if (plan?.info) await m.onCheckout?.(plan.info);
+    await setup?.startup();
+    if (config?.build) return "build";
+    if (!m.gatewayToken) Object.defineProperty(m, "gatewayToken", { value: secret() });
+    return connect(m, vm, credential, deadline, { repo: setup ? null : repo, github, launch: agent.launch });
   }
   async function providerInfo(m) {
     try {
@@ -257,10 +248,32 @@ os.execl("/bin/sh","sh","-ec",sys.argv[1])' "$1"
     }
   }
   return {
-    start, stop, reconnect, connected, providerInfo, requiresModel: true, verify: verifyProvider,
+    start, stop, reconnect, connected, providerInfo, requiresModel: true, verify: verifyProvider, setup: true,
+    inspect: (m, data) => ["desktop", "browser"].includes(data.op)
+      ? screen(boat, machineId(m), data) : inspect(boat, machineId(m), data),
+    previewPort: (m, port) => ports.port(m, port),
+    capture: m => api.rpc(connections.get(m.id), "managed_capture", { sessionId: m.session }),
+    async restore(m, checkpoint, operation) {
+      const session = await api.rpc(connections.get(m.id), "managed_install", { cwd: home + "/project", checkpoint, operation });
+      requireThat(session === operation, "Couldn’t confirm the handoff.", 502);
+      return session;
+    },
+    outcome: async (m, operation) => api.rpc(connections.get(m.id), "managed_outcome", { operation }),
+    history: (m, before) => api.history(connections.get(m.id), m, before),
+    checkSnapshots: async () => (await availableFleet(boat)).savedSnapshots,
+    async removeSnapshot(name) {
+      requireThat(typeof name === "string" && /^[a-z0-9][a-z0-9_-]*$/i.test(name), "Invalid snapshot name.");
+      await boat("snapshot", "rm", name);
+    },
     async renew(m, deadline) {
       await boat("extend", machineId(m), "--ttl", remaining(deadline));
       connections.get(m.id)?.gateway.renew(deadline);
+    },
+    async jobBootId(m) {
+      const raw = await boat("exec", machineId(m), "--json", "--", "/bin/cat", "/proc/sys/kernel/random/boot_id");
+      const id = JSON.parse(raw).stdout?.trim();
+      requireThat(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id), "Couldn’t identify the machine boot.", 502);
+      return id;
     },
     async startJob(m, command, timeout) {
       requireThat(typeof command === "string" && command.trim() && command.length <= 16384 && !command.includes("\0"), "Check the command.");
@@ -285,19 +298,21 @@ os.execl("/bin/sh","sh","-ec",sys.argv[1])' "$1"
     },
     async cancelJob(m, pid) {
       await boat("exec", machineId(m), "--kill", processId(pid), "--json");
+      const raw = await boat("exec", machineId(m), "--status", processId(pid), "--json");
+      requireThat(JSON.parse(raw).running === false, "Boat hasn’t confirmed the job stopped.", 502);
     },
     changes: (m, baseSha) => captureChanges(boat, taskVM(m), baseSha),
     async testTask(m, command) {
       requireThat(typeof command === "string" && command.trim() && command.length <= 16384 && !command.includes("\0"), "Check the test command.");
-      const result = await boat("exec", taskVM(m), "--timeout", "120", "--", "sh", "-ec",
+      const result = await boat("exec", taskVM(m), "--timeout", "120", "--json", "--", "sh", "-ec",
         'cd "$HOME/project"; if bash -eo pipefail -c -- "$1" </dev/null >/dev/null 2>&1; then printf passed; else printf failed; fi',
         "carbon", command);
-      return result === "passed";
+      return JSON.parse(result).stdout === "passed";
     },
     forget: disconnect,
     pulse: m => api.pulse(connections.get(m.id), m),
     chat: (m, prompt, task, delivery) => api.chat(connections.get(m.id), m, prompt, task, delivery),
     control: (m, task, data) => api.control(connections.get(m.id), m, task, data),
-    close() { for (const id of connections.keys()) disconnect(id); },
+    close() { ports.disconnect(); for (const id of connections.keys()) disconnect(id); },
   };
 }

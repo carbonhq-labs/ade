@@ -17,7 +17,7 @@ export type Person = { email?: string; id: string; name: string };
 export type TaskLabels = { folders: string[]; tags: string[] };
 export type Transcript = Resource & { name: string; updated: number };
 export type Resource = { labels?: TaskLabels; id: string; creator: string; audience: "private" | "specific" | "workspace"; users: string[] };
-export type Project = Resource & { repo: string; name?: string; branch?: string; size?: string; instructions?: string; archived?: number; updated?: number; fileCount?: number };
+export type Project = Resource & { repo: string; name?: string; branch?: string; size?: string; instructions?: string; archived?: number; updated?: number; fileCount?: number; setupVersion?: number | null };
 export type Machine = Resource & {
   pull?: { number: number; status: string };
   lease?: {
@@ -34,7 +34,9 @@ export type Job = {
 export type PendingPrompt = { id: string; text: string; state: "queued" | "uncertain" | "interrupted" };
 export type Provider = "anthropic" | "openai" | "xai" | "mistral" | "vercel" | "github";
 export type Catalog = {
+  inspection?: boolean; portPreviews?: boolean; handoff?: boolean;
   preview?: boolean; compute?: boolean; publishing?: boolean; lifecycle?: boolean; jobs?: boolean;
+  projectSetup?: boolean; setupBuilds?: boolean;
   agents: Record<string, Provider[]>;
   plans: { id: string; name: string; minutes: number; dollars: number }[];
   sizes: { id: string; ram: number; cpu: number; weight: number; plan?: string; available?: boolean }[];

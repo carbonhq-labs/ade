@@ -36,7 +36,8 @@ function referencesAccountData(value) {
 }
 
 export async function proxy(credential, deadline, forward = fetch, provider = "anthropic", clone, token = secret()) {
-  const [origin, ...paths] = destinations[provider];
+  const [origin, ...paths] = provider === null ? [] : destinations[provider];
+  if (clone) requireThat(/^[a-z0-9][a-z0-9-]*\/[a-z0-9_][a-z0-9._-]*$/i.test(clone.repo), "Invalid GitHub repository.");
   requireThat(typeof token === "string" && /^[\w-]+$/.test(token) && Number.isSafeInteger(deadline), "Invalid machine gateway.");
   const probe = secret();
   let requests = 0;
@@ -69,7 +70,8 @@ export async function proxy(credential, deadline, forward = fetch, provider = "a
       if (git) {
         if (!clone || now() >= deadline) return res.writeHead(403).end();
         url = "https://github.com/" + clone.repo + ".git" + req.url.slice("/repo.git".length);
-        const key = await clone.credential();
+        const key = await clone.credential(clone.repo);
+        if (!clone || now() >= deadline || abort.signal.aborted) return res.writeHead(403).end();
         if (key) headers.authorization = "Basic " + Buffer.from("x-access-token:" + key).toString("base64");
         if (body) headers["content-type"] = "application/x-git-upload-pack-request";
       } else {
@@ -107,5 +109,5 @@ export async function proxy(credential, deadline, forward = fetch, provider = "a
       if (until > deadline) requests = 0;
       deadline = until;
     },
-    close() { server.close(); server.closeAllConnections(); } };
+    close() { clone = null; server.close(); server.closeAllConnections(); } };
 }

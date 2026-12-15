@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select-field";
+import { useSetupReview } from "@/components/cloud/SetupReview";
 import { openCloudSettings, external, request, type Workspace, type Overview } from "@/lib/workspaceCloud";
 
 type Settings = {
@@ -22,13 +23,16 @@ export function Reviews({ w, overview }: { w: Workspace; overview: Overview }) {
         <div className="flex items-center justify-between gap-2">Repository
           <SelectField label="Repository" roundedMenu value={project.id} onChange={select}
             options={projects.map(p => ({ value: p.id, label: p.repo }))} /></div>
-        <ReviewForm key={project.id} workspace={w.id} project={project.id} overview={overview} />
+        <ReviewForm key={project.id} w={w} project={project.id} overview={overview} />
       </>}
     </div>
   </section>;
 }
 
-function ReviewForm({ workspace, project, overview }: { workspace: string; project: string; overview: Overview }) {
+function ReviewForm({ w, project, overview }: { w: Workspace; project: string; overview: Overview }) {
+  const workspace = w.id;
+  const { review, expectedSetup } = useSetupReview(w, overview.projectSetup ? w.projects.find(p => p.id === project) : undefined, overview.user.id);
+  const blocked = !!overview.projectSetup && expectedSetup === undefined;
   const [settings, setSettings] = useState<Settings>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -61,7 +65,7 @@ function ReviewForm({ workspace, project, overview }: { workspace: string; proje
         e.preventDefault();
         const data = Object.fromEntries(new FormData(e.currentTarget));
         const [harness, provider] = selected.split("/");
-        void save({ ...data, enabled: true, cap: Number(data.cap), publish: data.publish === "on", harness, provider });
+        if (!blocked) void save({ ...data, enabled: true, cap: Number(data.cap), publish: data.publish === "on", harness, provider, expectedSetup });
       }}>
         <fieldset disabled={busy} className="grid gap-3">
           <p className="text-muted-foreground">Review open PRs and new pushes, once per commit. Drafts and bots are skipped. Carbon checks the 100 most recently updated PRs and reviews up to 13,000 characters from the first 100 changed files.</p>
@@ -79,9 +83,10 @@ function ReviewForm({ workspace, project, overview }: { workspace: string; proje
           </details>
           {overview.compute === false ? <p>Publishing requires a connected Cloud worker. This preview cannot post to GitHub.</p>
             : !connected ? <Button variant="outline" size="sm" type="button" onClick={() => openCloudSettings.emit("accounts")}>Connect GitHub and a model</Button> : <>
+              {review}
               <label className="flex items-start gap-2"><input className="mt-1" type="checkbox" name="publish" required />
                 {overview.local ? "Run a simulated review on a sample PR. No GitHub post or model charge." : "Use my model, GitHub account and workspace minutes to publish review comments automatically. Carbon won’t approve or block merges."}</label>
-              <Button className="justify-self-end" size="sm">{settings.enabled ? "Save changes" : "Turn on reviews"}</Button>
+              <Button className="justify-self-end" size="sm" disabled={blocked}>{settings.enabled ? "Save changes" : "Turn on reviews"}</Button>
             </>}
         </fieldset>
       </form>

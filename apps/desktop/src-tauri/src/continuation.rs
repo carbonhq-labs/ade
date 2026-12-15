@@ -17,6 +17,8 @@ use crate::{
     store::{self, SessionIndexItem, SessionSnapshot},
 };
 
+pub(crate) mod managed;
+
 // Stay below a single WebSocket frame even after base64 and the conversation.
 const MAX_PACK: usize = 8 * 1024 * 1024;
 const MAX_HISTORY: usize = 2 * 1024 * 1024;
@@ -308,7 +310,49 @@ pub(crate) async fn capture(id: &str, target: &str) -> Result<Transfer> {
     })
 }
 
-/// Publish the new session only after the isolated worktree and its conversation are both ready.
+fn prepare_log(id: &str, history: &mut [AgentEvent]) -> Result<Vec<u8>> {
+    ensure!(
+        !history.is_empty() && history.iter().all(|e| message(e).is_some()),
+        "Invalid conversation."
+    );
+    let mut log = Vec::new();
+    for (i, event) in history.iter_mut().enumerate() {
+        event.session_id = id.to_owned();
+        event.seq = i as u64;
+        serde_json::to_writer(&mut log, event)?;
+        log.push(b'\n');
+    }
+    ensure!(log.len() <= MAX_HISTORY, "Conversation too large.");
+    Ok(log)
+}
+
+/// Publish the new session only after the checkout and its conversation are both ready.
+async fn publish(
+    mut item: SessionIndexItem,
+    history: Vec<AgentEvent>,
+    log: Vec<u8>,
+    sink: Sink,
+) -> Result<SessionSnapshot> {
+    item.handoff_pending = true;
+    let path = store::get_session_path(&item.session_id).await?;
+    let result: Result<()> = async {
+        fs::write(&path, log).await?;
+        store::append_session_index_item(item.clone()).await
+    }
+    .await;
+    if let Err(e) = result {
+        let _ = fs::remove_file(path).await;
+        return Err(e);
+    }
+    sink.emit(crate::orchestration::SESSION_CREATED, &item).ok();
+    Ok(SessionSnapshot {
+        index_item: item,
+        events: history,
+        older_before: None,
+        tail_baseline: None,
+    })
+}
+
 pub(crate) async fn restore(
     project: &str,
     mut transfer: Transfer,
@@ -317,19 +361,7 @@ pub(crate) async fn restore(
     target(project).await?;
     let id = Uuid::new_v4().to_string();
     let name = format!("move-{}", &id[..12]);
-    ensure!(
-        !transfer.history.is_empty() && transfer.history.iter().all(|e| message(e).is_some()),
-        "Invalid conversation."
-    );
-    let mut log = Vec::new();
-    for (i, event) in transfer.history.iter_mut().enumerate() {
-        event.session_id = id.clone();
-        event.seq = i as u64;
-        serde_json::to_writer(&mut log, event)?;
-        log.push(b'\n');
-    }
-    ensure!(log.len() <= MAX_HISTORY, "Conversation too large.");
-    let path = store::get_session_path(&id).await?;
+    let log = prepare_log(&id, &mut transfer.history)?;
     let cwd = checkout(project, &name, &transfer.repo).await?;
     let mut item = SessionIndexItem::new(
         &id,
@@ -346,24 +378,11 @@ pub(crate) async fn restore(
         None,
     );
     item.title = transfer.title;
-    item.handoff_pending = true;
-    let result: Result<()> = async {
-        fs::write(&path, log).await?;
-        store::append_session_index_item(item.clone()).await
+    let result = publish(item, transfer.history, log, sink).await;
+    if result.is_err() {
+        let _ = git::remove_worktree(project, &cwd, Some(&git::worktree_branch(&name))).await;
     }
-    .await;
-    if let Err(e) = result {
-        let _ = fs::remove_file(path).await;
-        let _ = git::remove_worktree(project, &cwd, item.branch.as_deref()).await;
-        return Err(e);
-    }
-    sink.emit(crate::orchestration::SESSION_CREATED, &item).ok();
-    Ok(SessionSnapshot {
-        index_item: item,
-        events: transfer.history,
-        older_before: None,
-        tail_baseline: None,
-    })
+    result
 }
 
 #[cfg(test)]

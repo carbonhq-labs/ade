@@ -1663,7 +1663,7 @@ impl SessionManager {
         // works, which is the more exact of the two baselines.
         // A fork into a new worktree starts as bare as a new session's.
         let _setup = crate::worktree_setup::StartOnDrop::new(
-            match unmade_worktree.as_ref().or(handoff) {
+            match unmade_worktree.as_ref().or(handoff.filter(|item| item.needs_worktree_setup())) {
                 Some(item) => crate::worktree_setup::prepare(session_id, &item.project_path).await,
                 None => None,
             },
@@ -1798,7 +1798,7 @@ impl SessionManager {
             return Err(error);
         }
         *guard = Some(child);
-        if old.needs_checkout_setup() {
+        if old.needs_worktree_setup() {
             if let Some(setup) = crate::worktree_setup::prepare(id, &old.project_path).await {
                 crate::worktree_setup::start(setup, old.cwd);
             }

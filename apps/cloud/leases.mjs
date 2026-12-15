@@ -65,6 +65,8 @@ export function leases(store, driver, authSecret, clock = now) {
     const next = await atomic(async () => {
       const w = await store.access(m.workspace, m.creator, false, true);
       const l = await read(m.id);
+      const current = await one("SELECT state FROM machines WHERE id=?" + store.lock, m.id);
+      requireThat(["starting","running"].includes(current?.state), "Reservation cancelled.", 409);
       requireThat(l.period === w.period && (l.extending ?? m.deadline) > clock(), "Reservation expired.", 409);
       if (l.extending) {
         requireThat(l.extending <= w.expires && await available(w, m) >= 0, "Reservation no longer available.", 402);
@@ -81,7 +83,7 @@ export function leases(store, driver, authSecret, clock = now) {
     if (!next) return;
     await driver.renew(m, next);
     await atomic(async () => {
-      const result = await run("UPDATE machines SET deadline=? WHERE id=? AND state='running' AND deadline=?", next, m.id, m.deadline);
+      const result = await run("UPDATE machines SET deadline=? WHERE id=? AND state IN ('running','starting') AND deadline=?", next, m.id, m.deadline);
       requireThat(result.changes, "Machine stopped during renewal.", 409);
       await run("UPDATE machine_leases SET extending=NULL WHERE machine=?", m.id);
     });
@@ -148,21 +150,25 @@ export function leases(store, driver, authSecret, clock = now) {
       await run("UPDATE pending_prompts SET state='queued' WHERE machine=? AND queued=? AND state='interrupted'", m.id, q.id);
     }
   }
-  async function heartbeat(m, l, pulse, job) {
+  async function heartbeat(m, l, pulse, job, pendingCompletion) {
     const at = clock();
     const active = !!pulse.working || !!pulse.waiting;
     const since = active ? l.active_since ?? at : null;
-    const activity = active || job || l.working || l.waiting || l.job ? at : l.activity;
+    const observed = active || job || l.working || l.waiting || l.job ? at : l.activity;
     if (Array.isArray(pulse.queued)) {
       const live = new Set(pulse.queued.map(q => q.id));
       for (const row of await all("SELECT id,queued FROM pending_prompts WHERE machine=? AND state='queued'", m.id)) {
         if (!live.has(row.queued)) await run("DELETE FROM pending_prompts WHERE id=?", row.id);
       }
     }
-    await run(`UPDATE machine_leases SET heartbeat=?,activity=?,active_since=?,working=?,waiting=?,job=?,reason=NULL WHERE machine=?`,
-      at, activity, since, Number(!!pulse.working), Number(!!pulse.waiting), Number(job), m.id);
+    const { activity } = await one(`UPDATE machine_leases SET heartbeat=?,activity=CASE WHEN activity>? THEN activity ELSE ? END,
+      active_since=?,working=?,waiting=?,job=?,reason=NULL WHERE machine=? RETURNING activity`,
+      at, observed, observed, since, Number(!!pulse.working), Number(!!pulse.waiting), Number(job), m.id);
     if (active && at - since >= 6 * hour) return "The agent reached the six-hour limit. Review the conversation before continuing.";
-    if (!active && !job && !(l.awake > at) && at - activity >= idleSeconds) return "Asleep after two minutes of inactivity.";
+    if (!active && !job && !(l.awake > at) && at - activity >= idleSeconds) {
+      if (!pendingCompletion) return "Asleep after two minutes of inactivity.";
+      if (at - activity >= 300) return "Cloud could not record the result. Check the conversation before retrying.";
+    }
     if (driver.renew && m.deadline - at <= renewBefore) await renew(m);
   }
   return { read, token, annotate, available, reserve, renew, release, touch, keepAwake, journal, accepted, pending, dismiss, restoreQueue, heartbeat };
