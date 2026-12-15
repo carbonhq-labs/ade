@@ -45,9 +45,27 @@ async function upload(boat, vm, file, content, destination = home + "/" + file) 
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
-function tunnel(vm, remote, local, reverse = false) {
-  const child = spawn("boat", ["forward", vm, "--remote", String(remote), "--local", String(local),
-    "--bind", "127.0.0.1", ...(reverse ? ["--reverse"] : [])], { env, stdio: ["pipe","ignore","ignore"] });
+export function tunnel(vm, remote, local, reverse = false) {
+  const listener = reverse ? remote : local;
+  const destination = reverse ? local : remote;
+  const group = process.platform !== "win32";
+  const child = spawn("boat", ["forward", vm, "--remote", String(destination), "--local", String(listener),
+    "--bind", "127.0.0.1", ...(reverse ? ["--reverse"] : [])], { env, detached: group, stdio: ["pipe","ignore","ignore"] });
+  if (group && child.pid) {
+    const stop = signal => {
+      try { return process.kill(-child.pid, signal); }
+      catch (error) {
+        if (error.code !== "ESRCH") throw error;
+        return false;
+      }
+    };
+    child.kill = (signal = "SIGTERM") => {
+      if (child.exitCode !== null || child.signalCode || child.killed) return false;
+      child.killed = stop(signal);
+      return child.killed;
+    };
+    child.once("exit", () => { if (!child.killed) stop("SIGTERM"); });
+  }
   child.on("error", () => child.kill());
   return child;
 }
