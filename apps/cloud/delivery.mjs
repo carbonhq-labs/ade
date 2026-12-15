@@ -49,7 +49,7 @@ function view(d, pr, change) {
   };
 }
 
-export function deliveries({ store, fleet, driver, models, publisher, authSecret, webhookSecret }) {
+export function deliveries({ store, fleet, driver, models, publisher, authSecret, webhookSecret, activity }) {
   const { one, run, all } = store;
   const key = hkdfSync("sha256", authSecret, "", "carbon/delivery/v1", 32);
   const busy = new Set();
@@ -79,11 +79,17 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
       m.id, repo.toLowerCase(), baseSha, encode(m.id, d));
   }
   async function save(id, d) {
-    const result = await run(`UPDATE task_delivery SET data=?,head=?,pr=?,status=?,held=?,revision=revision+1,
-      due=CASE WHEN ?=1 THEN NULL WHEN due IS NULL THEN ? ELSE due END WHERE machine=? AND revision=?`,
-      encode(id, d), d.head, d.number ?? null, d.job ? "Fixing" : d.status ?? null, Number(d.hold), d.finished || (!d.number && !d.pending) ? 1 : 0,
-      now() + 90, id, d.revision);
-    requireThat(result.changes, "Delivery changed. Refresh the task.", 409);
+    await store.atomic(async () => {
+      const result = await run(`UPDATE task_delivery SET data=?,head=?,pr=?,status=?,held=?,revision=revision+1,
+        due=CASE WHEN ?=1 THEN NULL WHEN due IS NULL THEN ? ELSE due END WHERE machine=? AND revision=?`,
+        encode(id, d), d.head, d.number ?? null, d.job ? "Fixing" : d.status ?? null, Number(d.hold), d.finished || (!d.number && !d.pending) ? 1 : 0,
+        now() + 90, id, d.revision);
+      requireThat(result.changes, "Delivery changed. Refresh the task.", 409);
+      if (d.number) {
+        const kind = d.status === "Merged" ? "merged" : "published";
+        await activity?.record(id, kind, { source: `pr:${d.number}:${kind}` });
+      }
+    });
     d.revision++;
   }
   async function access(id, workspace, uid) {

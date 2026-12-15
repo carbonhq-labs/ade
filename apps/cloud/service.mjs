@@ -16,6 +16,7 @@ import { billing } from "./billing.mjs";
 import { automations } from "./automations.mjs";
 import { crews, crewSchema } from "./crew.mjs";
 import { artifacts } from "./artifacts.mjs";
+import { taskActivity } from "./taskActivity.mjs";
 import { shared } from "./shared.mjs";
 import { machines } from "./machines.mjs";
 import { deliveries, deliverySchema } from "./delivery.mjs";
@@ -80,7 +81,10 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
   const environment = environments(store, configApi, setup, builds, driver);
   const publishing = !!publisher && !driver.disabled && !driver.simulated && !previewCode;
   const delegation = setupEnabled && !!driver.reader && !!driver.requiresModel;
+  const activityEnabled = !driver.disabled && !previewCode;
+  const activity = taskActivity(store, driver, activityEnabled);
   const fleet = machines(store, driver, models, environment, {
+    activity,
     crewPins: delegation ? id => crew.pins(id) : null,
     removeCrew: delegation ? m => crew.remove(m) : null,
     tools: setupEnabled, pauseDelivery: id => delivery?.pause("id=?", id),
@@ -89,20 +93,20 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
       UNION ALL SELECT 1 FROM review_rounds WHERE machine=? AND state IN ('Reviewing','Sending','Publishing')
       UNION ALL SELECT 1 FROM crew_items WHERE machine=? AND state IN ('Starting','Sending','Running','Revoked') LIMIT 1`, id, id, id),
   });
-  const delivery = publishing ? deliveries({ store, fleet, driver, models, publisher, authSecret, webhookSecret }) : null;
+  const delivery = publishing ? deliveries({ store, fleet, driver, models, publisher, authSecret, webhookSecret, activity }) : null;
   const ports = setupEnabled && driver.previewPort && previewGateway
     ? previewGateway({ url, store, fleet, driver, environment }) : null;
   const collaborate = await shared(store, fleet);
   const catalog = { preview: !!previewCode, compute: !driver.disabled, publishing, lifecycle: !driver.disabled, jobs: fleet.jobEnabled,
-    artifacts: true, artifactCapture: setupEnabled && !!driver.captureArtifact,
+    artifacts: true, artifactCapture: setupEnabled && !!driver.captureArtifact, taskActivity: activityEnabled,
     checkoutReviews: setupEnabled && !!driver.reviewCheckout, automationEvents: setupEnabled && !!driver.requiresModel, delegation,
     inspection: setupEnabled && !!driver.inspect, handoff: setupEnabled && !!driver.capture && !!driver.restore, portPreviews: !!ports,
     projectSetup: true, setupBuilds: setupEnabled && driver.savedSnapshots !== false,
     agents: driver.simulated ? { claude_code: agents.claude_code } : agents, plans, sizes: driver.sizes ?? sizes,
     providers: Object.keys(social), local: !!driver.simulated, demo: !!polar.demo };
   const scheduler = await automations(store, fleet, catalog, { models, authSecret, url });
-  const crew = crews(store, fleet, models, catalog, authSecret);
-  const artifact = artifacts(store, fleet, authSecret, catalog.artifactCapture);
+  const crew = crews(store, fleet, models, catalog, authSecret, activity);
+  const artifact = artifacts(store, fleet, authSecret, catalog.artifactCapture, activity);
   const removeMember = (workspace, member) => store.atomic(async () => {
     await store.one("SELECT id FROM workspaces WHERE id=?" + store.lock, workspace);
     await store.removeMember(workspace, member);
@@ -118,6 +122,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
       const workspaces = await store.overview(uid, driver.requiresModel ? async (owner, provider) => !await models.read(owner, provider) : undefined);
       await delivery?.annotate(workspaces, uid);
       if (catalog.lifecycle) await fleet.annotate(workspaces, uid);
+      if (activityEnabled) await activity.annotate(workspaces, uid);
       return {
         ...catalog, user: { id: uid, name: user.name, email: user.email }, connections: Object.keys(versions), versions,
         workspaces,
@@ -185,6 +190,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
       });
     }
     store.paid(w);
+    if (["taskFeed","taskMarkRead","taskFollow"].includes(action)) return activity.dispatch(action, w, uid, data);
     if (action.startsWith("artifact")) return artifact(action, w, user, data);
     if (action.startsWith("preview")) {
       requireThat(ports, "Private previews are unavailable.", 403);
@@ -399,6 +405,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
   await reviewer.recover();
   await crew.recover();
   let crewWork, crewCompletion;
+  let collecting, nextCollection = 0;
   let reviewWork;
   let reviewCompletion;
   let deliveryWork;
@@ -408,6 +415,10 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
   let nextSetup = 0;
   const cleanups = new Set();
   const timer = setInterval(() => {
+    if (activityEnabled && !collecting && now() >= nextCollection) {
+      nextCollection = now() + 15;
+      collecting = activity.tick().catch(() => console.error("Couldn’t update task activity")).finally(() => { collecting = null; });
+    }
     if (setupEnabled && !setupWork && now() >= nextSetup) {
       nextSetup = now() + 60;
       setupWork = builds.tick(fleet).catch(() => console.error("Could not check project setups")).finally(() => { setupWork = null; });
@@ -428,12 +439,12 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     clearInterval(timer);
     if (ports?.server.listening) await new Promise(resolve => ports.server.close(resolve));
     await new Promise(resolve => server.close(resolve));
-    await Promise.all([...cleanups, crewWork, crewCompletion, reviewWork, reviewCompletion, deliveryWork, scheduleWork, scheduleCompletion, setupWork, builds.close()]);
+    await Promise.all([...cleanups, collecting, crewWork, crewCompletion, reviewWork, reviewCompletion, deliveryWork, scheduleWork, scheduleCompletion, setupWork, builds.close()]);
     await fleet.sweep(true);
     await driver.close?.();
     await store.close();
   }
-  return { server, previewServer: ports?.server, store, fleet, scheduler, crew, reviewer, delivery, builds, close: () => closing ??= shutdown() };
+  return { server, previewServer: ports?.server, store, fleet, scheduler, crew, activity, reviewer, delivery, builds, close: () => closing ??= shutdown() };
 }
 
 export async function listen(app, port, host = "127.0.0.1") {

@@ -6,6 +6,7 @@ import { uniqueProject, useSetupReview } from "./SetupReview";
 import { ChatControls, RecoveredPrompts, usePresence, type Control } from "./ChatControls";
 import { CloudCrew } from "./CloudCrew";
 import { CloudArtifacts } from "./CloudArtifacts";
+import { CloudActivity } from "./CloudActivity";
 import { organization, organize, sizeAllowed } from "@/lib/taskOptions";
 import { ProjectEnvironment, type Panel } from "./ProjectEnvironment";
 import { useEffect, useRef, useState } from "react";
@@ -85,17 +86,22 @@ export default function Workspace({ w, overview, plan, launch, run, refresh, con
       {(["Machines", "Projects", "Members", "Billing"] as const).map(v =>
         <Button key={v} size="sm" variant={v === view ? "secondary" : "ghost"} aria-pressed={view === v}
           onClick={() => { setConfirm(""); setView(v); }}>{v}</Button>)}
-      <div className="ml-auto"><CloudArtifacts w={w} overview={overview} /></div>
+      <div className="ml-auto flex items-center gap-2">
+        <CloudActivity w={w} overview={overview} />
+        <CloudArtifacts w={w} overview={overview} />
+      </div>
     </nav>}
     <div className="min-h-48 py-3">
       {view === "Machines" && !creating && <>
-        {section && overview.artifacts && <div className="mb-3 flex items-center justify-between gap-2">
-          <span className="font-medium">Workspace files</span>
+        {section && (overview.artifacts || overview.taskActivity) && <div className="mb-3 flex flex-wrap items-center gap-2">
+          <span className="mr-auto font-medium">Workspace</span>
+          <CloudActivity w={w} overview={overview} />
           <CloudArtifacts w={w} overview={overview} />
         </div>}
-        {!!(localTasks.length + w.machines.length) && <Input className="mb-4" aria-label="Search tasks" placeholder="Search tasks, folders and tags" value={query} onChange={e => setQuery(e.target.value)} />}
-        {!!localTasks.length && <h2 className="font-medium">Shared local tasks</h2>}
-        {localTasks.filter(matches).map(t => <div key={t.id} className={row}>
+        {machine ? <Button size="xs" variant="ghost" onClick={() => setSelected("")}>Back to machines</Button> :
+          !!(localTasks.length + w.machines.length) && <Input className="mb-4" aria-label="Search tasks" placeholder="Search tasks, folders and tags" value={query} onChange={e => setQuery(e.target.value)} />}
+        {!machine && !!localTasks.length && <h2 className="font-medium">Shared local tasks</h2>}
+        {!machine && localTasks.filter(matches).map(t => <div key={t.id} className={row}>
           <div className="mr-auto min-w-0 flex-1"><p className="truncate">{t.name}</p>
             <span className="text-xs text-muted-foreground">Read-only {labels(t)}</span></div>
           {share(t)}
@@ -120,7 +126,7 @@ export default function Workspace({ w, overview, plan, launch, run, refresh, con
             </> : <Button size="sm" variant="outline" onClick={connect}>Connect a model in Accounts</Button>}
           </div>
           {connected && !w.machines.length && <p className="mx-auto max-w-xs py-10 text-center text-muted-foreground">Start a task or create a Cloud Atom.</p>}
-          {w.machines.filter(matches).sort((a, b) => Number(!!info[b.id]?.pinned) - Number(!!info[a.id]?.pinned)).map(m => <div key={m.id} className={row}>
+          {(machine ? [machine] : w.machines.filter(matches)).sort((a, b) => Number(!!info[b.id]?.pinned) - Number(!!info[a.id]?.pinned)).map(m => <div key={m.id} className={row}>
             {m.kind === "atom" ? <Atom className="size-4" /> : <Cloud className="size-4" />}
             <div className="mr-auto min-w-0 flex-[1_1_12rem]">
               <p className="truncate font-medium">{info[m.id]?.pinned && "Pinned · "}{m.name}</p>
@@ -145,6 +151,7 @@ export default function Workspace({ w, overview, plan, launch, run, refresh, con
                 <Button size="xs" variant="ghost" onClick={() => act("stop", { id: m.id })}>Stop</Button>
               </>}
               {m.state === "stopped" && <>
+                <CloudActivity w={w} overview={overview} m={m} />
                 <CloudArtifacts w={w} overview={overview} m={m} />
                 <CloudCrew workspace={w.id} m={m} overview={overview} />
                 <MachineControls workspace={w.id} m={m} overview={overview} />
@@ -307,7 +314,7 @@ export function Conversation({ m, workspace, overview, close, access, full }: {
   const liveControls = !!overview.lifecycle && overview.compute !== false && m.state === "running";
   const owner = m.creator === overview.user.id;
   const working = liveControls && chat?.working;
-  const team = overview.artifacts && overview.workspaces.find(w => w.id === workspace);
+  const team = (overview.artifacts || overview.taskActivity) && overview.workspaces.find(w => w.id === workspace);
   const activity = liveControls && machineActivity(m, !working);
   usePresence(log, workspace, id, liveControls);
   useEffect(() => {
@@ -357,6 +364,7 @@ export function Conversation({ m, workspace, overview, close, access, full }: {
         {activity && <p className="text-xs text-muted-foreground">{activity}</p>}
       </div>
       <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+        {!task && team && <CloudActivity w={team} overview={overview} m={m} />}
         {!task && team && <CloudArtifacts w={team} overview={overview} m={m} />}
         {!task && <CloudCrew workspace={workspace} m={m} overview={overview} />}
         <MachineControls workspace={workspace} m={m} overview={overview} />{access}

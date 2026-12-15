@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Refusal, requireThat } from "./plans.mjs";
 import { validateChanges } from "./taskChanges.mjs";
+import { resetTaskCursor } from "./taskActivity.mjs";
 
 export const toolsSchema = `
   CREATE TABLE IF NOT EXISTS port_previews(
@@ -45,6 +46,7 @@ async function finish(store, intent, session) {
     const saved = await store.run(`UPDATE machines SET session=? WHERE id=? AND session=? AND audience='private' AND state='running'`,
       session, machine, previous);
     requireThat(saved.changes, pending, 409);
+    await resetTaskCursor(store, machine, session);
     await store.run("INSERT INTO previous_sessions VALUES(?,?,?)", machine, previous, created);
     await store.run("DELETE FROM port_previews WHERE machine=?", machine);
     return session;

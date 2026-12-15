@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import { field, requireThat, Refusal } from "./plans.mjs";
 import { crewOutcomes } from "./crewProtocol.mjs";
 
-export function rpc({ port, token }, cmd, args = {}) {
+export function rpc({ port, token }, cmd, args = {}, timeout = 30_000) {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(`ws://127.0.0.1:${port}`);
-    const timer = setTimeout(fail, 30_000);
+    const timer = setTimeout(fail, timeout);
     function done() {
       clearTimeout(timer);
       socket.close();
@@ -20,7 +20,8 @@ export function rpc({ port, token }, cmd, args = {}) {
       try {
         const reply = JSON.parse(data);
         if (reply.v === 1) socket.send(JSON.stringify({ id: 1, cmd, args }));
-        else if (reply.id === 1 && Object.hasOwn(reply, "ok")) {
+        else if (reply.id === 1 && (Object.hasOwn(reply, "ok") ||
+          (cmd === "get_session_recovery" && reply.err === "unknown command get_session_recovery"))) {
           socket.onclose = null;
           resolve(reply.ok);
           done();
@@ -152,6 +153,74 @@ export async function control(conn, machine, task, data) {
 }
 
 const validCursor = value => Number.isSafeInteger(value) && value > 0;
+
+function turnKind({ status, stopReason, authFailed }) {
+  if (authFailed) return "failed";
+  if (/interrupt|cancel|abort/i.test(stopReason)) return "interrupted";
+  if (status === "error" || /max_tokens|max_turns|length|error|refusal|context_window_exceeded/i.test(stopReason)) return "failed";
+  if (status === "success") return "completed";
+}
+
+function signal({ ts, seq }, id, kind) {
+  const created = typeof ts === "string" && ts.includes("T") ? Math.floor(Date.parse(ts) / 1000) : NaN;
+  return Number.isFinite(created) ? { seq, id, kind, created } : { seq, id, kind };
+}
+
+const maxSignalPages = 4;
+const signalId = id => typeof id === "string" && id.length > 0 && id.length <= 512 && !id.includes("\0");
+
+async function taskTurns(read, sessionId, after) {
+  let page = after ? await read("get_session_recovery", { sessionId, after: [after] }) : undefined;
+  if (page === undefined) {
+    page = await read("get_session_by_id", { sessionId, turns: 30 });
+    requireThat(page?.sessionId === sessionId, "Session unavailable.", 409);
+  }
+  const recovered = page?.reset === false;
+  let cursor, before;
+  const turns = new Map();
+  for (let n = 1; ; n++) {
+    requireThat(Array.isArray(page?.events) && (page.sessionId === undefined || page.sessionId === sessionId),
+      "Session unavailable.", 409);
+    for (let i = page.events.length - 1; i >= 0; i--) {
+      const e = page.events[i];
+      if (e.sessionId !== sessionId || e.subagent || !signalId(e.id)) continue;
+      cursor ??= e.id;
+      if (e.id === after) return { cursor, turns };
+      if (e.payload.type !== "turn_completed") continue;
+      const kind = turnKind(e.payload);
+      if (kind) turns.set(e.id, signal(e, e.id, kind));
+    }
+    if (recovered) break;
+    if (page.olderBefore == null) return { cursor: cursor ?? null, turns: after ? new Map() : turns };
+    requireThat(validCursor(page.olderBefore) && (before === undefined || page.olderBefore < before),
+      "Invalid conversation cursor from Carbon.", 502);
+    if (n === maxSignalPages) break;
+    before = page.olderBefore;
+    page = await read("get_session_page", { sessionId, turns: 30, before });
+  }
+  return { cursor: cursor ?? after, turns };
+}
+
+export async function taskSignals(conn, machine, after = null) {
+  const sessionId = machine.session;
+  requireThat(conn && sessionId, "Session unavailable.", 409);
+  const deadline = performance.now() + 5000;
+  const read = (cmd, args) => rpc(conn, cmd, args, Math.max(1, deadline - performance.now()));
+  const { cursor, turns } = await taskTurns(read, sessionId, after);
+  const live = await read("live_state");
+  const asks = new Map();
+  for (const e of live.asks) {
+    if (e.sessionId !== sessionId || e.subagent) continue;
+    const { type, requestId } = e.payload;
+    if (!signalId(requestId)) continue;
+    if (type === "permission_requested" || type === "questions_asked") {
+      asks.set(requestId, signal(e, requestId, type === "permission_requested" ? "permission" : "question"));
+    }
+  }
+  const events = [...turns.values()].reverse().concat([...asks.values()]);
+  if (events.every(e => Number.isSafeInteger(e.seq))) events.sort((a, b) => a.seq - b.seq);
+  return { cursor, events: events.map(({ seq, ...event }) => event) };
+}
 
 async function messagePage(conn, machine, sessionId, before) {
   const snapshot = await rpc(conn, before === undefined ? "get_session_by_id" : "get_session_page",
