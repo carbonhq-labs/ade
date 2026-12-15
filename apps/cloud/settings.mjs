@@ -97,6 +97,8 @@ const actions = {
   transcriptCreate: "Shared a local task", transcriptDelete: "Stopped sharing a local task",
   scheduleCreate: "Created an automation", scheduleDelete: "Deleted an automation", scheduleEnable: "Enabled an automation",
   scheduleRun: "Requested an automation run", schedulePause: "Paused an automation",
+  crewPlan: "Requested a delegation plan", crewStart: "Approved delegated work", crewCancel: "Cancelled a delegated task",
+  crewAnswer: "Answered a crew decision", crewReport: "Requested a crew report",
 };
 export async function recordActivity(store, action, actor, data, result) {
   if (action === "reviewSettings" && data.enabled === undefined) {

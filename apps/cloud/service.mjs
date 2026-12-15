@@ -14,6 +14,7 @@ import { open, secret, hash, now } from "./store.mjs";
 import { field, plans, sizes, Refusal, requireThat } from "./plans.mjs";
 import { billing } from "./billing.mjs";
 import { automations } from "./automations.mjs";
+import { crews, crewSchema } from "./crew.mjs";
 import { shared } from "./shared.mjs";
 import { machines } from "./machines.mjs";
 import { deliveries, deliverySchema } from "./delivery.mjs";
@@ -61,7 +62,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     await store.exec(deliverySchema);
     await store.exec(leaseSchema);
     await store.exec(jobSchema);
-    await store.exec(recipeSchema + buildSchema + environmentSchema + toolsSchema);
+    await store.exec(recipeSchema + buildSchema + environmentSchema + toolsSchema + crewSchema);
   }
   if (typeof polar === "function") polar = await polar(store);
   const auth = betterAuth(config);
@@ -77,23 +78,33 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
   const builds = setupBuilds(store, driver, setup, setupEnabled);
   const environment = environments(store, configApi, setup, builds, driver);
   const publishing = !!publisher && !driver.disabled && !driver.simulated && !previewCode;
+  const delegation = setupEnabled && !!driver.reader && !!driver.requiresModel;
   const fleet = machines(store, driver, models, environment, {
+    crewPins: delegation ? id => crew.pins(id) : null,
+    removeCrew: delegation ? m => crew.remove(m) : null,
     tools: setupEnabled, pauseDelivery: id => delivery?.pause("id=?", id),
     authSecret, builds, checkout: publishing ? (m, repo, info) => delivery.checkout(m, repo, info) : null,
     pendingCompletion: id => store.one(`SELECT 1 FROM schedule_runs WHERE machine=? AND finished IS NULL
-      UNION ALL SELECT 1 FROM review_rounds WHERE machine=? AND state IN ('Reviewing','Sending','Publishing') LIMIT 1`, id, id),
+      UNION ALL SELECT 1 FROM review_rounds WHERE machine=? AND state IN ('Reviewing','Sending','Publishing')
+      UNION ALL SELECT 1 FROM crew_items WHERE machine=? AND state IN ('Starting','Sending','Running','Revoked') LIMIT 1`, id, id, id),
   });
   const delivery = publishing ? deliveries({ store, fleet, driver, models, publisher, authSecret, webhookSecret }) : null;
   const ports = setupEnabled && driver.previewPort && previewGateway
     ? previewGateway({ url, store, fleet, driver, environment }) : null;
   const collaborate = await shared(store, fleet);
   const catalog = { preview: !!previewCode, compute: !driver.disabled, publishing, lifecycle: !driver.disabled, jobs: fleet.jobEnabled,
-    checkoutReviews: setupEnabled && !!driver.reviewCheckout, automationEvents: setupEnabled && !!driver.requiresModel,
+    checkoutReviews: setupEnabled && !!driver.reviewCheckout, automationEvents: setupEnabled && !!driver.requiresModel, delegation,
     inspection: setupEnabled && !!driver.inspect, handoff: setupEnabled && !!driver.capture && !!driver.restore, portPreviews: !!ports,
     projectSetup: true, setupBuilds: setupEnabled && driver.savedSnapshots !== false,
     agents: driver.simulated ? { claude_code: agents.claude_code } : agents, plans, sizes: driver.sizes ?? sizes,
     providers: Object.keys(social), local: !!driver.simulated, demo: !!polar.demo };
   const scheduler = await automations(store, fleet, catalog, { models, authSecret, url });
+  const crew = crews(store, fleet, models, catalog, authSecret);
+  const removeMember = (workspace, member) => store.atomic(async () => {
+    await store.one("SELECT id FROM workspaces WHERE id=?" + store.lock, workspace);
+    await store.removeMember(workspace, member);
+    await crew.revoke(workspace);
+  });
   const reviewer = reviews(store, fleet, models, catalog, driver.github ?? (driver.simulated ? async () => {
     throw new Refusal(409, "GitHub publishing needs a connected Cloud worker.");
   } : undefined), authSecret);
@@ -149,7 +160,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
         requireThat(uid !== w.owner, "The owner must remain a member.", 403);
         requireThat(!await store.one("SELECT 1 FROM machines WHERE workspace=? AND creator=? AND state NOT IN ('stopped','deleted')", id, uid),
           "Stop your machines before leaving.", 409);
-        await store.removeMember(id, uid);
+        await removeMember(id, uid);
         await store.atomic(() => builds.retire("creator=? AND project IN (SELECT id FROM projects WHERE workspace=?)", uid, id));
         await delivery?.pause("workspace=? AND creator=?", id, uid);
         await fleet.sweep(false, false, { workspace: id, creator: uid });
@@ -215,6 +226,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
       return result;
     }
     if (action.startsWith("schedule")) return scheduler.dispatch(action, w, user, data);
+    if (action.startsWith("crew")) return crew.dispatch(action, w, user, data);
     if (action.startsWith("shared") || action.startsWith("canvas")) return collaborate(action, w, user, data);
     if (action === "issueSource") {
       const source = field(data.id, "source", 180);
@@ -261,7 +273,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
       const member = field(data.member, "member");
       requireThat(member !== uid && member !== w.owner, "The owner must remain a member.");
       requireThat(w.owner === uid || !await store.admin(id, member), "Only the owner can remove admins.", 403);
-      await store.removeMember(id, member);
+      await removeMember(id, member);
       await store.atomic(() => builds.retire("creator=? AND project IN (SELECT id FROM projects WHERE workspace=?)", member, id));
       await delivery?.pause("workspace=? AND creator=?", id, member);
       await fleet.sweep(false, false, { workspace: id, creator: member });
@@ -280,7 +292,10 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     }
     if (action === "share") {
       const resource = field(data.id, "resource");
-      await fleet.share(w, uid, resource, data.audience, data.users, scheduler.resourceChanged);
+      await fleet.share(w, uid, resource, data.audience, data.users, async (workspace, id) => {
+        await crew.share(workspace, id, data.audience);
+        await scheduler.resourceChanged(workspace, id);
+      });
       await delivery?.pause("workspace=? AND (id=? OR (project=? AND creator!=?))", id, resource, resource, uid);
       await fleet.sweep(false, false, { workspace: id, project: resource });
       return;
@@ -377,6 +392,8 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
   await builds.recover();
   await fleet.sweep();
   await reviewer.recover();
+  await crew.recover();
+  let crewWork, crewCompletion;
   let reviewWork;
   let reviewCompletion;
   let deliveryWork;
@@ -393,6 +410,8 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     if (delivery) deliveryWork ??= delivery.tick().catch(() => console.error("Couldn’t sync task pull requests")).finally(() => { deliveryWork = null; });
     reviewCompletion ??= reviewer.complete().catch(() => console.error("Couldn’t finish reviews")).finally(() => { reviewCompletion = null; });
     scheduleCompletion ??= scheduler.complete().catch(() => console.error("Couldn’t finish automations")).finally(() => { scheduleCompletion = null; });
+    crewCompletion ??= crew.complete().catch(() => console.error("Couldn’t collect crew reports")).finally(() => { crewCompletion = null; });
+    crewWork ??= crew.provision().catch(() => console.error("Couldn’t start delegated work")).finally(() => { crewWork = null; });
     reviewWork ??= reviewer.provision().catch(() => console.error("Couldn’t check reviews")).finally(() => { reviewWork = null; });
     const cleanup = fleet.sweep(false, true).catch(() => console.error("Cleanup failed")).finally(() => cleanups.delete(cleanup));
     cleanups.add(cleanup);
@@ -404,12 +423,12 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     clearInterval(timer);
     if (ports?.server.listening) await new Promise(resolve => ports.server.close(resolve));
     await new Promise(resolve => server.close(resolve));
-    await Promise.all([...cleanups, reviewWork, reviewCompletion, deliveryWork, scheduleWork, scheduleCompletion, setupWork, builds.close()]);
+    await Promise.all([...cleanups, crewWork, crewCompletion, reviewWork, reviewCompletion, deliveryWork, scheduleWork, scheduleCompletion, setupWork, builds.close()]);
     await fleet.sweep(true);
     await driver.close?.();
     await store.close();
   }
-  return { server, previewServer: ports?.server, store, fleet, scheduler, reviewer, delivery, builds, close: () => closing ??= shutdown() };
+  return { server, previewServer: ports?.server, store, fleet, scheduler, crew, reviewer, delivery, builds, close: () => closing ??= shutdown() };
 }
 
 export async function listen(app, port, host = "127.0.0.1") {

@@ -68,6 +68,10 @@ export function environments(store, personal, recipes, builds, driver) {
         };
         config = { servers: [], variables: {} };
       } else if (fresh) {
+        if (data.expectedCopy !== undefined) {
+          const copy = await one("SELECT updated FROM project_copies WHERE project=?", p.id);
+          requireThat((copy?.updated ?? null) === data.expectedCopy, "The uploaded copy changed. Review it before starting.", 409);
+        }
         config = await recipe(m, p, review, data.repositories);
         requireThat((data.expectedSetup ?? 0) === config.version, "Project setup changed. Review it before starting.", 409);
         pin = {
