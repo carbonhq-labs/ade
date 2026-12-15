@@ -41,6 +41,7 @@ export type PendingPrompt = { id: string; text: string; state: "queued" | "uncer
 export type Provider = "anthropic" | "openai" | "xai" | "mistral" | "vercel" | "github";
 export type Catalog = {
   sandbox?: { enrollment: boolean; checkout: boolean };
+  privateTasks?: boolean;
   apiAccess?: boolean;
   taskActivity?: boolean;
   artifacts?: boolean; artifactCapture?: boolean;
@@ -68,6 +69,7 @@ export function canPublish(catalog: Catalog) {
   return catalog.publishing === true && !catalog.preview && !catalog.local && !catalog.demo && catalog.compute !== false;
 }
 export type Chat = {
+  pending?: boolean; stale?: boolean;
   working: boolean; messages: { role: string; text: string }[]; tasks: { id: string; title: string }[];
   queued?: { id: string; text: string }[]; asks?: PendingAsk[];
 };
@@ -152,10 +154,10 @@ export function hasModelConnection(overview: Overview) {
   return Object.values(overview.agents).some(ids => ids.some(id => overview.connections.includes(id)));
 }
 
-export function useCloudAccount(billing = false) {
+export function useCloudAccount(scope: boolean | "tasks" = false) {
   const snapshot = useSyncExternalStore(changed.subscribe, () => account);
   const { overview } = snapshot;
-  const w = currentWorkspace(snapshot, billing);
+  const w = currentWorkspace(snapshot, scope === true || (scope === "tasks" && !!overview?.privateTasks));
   const plan = overview?.plans.find(item => item.id === w?.plan);
   const ready = !!plan && !!overview && overview.compute !== false && hasModelConnection(overview);
   return { overview, w, hasSession: snapshot.hasSession, signup: overview ? snapshot.signup : null, plan, ready };

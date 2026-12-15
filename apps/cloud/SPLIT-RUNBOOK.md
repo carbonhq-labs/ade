@@ -1,6 +1,6 @@
 # Split Cloud rehearsal
 
-These are **local rehearsals**, not a way to enable production. Use synthetic data only. Do not point a desktop build, public proxy, real checkout or customer repository at these processes. The API and separate billing listener bind to IPv4 loopback. The worker has no HTTP listener. The CLI refuses live credentials and cannot select Boat.
+These are **local rehearsals**, not a way to enable production. Use synthetic data and a dedicated desktop test build only. Do not point a public proxy, real checkout or customer repository at these processes. The API and separate billing listener bind to IPv4 loopback. The worker has no HTTP listener. The CLI refuses live credentials and cannot select Boat.
 
 ## Run the journey
 
@@ -9,7 +9,7 @@ From `apps/cloud`, with Node 24, the workspace dependencies and Rust installed:
 ```sh
 unset BOAT_API_KEY POLAR_ACCESS_TOKEN POLAR_WEBHOOK_SECRET PREVIEW_CODE DATABASE_URL
 pnpm run build:serve
-node --test split*.test.mjs dispatchQueue.test.mjs
+node --test split*.test.mjs dispatchQueue.test.mjs desktopTasks.test.mjs
 ```
 
 For Postgres, repeat with `CARBON_TEST_PG_SOCKET` set to the absolute socket directory of a **disposable local cluster**. The suite needs permission to create and drop databases and login roles, local socket authentication for those test identities, and matching `pg_dump` and `pg_restore` clients. Never enable trust authentication on a shared server. Without the variable the tests use SQLite and skip the Postgres role drill.
@@ -20,7 +20,7 @@ For Postgres, repeat with `CARBON_TEST_PG_SOCKET` set to the absolute socket dir
 
 ## Try desktop checkout without providers
 
-Use a disposable local Postgres cluster as above. The fixture creates a unique database and three temporary logins. It starts only the API and billing listeners, not a worker. Never use it on shared infrastructure. From `apps/cloud`:
+Use a disposable local Postgres cluster and build `carbon-serve` as above. The fixture creates a unique database and three temporary logins. It runs the API, billing and private worker in one test process with separate database connections. Only this fixture adds an empty private project and synthetic model connection after checkout. Never use it on shared infrastructure. From `apps/cloud`:
 
 ```sh
 unset BOAT_API_KEY POLAR_ACCESS_TOKEN POLAR_WEBHOOK_SECRET DATABASE_URL PREVIEW_CODE
@@ -34,10 +34,11 @@ VITE_CARBON_CLOUD_URL=http://127.0.0.1:4719 pnpm dev --host 127.0.0.1
 ```
 
 1. Open `http://127.0.0.1:1420/demo/workspace-cloud.html`. Choose **Create an account** from sign-in or **My account**. Use a synthetic email and a unique disposable password. The fixture prints the path of a private mailbox file, not its contents. Paste the latest code from that file into Carbon. Do not share it.
-2. Name the unpaid workspace and select a plan. In the new tab, leave the payment unconfirmed and return to Carbon. **Check payment** must not give you an allowance. Confirm the test subscription in the other tab. Carbon now shows the verified plan and available weighted minutes, not a machine launcher.
-3. Select **Manage subscription** and cancel the test subscription. Return to Carbon and check that it no longer shows the allowance. `splitDesktop.test.mjs` also verifies that cancellation blocks a newly submitted task and a queued one.
-4. **Continue with Free** never needs a subscription or account. The test allowance cannot enable desktop Cloud machines, shared projects or Atoms. Continue to the regular local setup. Sign out before ending the drill.
-5. Stop the fixture with Ctrl+C before shutting down Postgres. It removes the mailbox, database and roles. A hard kill can leave test data behind: check the isolated cluster for `desktop<uuid>` and matching `carbon_desktop<uuid>_*` logins before discarding the cluster.
+2. Name the unpaid workspace and select a plan. In the new tab, leave the payment unconfirmed and return to Carbon. **Check payment** must not give you an allowance. Confirm the test subscription in the other tab. Check the verified plan and available weighted minutes, then continue into the desktop.
+3. Choose **New private task** under the workspace’s Sandbox heading in the sidebar (above Profile in the browser harness). Refresh if the test project is still being prepared. Pick a size and send a short task. After the worker accepts it, wait for the test agent’s message, then reply. The reservation should not double. Close the chat and reopen it from the task list.
+4. In **My account**, select **Manage subscription** and cancel. Check that Carbon removes the allowance and sandbox tasks. `desktopTasks.test.mjs` checks queued writes, lost responses, changed configuration, sign-out and cancellation on a real local guest.
+5. **Continue with Free** never needs a subscription or account. The test allowance cannot enable paid machines, shared projects or Atoms. Sign out before ending the drill.
+6. Stop the fixture with Ctrl+C before shutting down Postgres. It removes the mailbox, database and roles. A hard kill can leave test data behind: check the isolated cluster for `desktop<uuid>` and matching `carbon_desktop<uuid>_*` logins before discarding the cluster.
 
 For a different port, set `PORT` on the fixture and match `VITE_CARBON_CLOUD_URL` to the printed API address. Match `DESKTOP_ORIGIN` to the exact browser origin, including the port. The API allows only that optional loopback origin, its own origin and the packaged Tauri origins.
 
@@ -72,7 +73,7 @@ Use this profile to check production permission boundaries **without** activatin
 
    Hyphens in the name become underscores. Use no memberships, elevated attributes, object ownership or additional grants. Use the default `public` search path. Migration revokes PUBLIC database privileges and schema creation **in this dedicated database**. It grants only the operations listed in `splitRoles.mjs`. Nullable `split_guard` columns let the roles take Postgres row locks without permission to change identity, membership or billing fields. Row policies protect accepted writes and block worker deletion of access grants. The manifest pins those policies. Verify them again after restoring a backup.
 2. Generate an Ed25519 pair in private storage. Supply `CARBON_PROOF_PUBLIC_KEY` as single-line base64 DER SPKI to all roles. Only billing gets `CARBON_PROOF_PRIVATE_KEY` (base64 DER PKCS#8). Do not set `CARBON_PROOF_SECRET`. Pin `CARBON_SPLIT_PLUS_PRODUCT`, `CARBON_SPLIT_PRO_PRODUCT` and `CARBON_SPLIT_MAX_PRODUCT` to the same three distinct **sandbox** product UUIDs on every process. The automated tests inject local equivalents and do not call Polar.
-3. Set `CARBON_SPLIT_DATABASE_URL` separately per process. The isolated CLI requires the same `CARBON_SPLIT_BILLING_PORT` on migration, API and billing. This separate loopback address is pinned at migration. Upgrading an isolated version 2 installation to **version 3** requires stopping all roles, backing up the database, then running `migrate` with the original secrets and the billing port. It adds one-time tickets and updates grants. Verify `status` before restarting. Do not reuse the basic rehearsal database, which stays at version 2.
+3. Set `CARBON_SPLIT_DATABASE_URL` separately per process. The isolated CLI requires the same `CARBON_SPLIT_BILLING_PORT` on migration, API and billing. This separate loopback address is pinned at migration. To upgrade an isolated version 2 or 3 installation to **version 4**, stop all roles, back up the database, then run `migrate` with the original secrets and billing port. Version 3 added one-time tickets. Version 4 adds encrypted conversation snapshots and lets the worker check session ID, member ID and expiry, but not read bearer tokens. Verify `status` before restarting. Do not reuse the basic rehearsal database, which stays at version 2.
 
    The following table replaces the basic rehearsal secret table. Use a protected secret manager and TLS for remote database connections. Never put URLs containing passwords on command lines.
 
@@ -94,6 +95,14 @@ Registration is opt-in. Set `CARBON_SPLIT_SENDMAIL` only on the API to an absolu
 2. Within ten minutes, POST `{email,code,name,password}` to `/onboarding/finish`. Only the recipient chooses the password. The code becomes usable only after the mail transport accepts it. Resending retires the old code, even if an earlier submission finishes late. The service stores a keyed digest, not the code.
 3. Sign in separately at `/api/auth/sign-in/email` with `{email,password}` and the configured `Origin`. Use the returned `set-auth-token` as a bearer token for POST `/onboarding/workspace` with `{name}`. A retry returns the same first workspace. No plan, connection, API key or compute is granted. Free stays local.
 4. In the isolated profile only billing accepts POST `/polar`. The first entitlement needs a fresh signed customer event and matching authoritative state. Project and model setup in the test is an offline fixture, not a public onboarding route.
+
+### Desktop task delivery
+
+Only the isolated overview advertises `privateTasks`. The desktop uses the signed-in session, never a personal API key. POST `/desktop/create` or `/desktop/reply` returns a queue receipt. The worker checks the original session, email, signed plan, project access, model connection, project setup and machine rate again at dispatch. Replies are limited to the creator’s private tasks. Up to 100 admitted writes per person and project per UTC day share the normal workspace allowance and queue limits.
+
+Carbon saves only the request and project IDs for recovery, scoped to the endpoint, user, workspace and destination. Reopen **Check task delivery** or the conversation to query `/desktop/receipt`. The worker can finish while the window is closed. An offline worker cannot reconcile overdue requests until it returns. Dismissing a receipt does not cancel work. Never send a replacement just because the response was lost.
+
+`/desktop/read` serves the most recent encrypted snapshot, not a direct guest connection. While a private task runs the worker samples the latest conversation page about every five seconds. It keeps up to 60 user, assistant or system messages and 128 Ki characters per machine. A stopped machine has only its last saved snapshot. No tool output, interactive approvals, machine controls or full history in this profile. The scoped API event stream remains metadata-only.
 
 ### Checkout and portal
 

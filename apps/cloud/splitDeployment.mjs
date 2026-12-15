@@ -9,6 +9,7 @@ import { dispatchSchema, dispatchQueue } from "./dispatchQueue.mjs";
 import { installRoles, verifyRole } from "./splitRoles.mjs";
 import { onboardingSchema } from "./splitOnboarding.mjs";
 import { checkoutSchema, splitCheckout } from "./splitCheckout.mjs";
+import { chatSchema, splitChats } from "./splitChats.mjs";
 
 const schema = `
   CREATE TABLE IF NOT EXISTS split_manifest(
@@ -91,7 +92,7 @@ async function verifyManifest(store, config, fingerprint, version) {
   const { role } = config;
   requireThat(manifest && matches(manifest.binding, fingerprint) &&
     (manifest.version === version || (role === "migrate" && manifest.version >= 0 && manifest.version < version)) &&
-    (config.profile !== "isolated" || manifest.version < version || !["api","billing","migrate"].includes(role) ||
+    (config.profile !== "isolated" || manifest.version < 3 || !["api","billing","migrate"].includes(role) ||
       manifest.billing === (config.billingUrl ?? null)) &&
     (config.profile !== "isolated" || role === "billing" || matches(manifest.dispatch, hash(config.dispatchSecret))) &&
     (["status","worker","billing"].includes(role) || matches(manifest.identity, hash(config.identitySecret))) &&
@@ -102,7 +103,7 @@ async function verifyManifest(store, config, fingerprint, version) {
 
 export async function deployment(config) {
   const isolated = config.profile === "isolated";
-  const version = isolated ? 3 : 2;
+  const version = isolated ? 4 : 2;
   const mode = `split-${config.profile}`;
   const fingerprint = binding(config, mode);
   requireThat(!!config.databaseUrl !== !!config.file, "Choose a dedicated database.");
@@ -124,6 +125,7 @@ export async function deployment(config) {
       await store.exec([splitBillingSchema, dispatchSchema, onboardingSchema].join("\n"));
       if (isolated) {
         await store.exec(checkoutSchema);
+        await store.exec(chatSchema);
         await installRoles(store, config.deployment);
         await store.run("UPDATE split_manifest SET billing=? WHERE id=1", config.billingUrl ?? null);
       }
@@ -162,7 +164,8 @@ export async function deployment(config) {
         await deleteWorkspaceData(store, setupBuilds(store, {}, null, false), workspace);
       });
     }
-    return { store, queue, billing, checkout, verify, verified, stats, erase, close: store.close };
+    const chats = isolated ? splitChats(store, config.dispatchSecret) : null;
+    return { store, queue, billing, checkout, chats, verify, verified, stats, erase, close: store.close };
   } catch (error) {
     await store.close();
     throw error;

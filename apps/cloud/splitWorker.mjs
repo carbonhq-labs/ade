@@ -36,7 +36,7 @@ export async function privateWorker(config, driver) {
     const fleet = machines(guarded, driver, models, environment, { activity, authSecret, builds, workerGuard: owner.guard });
     const catalog = { apiAccess: true, agents: { claude_code: agents.claude_code }, sizes: driver.sizes ?? sizes, local: true };
     const api = taskApi(store, fleet, models, catalog, authSecret, {
-      verify: app.verify, capacity: owner.capacity,
+      verify: app.verify, capacity: owner.capacity, chats: app.chats,
       async validate(claim) {
         await owner.guard();
         await queue.validate(claim);
@@ -77,6 +77,15 @@ export async function privateWorker(config, driver) {
       await owner.guard();
       await fleet.sweep(false, true);
       await activity.tick();
+      if (app.chats) {
+        const tasks = await store.all(`SELECT id,workspace,creator FROM machines WHERE state='running'
+          AND kind='task' AND audience='private' AND project IS NOT NULL`);
+        const updates = await Promise.allSettled(tasks.map(async row => {
+          const m = await fleet.access(row.workspace, row.creator, row.id, true);
+          if (m.state === "running" && m.deadline > Date.now() / 1000) await app.chats.capture(m, driver);
+        }));
+        if (updates.some(result => result.status === "rejected")) console.error("Could not refresh a desktop conversation");
+      }
     }
     const heartbeat = setInterval(() => {
       renewing ??= renew().catch(() => {

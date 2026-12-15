@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select-field";
 import { canPublish, hasModelConnection, openCloudTask, external, request, type Chat, type Launch, type Machine, type Overview, type Resource, type Workspace as Team } from "@/lib/workspaceCloud";
+import { WorkerComposer } from "./WorkerComposer";
 import { providers } from "./Connections";
 import { cloudProviders, type CloudProvider } from "@/lib/cloudAccounts";
 import type { Run } from "./WorkspaceDialog";
@@ -311,6 +312,7 @@ export function Conversation({ m, workspace, overview, close, access, full }: {
   const composer = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const id = m.id;
+  const isolated = overview.sandbox && overview.privateTasks;
   const liveControls = !!overview.lifecycle && overview.compute !== false && m.state === "running";
   const owner = m.creator === overview.user.id;
   const working = liveControls && chat?.working;
@@ -327,7 +329,8 @@ export function Conversation({ m, workspace, overview, close, access, full }: {
         return;
       }
       try {
-        const data = await request<Chat>("read", { workspace, id, task: task || null });
+        const data = isolated ? await request<Chat>("desktop/read", { workspace, id, project: m.project })
+          : await request<Chat>("read", { workspace, id, task: task || null });
         if (live) { setChat(data); setError(""); }
       } catch (e) {
         if (live) { setChat(undefined); setError(e instanceof Error ? e.message : "Couldn’t load the conversation."); }
@@ -337,7 +340,7 @@ export function Conversation({ m, workspace, overview, close, access, full }: {
     if (chat) timer = window.setTimeout(read, 2000);
     else void read();
     return () => { live = false; clearTimeout(timer); };
-  }, [workspace, id, task, busy]);
+  }, [workspace, id, task, busy, isolated, m.project]);
   useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [chat?.messages.length]);
   async function update(data: Control | { prompt: string; delivery?: "steer" | "queue" }) {
     if (!chat || busy || error) return false;
@@ -366,8 +369,8 @@ export function Conversation({ m, workspace, overview, close, access, full }: {
       <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
         {!task && team && <CloudActivity w={team} overview={overview} m={m} />}
         {!task && team && <CloudArtifacts w={team} overview={overview} m={m} />}
-        {!task && <CloudCrew workspace={workspace} m={m} overview={overview} />}
-        <MachineControls workspace={workspace} m={m} overview={overview} />{access}
+        {!isolated && !task && <CloudCrew workspace={workspace} m={m} overview={overview} />}
+        {!isolated && <MachineControls workspace={workspace} m={m} overview={overview} />}{access}
       </div>
     </div>
     {!!chat?.tasks.length && <SelectField label="Conversation" value={task} onChange={value => {
@@ -376,12 +379,12 @@ export function Conversation({ m, workspace, overview, close, access, full }: {
       options={[{ value: "", label: "Atom" }, ...chat.tasks.map(t => ({ value: t.id, label: t.title }))]} />}
     <div role="log" ref={log} className={"flex flex-col gap-3 overflow-y-auto select-text " + (full ? "min-h-0 flex-1 py-4" : "h-[36dvh] rounded-xl bg-muted/50 p-3")}>
       {error || !chat ? <p>{error || "Loading…"}</p> : !chat.messages.length ?
-        <p className="text-muted-foreground">Waiting for a reply…</p> : chat.messages.map((msg, i) =>
+        <p className="text-muted-foreground">{isolated && m.state !== "running" ? "No saved messages." : "Waiting for a reply…"}</p> : chat.messages.map((msg, i) =>
         msg.role === "tool" || msg.role === "output" ? <details key={i} className="rounded-xl border border-border px-3 py-2 text-xs">
           <summary className="cursor-pointer truncate text-muted-foreground">{msg.role === "tool" ? msg.text.split(" ")[0] : "Tool output"}</summary>
           <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap wrap-anywhere">{msg.text}</pre>
         </details> : <p key={i} className={`max-w-[90%] whitespace-pre-wrap wrap-anywhere ${msg.role === "user" ? "self-end rounded-xl bg-card px-3 py-2" : ""}`}>{msg.text}</p>)}
-      {chat?.working && !liveControls && !!chat.messages.length && <span role="status" className="text-xs text-muted-foreground">Working…</span>}
+      {chat?.working && !chat.stale && !liveControls && !!chat.messages.length && <span role="status" className="text-xs text-muted-foreground">Working…</span>}
     </div>
     {liveControls && <div className="grid max-h-[38dvh] shrink-0 grid-cols-1 gap-2 overflow-y-auto empty:hidden">
       {chat && <ChatControls chat={chat} control={update} owner={owner} scope={`${overview.user.id}:${workspace}:${id}:${task}`} />}
@@ -391,7 +394,8 @@ export function Conversation({ m, workspace, overview, close, access, full }: {
       }} />}
     </div>}
     {actionError && <p role="alert" className="text-destructive">{actionError}</p>}
-    <form className={full || working ? "grid grid-cols-1 gap-2 rounded-2xl border border-border bg-card p-3 shadow-sm" : "flex gap-2"} onSubmit={event => {
+    {isolated ? <WorkerComposer overview={overview} workspace={workspace} machine={m} disabled={!chat || !!chat.pending || !!chat.stale}
+      working={chat?.working} /> : <form className={full || working ? "grid grid-cols-1 gap-2 rounded-2xl border border-border bg-card p-3 shadow-sm" : "flex gap-2"} onSubmit={event => {
       event.preventDefault();
       send(false);
     }}>
@@ -409,6 +413,6 @@ export function Conversation({ m, workspace, overview, close, access, full }: {
         <Button size="sm" variant="outline" type="button" disabled={!prompt.trim()} onClick={() => send(true)}>Queue</Button>
         <Button size="sm" disabled={!prompt.trim()}>Steer</Button>
       </div>}
-    </form>
+    </form>}
   </fieldset>;
 }

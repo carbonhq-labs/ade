@@ -29,14 +29,14 @@ function receipt({ id, action, state, task, status, request }) {
   return { id, action, state, taskId: task, status, requestId: request };
 }
 
-function encode({ workspace, member, keyId, requestId, action, machine, prompt, delivery, expires, ...extra }) {
+function encode({ workspace, member, keyId, requestId, action, machine, prompt, delivery, expires, desktop, ...extra }) {
   for (const value of [workspace, member, keyId, requestId]) field(value, "dispatch identity");
   field(prompt, "prompt", 16000);
   requireThat(!Object.keys(extra).length && Number.isSafeInteger(expires) &&
     (action === "create" ? machine === null && delivery === undefined :
       action === "reply" && field(machine, "task") && (delivery === undefined || ["queue","steer"].includes(delivery))),
     "Invalid dispatch request.");
-  return { workspace, member, keyId, requestId, action, machine, prompt, delivery, expires };
+  return { workspace, member, keyId, requestId, action, machine, prompt, delivery, expires, desktop };
 }
 
 export function dispatchQueue(store, dispatchSecret, clock = now, accepted, admissionOnly = false) {
