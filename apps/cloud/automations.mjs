@@ -16,7 +16,7 @@ export async function automations(store, fleet, catalog) {
     started INTEGER NOT NULL, finished INTEGER, machine TEXT, state TEXT NOT NULL${store.postgres ? ", rowid BIGSERIAL" : ""}
   );
   CREATE INDEX IF NOT EXISTS schedule_history ON schedule_runs(schedule,started);
-  UPDATE schedule_runs SET state='Interrupted',finished=${now()} WHERE finished IS NULL;`);
+  UPDATE schedule_runs SET state='Interrupted',finished=${now()} WHERE finished IS NULL AND state='Starting';`);
   const finish = (id, state) => run("UPDATE schedule_runs SET state=?,finished=? WHERE id=? AND finished IS NULL", state, now(), id);
   async function participants(job) {
     const w = await store.access(job.workspace, job.creator);
@@ -88,7 +88,7 @@ export async function automations(store, fleet, catalog) {
         const outcome = chat.outcomes?.[job.runId];
         if (!outcome) return;
         await finish(job.runId, outcome === "success" ? "Completed" : "Failed");
-        if (!job.atom && !chat.working) await fleet.act(w, user, "stop", { id: job.machine });
+        if (!job.atom && !chat.working) await fleet.finishTask(w.id, user.id, job.machine);
       } catch {
         if (!await one("SELECT 1 FROM machines WHERE id=? AND state='running' AND deadline>?", job.machine, now())) await finish(job.runId, "Interrupted");
       }

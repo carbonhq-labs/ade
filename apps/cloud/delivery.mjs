@@ -266,7 +266,7 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
     if (!candidate.edits.length) return stop(d, "The follow-up produced no changes.");
     d.job.testing = true;
     await save(id, d);
-    if (!await driver.testTask((await check()).m, d.testCommand)) return stop(d, "Tests failed. Automatic publication stopped.");
+    if (!await fleet.testTask((await check()).m, d.testCommand)) return stop(d, "Tests failed. Automatic publication stopped.");
     const after = await changes(ctx);
     if (after.change.digest !== candidate.change.digest) return stop(d, "Changes moved during tests. Review manually.");
     log(d, "Follow-up tests passed.");

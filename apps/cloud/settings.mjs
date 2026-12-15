@@ -81,6 +81,7 @@ export async function projectSettings(store, w, uid, data, catalog) {
 }
 
 const actions = {
+  jobStart: "Requested a supervised job", jobCancel: "Requested job cancellation", keepAwake: "Changed machine keep-awake",
   deliveryPublish: "Published task changes", deliveryMerge: "Merged a task pull request",
   deliveryReply: "Replied to a task review", deliveryHold: "Changed task publishing hold",
   reviewSettings: "Updated automatic reviews", invite: "Created an invitation", revoke: "Revoked an invitation", join: "Joined the workspace", leave: "Left the workspace",

@@ -14,7 +14,9 @@ const base = "http://127.0.0.1:7412";
 const path = 'export PATH="$HOME/.local/bin:$HOME/.grok/bin:$HOME/.pi/agent/bin:$HOME/.bun/bin:$PATH"';
 
 export function runtime({ harness = "claude_code", modelProvider = "anthropic" }, token) {
-  requireThat(Object.hasOwn(agents, harness) && agents[harness].includes(modelProvider) && /^[\w-]+$/.test(token), "Unsupported connection.");
+  requireThat(Object.hasOwn(agents, harness) && agents[harness].includes(modelProvider) &&
+    (token === undefined || (typeof token === "string" && /^[\w-]+$/.test(token))), "Unsupported connection.");
+  token ??= '"$(cat "$HOME/.carbon-gateway")"';
   const [bin, url] = binaries[harness];
   const install = `${path}
     if ! command -v ${bin} >/dev/null; then
@@ -82,3 +84,29 @@ alias = "carbon"`];
     export CARBON_NO_ANALYTICS=1 ${env}
     exec "$HOME/.local/bin/carbon-serve" --port 7317` };
 }
+
+export const probeServer = `import errno, socket
+with socket.socket() as s:
+    s.settimeout(1)
+    result = s.connect_ex(("127.0.0.1",7317))
+    print({0:"warm", errno.ECONNREFUSED:"cold"}[result])`;
+
+export const checkGateway = `import http.client, socket, time
+from pathlib import Path
+home = Path.home()
+key = (home / ".carbon-gateway").read_text().strip()
+for i in range(40):
+    try:
+        socket.create_connection(("127.0.0.1",7317),1).close()
+        token = (home / ".carbon/serve-token").read_text().strip()
+        gateway = http.client.HTTPConnection("127.0.0.1",7412,timeout=1)
+        gateway.request("GET","/health",headers={"Authorization":"Bearer " + key})
+        answer = gateway.getresponse()
+        if token and answer.status == 200:
+            print(token, answer.read(128).decode())
+            break
+    except (OSError, http.client.HTTPException):
+        pass
+    time.sleep(0.5)
+else:
+    raise SystemExit(1)`;

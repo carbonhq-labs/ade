@@ -35,20 +35,22 @@ function referencesAccountData(value) {
     || referencesAccountData(child));
 }
 
-export async function proxy(credential, deadline, forward = fetch, provider = "anthropic", clone) {
+export async function proxy(credential, deadline, forward = fetch, provider = "anthropic", clone, token = secret()) {
   const [origin, ...paths] = destinations[provider];
-  const token = secret();
+  requireThat(typeof token === "string" && /^[\w-]+$/.test(token) && Number.isSafeInteger(deadline), "Invalid machine gateway.");
+  const probe = secret();
   let requests = 0;
   let active = 0;
   const server = createServer(async (req, res) => {
     const path = req.url.split("?")[0];
     const git = clone && ((req.method === "GET" && req.url === "/repo.git/info/refs?service=git-upload-pack") ||
       (req.method === "POST" && req.url === "/repo.git/git-upload-pack"));
-    const authenticated = req.headers.authorization === "Bearer " + token ||
+    const authenticated = git ? req.headers.authorization === "Bearer " + (clone.token ?? token) :
+      req.headers.authorization === "Bearer " + token ||
       (provider === "anthropic" && req.headers["x-api-key"] === token);
-    if (now() >= deadline || !authenticated || (!git && (req.method !== "POST" || !paths.includes(path)))) {
-      return res.writeHead(403).end();
-    }
+    if (now() >= deadline || !authenticated) return res.writeHead(403).end();
+    if (req.method === "GET" && req.url === "/health") return res.writeHead(200).end(probe);
+    if (!git && (req.method !== "POST" || !paths.includes(path))) return res.writeHead(403).end();
     if (active >= 8 || ++requests > 600) return res.writeHead(429).end();
     active++;
     const abort = new AbortController();
@@ -99,6 +101,11 @@ export async function proxy(credential, deadline, forward = fetch, provider = "a
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  return { token, port: server.address().port, finishClone() { clone = null; },
+  return { token, probe, port: server.address().port, finishClone() { clone = null; },
+    renew(until) {
+      requireThat(Number.isSafeInteger(until), "Invalid machine deadline.");
+      if (until > deadline) requests = 0;
+      deadline = until;
+    },
     close() { server.close(); server.closeAllConnections(); } };
 }
