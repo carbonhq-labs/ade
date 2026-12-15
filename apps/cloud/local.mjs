@@ -41,8 +41,8 @@ export async function local(agent = new URL("fixture-agent.mjs", import.meta.url
       const state = home + "/.carbon";
       await rm(state + "/serve-port", { force: true });
       const proc = spawn(binary, ["--port", "0"], {
-        cwd: home, stdio: "ignore",
-        env: { HOME: home, CARBON_HOME: state, CARBON_NO_ANALYTICS: "1", PATH: root + ":/usr/bin:/bin" },
+        cwd: home, stdio: ["pipe", "ignore", "ignore"],
+        env: { HOME: home, CARBON_HOME: state, CARBON_NO_ANALYTICS: "1", CARBON_LOCAL_GUEST: "1", PATH: root + ":/usr/bin:/bin" },
       });
       await once(proc, "spawn");
       live.set(m.id, { proc });

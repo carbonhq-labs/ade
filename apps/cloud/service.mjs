@@ -28,7 +28,7 @@ import { buildSchema, setupBuilds } from "./setupBuilds.mjs";
 import { environmentSchema, environments } from "./environments.mjs";
 import { toolsSchema } from "./machineTools.mjs";
 
-async function read(req, limit = 512 * 1024) {
+export async function read(req, limit = 512 * 1024) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
@@ -37,6 +37,29 @@ async function read(req, limit = 512 * 1024) {
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
+}
+
+export async function migrateCore(store, config) {
+  await (await getMigrations(config)).runMigrations();
+  await store.initialize();
+  await store.exec(deliverySchema);
+  await store.exec(leaseSchema);
+  await store.exec(jobSchema);
+  await store.exec(recipeSchema + buildSchema + environmentSchema + toolsSchema + crewSchema);
+}
+
+export function deleteWorkspaceData(store, builds, id) {
+  return store.atomic(async () => {
+    for (const table of ["machines", "projects", "transcripts"]) {
+      await store.run(`DELETE FROM grants WHERE resource IN (SELECT id FROM ${table} WHERE workspace=?)`, id);
+    }
+    await store.run("DELETE FROM project_config WHERE project IN (SELECT id FROM projects WHERE workspace=?)", id);
+    await builds.retire("project IN (SELECT id FROM projects WHERE workspace=?)", id);
+    for (const table of ["task_labels", "transcripts", "usage", "machines", "projects", "invites", "sharing_defaults", "members"]) {
+      await store.run(`DELETE FROM ${table} WHERE workspace=?`, id);
+    }
+    await store.run("DELETE FROM workspaces WHERE id=?", id);
+  });
 }
 
 export async function service({ url, origins, file, databaseUrl, authSecret, polar, driver, social = {}, previewCode, stateless = false,
@@ -49,23 +72,19 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     socialProviders: social, account: { accountLinking: { enabled: false } }, telemetry: { enabled: false },
   };
   store.initializeSchema = !stateless;
-  if (!stateless) {
-    if (store.postgres) {
-      // Preview checkout grants access without paying. Never attach a real fleet to those accounts.
-      const mode = driver.disabled ? "preview" : driver.simulated ? "local" : "fleet";
+  try {
+    const mode = driver.disabled ? "preview" : driver.simulated ? "local" : "fleet";
+    if (!stateless) {
       await store.exec("CREATE TABLE IF NOT EXISTS cloud_mode(id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL)");
       await store.run("INSERT INTO cloud_mode VALUES(1,?) ON CONFLICT(id) DO NOTHING", mode);
-      if ((await store.one("SELECT mode FROM cloud_mode WHERE id=1")).mode !== mode) {
-        await store.close();
-        throw new Error("Use separate databases for the preview and the machine service.");
-      }
     }
-    await (await getMigrations(config)).runMigrations();
-    await store.initialize();
-    await store.exec(deliverySchema);
-    await store.exec(leaseSchema);
-    await store.exec(jobSchema);
-    await store.exec(recipeSchema + buildSchema + environmentSchema + toolsSchema + crewSchema);
+    if ((await store.one("SELECT mode FROM cloud_mode WHERE id=1"))?.mode !== mode) {
+      throw new Error("Use separate databases for the preview and the machine service.");
+    }
+    if (!stateless) await migrateCore(store, config);
+  } catch (error) {
+    await store.close();
+    throw error;
   }
   if (typeof polar === "function") polar = await polar(store);
   const auth = betterAuth(config);
@@ -179,17 +198,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
       }
       return billingApi.remove(id, async () => {
         await fleet.discardStopped(id);
-        await store.atomic(async () => {
-          for (const table of ["machines", "projects", "transcripts"]) {
-            await store.run(`DELETE FROM grants WHERE resource IN (SELECT id FROM ${table} WHERE workspace=?)`, id);
-          }
-          await store.run("DELETE FROM project_config WHERE project IN (SELECT id FROM projects WHERE workspace=?)", id);
-          await builds.retire("project IN (SELECT id FROM projects WHERE workspace=?)", id);
-          for (const table of ["task_labels", "transcripts", "usage", "machines", "projects", "invites", "sharing_defaults", "members"]) {
-            await store.run(`DELETE FROM ${table} WHERE workspace=?`, id);
-          }
-          await store.run("DELETE FROM workspaces WHERE id=?", id);
-        });
+        await deleteWorkspaceData(store, builds, id);
       });
     }
     store.paid(w);

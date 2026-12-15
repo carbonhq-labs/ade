@@ -19,9 +19,9 @@ function message(data, reply) {
   return { prompt, requestId: data.requestId, delivery: data.delivery };
 }
 
-export function taskApi(store, fleet, models, catalog, authSecret) {
+export function taskApi(store, fleet, models, catalog, authSecret, split) {
   const { one, run, paid, atomic } = store;
-  const { manage, authenticate } = apiKeys(store, models, catalog);
+  const { manage, authenticate, byId } = apiKeys(store, models, catalog, split?.verify);
   const events = apiEvents(store);
   const identity = hkdfSync("sha256", authSecret, "", "carbon/api-request/v1", 32);
 
@@ -37,7 +37,7 @@ export function taskApi(store, fleet, models, catalog, authSecret) {
     return m;
   }
 
-  async function write(check, id, { requestId, prompt, delivery }) {
+  async function write(check, id, { requestId, prompt, delivery }, claim) {
     const { key, member, w, policy } = await check();
     const user = await one(`SELECT id,name FROM "user" WHERE id=?`, member);
     requireThat(user, "Account unavailable.", 403);
@@ -56,6 +56,7 @@ export function taskApi(store, fleet, models, catalog, authSecret) {
       check,
       async admit(m) {
         const current = await check(true);
+        if (claim && !id) await split.capacity(current.w.id);
         if (id) {
           const live = await target(current, id, true);
           requireThat(live.state === "running" && live.session === m.session && live.deadline > now(), "Task changed.", 409);
@@ -93,10 +94,34 @@ export function taskApi(store, fleet, models, catalog, authSecret) {
     return { taskId: id, requestId, deduped: false };
   }
 
+  async function execute(claim) {
+    const { job } = claim;
+    const reply = job.action === "reply";
+    requireThat(reply ? uuid.test(job.machine) : job.action === "create" && job.machine === null, unavailable, 403);
+    const resolve = byId(job.keyId, reply ? "tasks:reply" : "tasks:create");
+    const check = async lock => {
+      const context = await resolve(lock);
+      requireThat(context.w.id === job.workspace && context.member === job.member && job.expires > now(), unavailable, 403);
+      await split.validate(claim);
+      return context;
+    };
+    const body = { requestId: job.requestId, prompt: job.prompt };
+    if (job.delivery !== undefined) body.delivery = job.delivery;
+    return write(check, job.machine ?? undefined, message(body, reply), claim);
+  }
+
   async function handle(req, res, path, read, json) {
     requireThat(catalog.apiAccess, "API access is unavailable.", 403);
     requireThat(req.url === path, "Use the API path without query parameters.");
     const auth = scope => authenticate(req.headers.authorization, scope);
+    const receipt = /^\/api\/v1\/requests\/([^/]+)$/.exec(path);
+    if (split && receipt && req.method === "GET") {
+      requireThat(uuid.test(receipt[1]), "Unknown request.", 404);
+      const { key, w, member } = await auth("receipt")();
+      const result = await split.queue.lookup({ workspace: w.id, member, keyId: key.id, requestId: receipt[1] });
+      if (result.taskId) await target({ key, w, member }, result.taskId);
+      return json(result);
+    }
     if (path === "/api/v1/usage" && req.method === "GET") {
       const check = auth("usage:read");
       return json(await atomic(async () => {
@@ -124,6 +149,18 @@ export function taskApi(store, fleet, models, catalog, authSecret) {
     requireThat(/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? ""), "Send JSON.", 415);
     const data = message(JSON.parse((await read(req, 100 * 1024)).toString("utf8")), !!id);
     try {
+      if (split) {
+        const result = await atomic(async () => {
+          const context = await check(true);
+          const { key, w, member } = context;
+          if (id) await target(context, id, true);
+          const job = await split.queue.enqueue({ ...data, workspace: w.id, member, keyId: key.id,
+            expires: Math.min(w.expires, key.expires), action: id ? "reply" : "create", machine: id ?? null });
+          if (job.taskId) await target(context, job.taskId);
+          return job;
+        });
+        return json(result, ["queued","claimed"].includes(result.state) ? 202 : 200);
+      }
       const receipt = await write(check, id, data);
       json(receipt, receipt.deduped ? 200 : id ? 202 : 201);
     } catch (error) {
@@ -131,5 +168,5 @@ export function taskApi(store, fleet, models, catalog, authSecret) {
       throw new Refusal(502, "Delivery could not be confirmed. Retry only with the same requestId.");
     }
   }
-  return { handle, manage, close: events.close };
+  return { handle, manage, execute, close: events.close };
 }
