@@ -18,11 +18,12 @@ export type Transcript = Resource & { name: string; updated: number };
 export type Resource = { labels?: TaskLabels; id: string; creator: string; audience: "private" | "specific" | "workspace"; users: string[] };
 export type Project = Resource & { repo: string; name?: string; branch?: string; size?: string; instructions?: string; archived?: number; updated?: number; fileCount?: number };
 export type Machine = Resource & {
+  pull?: { number: number; status: string };
   harness: string; modelProvider: Provider; needsKey: boolean; name: string; kind: "task" | "atom"; state: string; size: string; deadline: number | null; project: string | null;
 };
 export type Provider = "anthropic" | "openai" | "xai" | "mistral" | "vercel" | "github";
 export type Catalog = {
-  preview?: boolean; compute?: boolean;
+  preview?: boolean; compute?: boolean; publishing?: boolean;
   agents: Record<string, Provider[]>;
   plans: { id: string; name: string; minutes: number; dollars: number }[];
   sizes: { id: string; ram: number; cpu: number; weight: number; plan?: string; available?: boolean }[];
@@ -38,6 +39,9 @@ export type Workspace = {
   expires: number | null; used: number; reserved: number; members: (Person & { role?: string; joined?: number; email: string; owner: boolean })[]; projects: Project[]; machines: Machine[];
 };
 export type Overview = Catalog & { versions: Partial<Record<Provider, string>>; mac?: Provider[]; connections: Provider[]; user: Person; workspaces: Workspace[] };
+export function canPublish(catalog: Catalog) {
+  return catalog.publishing === true && !catalog.preview && !catalog.local && !catalog.demo && catalog.compute !== false;
+}
 export type Chat = { working: boolean; messages: { role: string; text: string }[]; tasks: { id: string; title: string }[] };
 let token = "";
 export const signedIn = () => !!token;

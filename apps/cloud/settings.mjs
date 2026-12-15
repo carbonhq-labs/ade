@@ -81,6 +81,8 @@ export async function projectSettings(store, w, uid, data, catalog) {
 }
 
 const actions = {
+  deliveryPublish: "Published task changes", deliveryMerge: "Merged a task pull request",
+  deliveryReply: "Replied to a task review", deliveryHold: "Changed task publishing hold",
   reviewSettings: "Updated automatic reviews", invite: "Created an invitation", revoke: "Revoked an invitation", join: "Joined the workspace", leave: "Left the workspace",
   remove: "Removed a member", role: "Changed a member role", rename: "Renamed the workspace", sharingDefault: "Changed the sharing default",
   issueSource: "Changed issue sources", workflow: "Updated issue settings", project: "Created a project",

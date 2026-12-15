@@ -4773,7 +4773,7 @@ function App() {
           diffs, and the repo view keeps its selection and its reads. */}
       <TabBody active={!issuesOpen && viewTab === "chat"}>
       {cloudTask && cloudTeam && cloudOverview ? (
-        <CloudTaskChat key={cloudTask.id} w={cloudTeam} m={cloudTask} user={cloudOverview.user.id} close={() => selectCloudTask("")} />
+        <CloudTaskChat key={cloudTask.id} w={cloudTeam} m={cloudTask} overview={cloudOverview} close={() => selectCloudTask("")} />
       ) : mainGroup ? (
         <SplitView
           columns={paneColumns}

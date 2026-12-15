@@ -51,7 +51,7 @@ To run the entire API test suite against a disposable local Postgres cluster, se
 
 ## Run Polar sandbox with real Boat
 
-**Boat and model providers bill real usage.** Keep this service private. Anyone who can reach the API can sign up and use sandbox payment details to start billable machines. Bind the reverse proxy to a trusted test network. Only the signed POST /polar route needs to be public for webhook delivery. Never pass provider secrets to Vite.
+**Boat and model providers bill real usage.** Keep this service private. Anyone who can reach the API can sign up and use sandbox payment details to start billable machines. Bind the reverse proxy to a trusted test network. Expose only the signed POST /polar route and, if configured below, POST /github/events for webhook delivery. Never pass provider secrets to Vite.
 
 1. Sign the service account into the Boat CLI. Check `boat limits --json`. Use a dedicated Carbon account and host. The service uses the CLI account under HOME and checks available sizes at startup.
 2. In [Polar sandbox](https://polar.sh/docs/integrate/sandbox) create three fixed monthly USD products. With a sandbox organization token in the environment, `node check-polar.mjs` finds or creates them, prints their IDs and verifies the prices on one checkout. Add `--checkout` to test Plus payment through http://127.0.0.1:4732 within four minutes. This creates a sandbox subscription. The check uses an isolated database.
@@ -74,6 +74,22 @@ GOOGLE_CLIENT_SECRET=
 ```
 
 Run `pnpm start` in apps/cloud. Use the same frontend command as the demo. Set `DATABASE_URL` to use a separate Postgres database. Without it this mode persists data in cloud.sqlite. The listener defaults to loopback. Only override `HOST` behind a private network boundary. It cannot load the demo checkout. To smoke-test a disposable real small VM with a simulated Anthropic response, run `node check-boat.mjs --bill-boat`. It stops, resumes and deletes the test machine. Inspect Boat usage after any interrupted test.
+
+## Publish a private task to GitHub
+
+Publishing is optional on the private machine service. The hosted collaboration preview, local demo and standalone Boat integration do not use it. **The Polar checkout is a sandbox, but GitHub writes are real.** Start with a disposable repository. Use one machine service per database.
+
+1. Install a dedicated GitHub App on just the repositories you want Carbon to publish to. Grant Contents and Pull requests read/write, Checks and Commit statuses read, and the default Metadata read. Do not grant branch protection bypass or workflow write access. Keep the task owner's GitHub connection separate: the service checks that account's identity and repository push rights, but publishes as the App bot with short-lived, single-repository tokens. The machine only has the existing read-only checkout route.
+2. Set `GITHUB_APP_ID`, `GITHUB_APP_SLUG` (without `[bot]`) and `GITHUB_APP_PRIVATE_KEY` (PEM, literal or escaped newlines) on the **server only**. Do not put these in project settings, snapshots, desktop builds or Boat. Restart the service. Leave them unset to disable publishing.
+3. Optionally set a random `GITHUB_WEBHOOK_SECRET` and configure the same secret on the App. Send JSON to `/github/events` for pull requests, reviews, review comments, issue comments, check runs, check suites and commit statuses. Signed events schedule a refresh; Carbon reads GitHub again before acting. It also checks open PRs about every 90 seconds to recover missed events. No webhook is needed for polling.
+4. Connect GitHub and a model under Settings → Accounts. Start a **new private task** on a GitHub project and choose a pushed base branch. Ask the agent to edit and run tests. Check the output in chat, then choose **Pull request → Review changes**. Check the diff, author, destination and title. Publish a draft or ready PR. Later updates use the same `carbon/task-<id>` branch and show only changes since the last published commit. Carbon never force-pushes or pushes directly to the base.
+5. Use **Pull request** to refresh checks, reply to inline reviews, pause publication or confirm a merge of the displayed head. Drafts must be marked ready on GitHub. Merge requires a green check list and GitHub clearance. An external head or base-branch change stops publishing. A conflict requires human review.
+
+**Fix feedback automatically** is off by default. Turning it on lets Carbon resume the machine at normal rates for up to two rounds per task. It passes failed checks and eligible human feedback to the agent, then runs your test command in the Boat checkout (120-second timeout). Use a command without secrets. Failed tests, unexpected edits during testing or an interrupted turn stop automatic publication. Hold publishing stops further writes, not an already running command or an already accepted GitHub request. Resume manually does not restore automatic permission. Sharing or losing access pauses publication.
+
+The service handles up to 100 regular UTF-8 files and 200 KiB including before and after contents and the patch. It rejects hidden paths (including workflows), suspected credentials, binaries, links and mode changes as a set. Inspect the diff for sensitive data yourself. The service stores the approved file versions, test command and recent delivery activity encrypted using a key derived from `BETTER_AUTH_SECRET`. Keep it stable. Removing a Cloud task does not delete its GitHub branch or PR.
+
+`pnpm test` uses disposable Git checkouts, simulated agents and mocked GitHub calls. It does not require a GitHub App, a Boat account or model usage.
 
 ## What access covers
 

@@ -16,6 +16,7 @@ import { billing } from "./billing.mjs";
 import { automations } from "./automations.mjs";
 import { shared } from "./shared.mjs";
 import { machines } from "./machines.mjs";
+import { deliveries, deliverySchema } from "./delivery.mjs";
 
 async function read(req, limit = 512 * 1024) {
   const chunks = [];
@@ -25,10 +26,11 @@ async function read(req, limit = 512 * 1024) {
     requireThat(size < limit, "Request too large.", 413);
     chunks.push(chunk);
   }
-  return Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks);
 }
 
-export async function service({ url, origins, file, databaseUrl, authSecret, polar, driver, social = {}, previewCode, stateless = false }) {
+export async function service({ url, origins, file, databaseUrl, authSecret, polar, driver, social = {}, previewCode, stateless = false,
+  publisher, webhookSecret }) {
   if (stateless && (!databaseUrl || !driver.disabled)) throw new Error("Workers require Postgres and disabled compute.");
   const store = open(file, databaseUrl);
   const config = {
@@ -50,6 +52,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     }
     await (await getMigrations(config)).runMigrations();
     await store.initialize();
+    await store.exec(deliverySchema);
   }
   if (typeof polar === "function") polar = await polar(store);
   const auth = betterAuth(config);
@@ -58,9 +61,11 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
   const billingApi = billing(store, polar, url);
   const models = await connections(store, authSecret);
   const configApi = projectConfig(store, authSecret);
-  const fleet = machines(store, driver, models, configApi);
+  const publishing = !!publisher && !driver.disabled && !driver.simulated && !previewCode;
+  const fleet = machines(store, driver, models, configApi, publishing ? (m, repo, info) => delivery.checkout(m, repo, info) : null);
+  const delivery = publishing ? deliveries({ store, fleet, driver, models, publisher, authSecret, webhookSecret }) : null;
   const collaborate = await shared(store, fleet);
-  const catalog = { preview: !!previewCode, compute: !driver.disabled, agents: driver.simulated ? { claude_code: agents.claude_code } : agents, plans, sizes: driver.sizes ?? sizes, providers: Object.keys(social), local: !!driver.simulated, demo: !!polar.demo };
+  const catalog = { preview: !!previewCode, compute: !driver.disabled, publishing, agents: driver.simulated ? { claude_code: agents.claude_code } : agents, plans, sizes: driver.sizes ?? sizes, providers: Object.keys(social), local: !!driver.simulated, demo: !!polar.demo };
   const scheduler = await automations(store, fleet, catalog);
   const reviewer = reviews(store, fleet, models, catalog, driver.github ?? (driver.simulated ? async () => {
     throw new Refusal(409, "GitHub publishing needs a connected Cloud worker.");
@@ -69,9 +74,11 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     const uid = user.id;
     if (action === "overview") {
       const versions = await store.hasPlan(uid) ? await models.versions(uid) : {};
+      const workspaces = await store.overview(uid, driver.requiresModel ? async (owner, provider) => !await models.read(owner, provider) : undefined);
+      await delivery?.annotate(workspaces, uid);
       return {
         ...catalog, user: { id: uid, name: user.name, email: user.email }, connections: Object.keys(versions), versions,
-        workspaces: await store.overview(uid, driver.requiresModel ? async (owner, provider) => !await models.read(owner, provider) : undefined),
+        workspaces,
       };
     }
     if (action === "connect" || action === "disconnect") {
@@ -81,12 +88,15 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
         const checkPlan = async () => requireThat(await store.hasPlan(uid), "Join a paid workspace to connect a provider.", 402);
         await checkPlan();
         const key = driver.simulated ? "sk-ant-api-demo-fixture" : field(data.key, "API key", 512);
-        return { version: await models.save(uid, data.provider, key, async (id, value) => {
+        const version = await models.save(uid, data.provider, key, async (id, value) => {
           await driver.verify?.(id, value);
           await checkPlan();
-        }) };
+        });
+        if (data.provider === "github") await delivery?.pause("creator=?", uid);
+        return { version };
       }
       await models.remove(uid, data.provider);
+      await delivery?.pause("creator=? AND (?='github' OR \"modelProvider\"=?)", uid, data.provider, data.provider);
       await fleet.sweep();
       return;
     }
@@ -110,6 +120,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
         requireThat(!await store.one("SELECT 1 FROM machines WHERE workspace=? AND creator=? AND state NOT IN ('stopped','deleted')", id, uid),
           "Stop your machines before leaving.", 409);
         await store.removeMember(id, uid);
+        await delivery?.pause("workspace=? AND creator=?", id, uid);
         await fleet.sweep();
         return;
       }
@@ -128,6 +139,10 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
       });
     }
     store.paid(w);
+    if (action.startsWith("delivery")) {
+      requireThat(delivery, "GitHub publishing is not enabled on this service.", 403);
+      return delivery.dispatch(action, w, user, data);
+    }
     if (driver.disabled && ["create", "resume", "stop", "delete", "read", "send", "canvasAgent", "scheduleRun", "scheduleEnable", "scheduleCreate"].includes(action)) {
       throw new Refusal(503, "Cloud machines are disabled in this preview.");
     }
@@ -199,6 +214,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
       requireThat(member !== uid && member !== w.owner, "The owner must remain a member.");
       requireThat(w.owner === uid || !await store.admin(id, member), "Only the owner can remove admins.", 403);
       await store.removeMember(id, member);
+      await delivery?.pause("workspace=? AND creator=?", id, member);
       await fleet.sweep();
       return;
     }
@@ -215,6 +231,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     }
     if (action === "share") {
       await store.share(w, uid, field(data.id, "resource"), data.audience, data.users);
+      await delivery?.pause("workspace=? AND (id=? OR (project=? AND creator!=?))", id, data.id, data.id, uid);
       await fleet.sweep();
       return;
     }
@@ -257,7 +274,12 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
       if (path === "/plans") return json(catalog);
       if (polar.demo && path.startsWith("/fixture/")) return await polar.demo(req, res, deliver);
       requireThat(req.method === "POST", "Use POST.", 405);
-      const body = await read(req, ["/projectFiles", "/canvasSave", "/sharedWrite", "/transcriptSync"].includes(path) ? 24 * 1024 * 1024 : undefined);
+      if (path === "/github/events") {
+        requireThat(delivery, "GitHub publishing is disabled.", 403);
+        await delivery.webhook(await read(req, 5 * 1024 * 1024), req.headers);
+        return json({});
+      }
+      const body = (await read(req, ["/projectFiles", "/canvasSave", "/sharedWrite", "/transcriptSync"].includes(path) ? 24 * 1024 * 1024 : undefined)).toString("utf8");
       if (path === "/polar") {
         await deliver(body, req.headers);
         return json({});
@@ -298,8 +320,10 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
   await fleet.sweep();
   await store.run("UPDATE reviews SET state='Interrupted' WHERE state IN ('Starting','Publishing')");
   let reviewWork;
+  let deliveryWork;
   let cleanup;
   const timer = setInterval(() => {
+    if (delivery) deliveryWork ??= delivery.tick().catch(() => console.error("Couldn’t sync task pull requests")).finally(() => { deliveryWork = null; });
     reviewWork ??= reviewer.tick().catch(() => console.error("Couldn’t check reviews")).finally(() => { reviewWork = null; });
     cleanup ??= fleet.sweep().then(() => scheduler.tick()).catch(() => console.error("Cleanup failed")).finally(() => { cleanup = null; });
   }, 5000);
@@ -308,12 +332,12 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
   async function shutdown() {
     clearInterval(timer);
     await new Promise(resolve => server.close(resolve));
-    await Promise.all([cleanup, reviewWork]);
+    await Promise.all([cleanup, reviewWork, deliveryWork]);
     await fleet.sweep(true);
     await driver.close?.();
     await store.close();
   }
-  return { server, store, fleet, scheduler, reviewer, close: () => closing ??= shutdown() };
+  return { server, store, fleet, scheduler, reviewer, delivery, close: () => closing ??= shutdown() };
 }
 
 export async function listen(app, port, host = "127.0.0.1") {

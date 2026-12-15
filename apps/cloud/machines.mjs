@@ -4,7 +4,7 @@ import { field, requireThat, sizes, canRun, Refusal } from "./plans.mjs";
 import { agents } from "./connections.mjs";
 import { now } from "./store.mjs";
 
-export function machines(store, driver, models, configApi) {
+export function machines(store, driver, models, configApi, checkout) {
   const { one, all, run, atomic, allowed } = store;
   const busy = new Set();
 
@@ -69,11 +69,12 @@ export function machines(store, driver, models, configApi) {
     await run("UPDATE machines SET state=? WHERE id=?", remove ? "deleting" : "stopping", m.id);
     if (m.provider || m.state === "starting" || m.state === "deleting") await driver.stop(m, remove);
     await release(m.id);
-    if (remove) {
+    if (remove) await atomic(async () => {
+      await run("DELETE FROM task_delivery WHERE machine=?", m.id);
       await run("DELETE FROM task_labels WHERE resource=?", m.id);
       await run("DELETE FROM grants WHERE resource=?", m.id);
       await run("UPDATE machines SET state='deleted',provider=NULL,session=NULL,name='' WHERE id=?", m.id);
-    }
+    });
   }
   async function exclusive(id, fn) {
     requireThat(!busy.has(id), "The machine is busy. Try again shortly.", 409);
@@ -112,6 +113,9 @@ export function machines(store, driver, models, configApi) {
       try {
         const repo = m.project ? (await project(w.id, uid, m.project)).repo : null;
         if (fresh && m.project && m.kind === "task") m.config = await configApi.resolve(m);
+        if (fresh && repo && checkout && m.kind === "task" && m.audience === "private") {
+          m.onCheckout = info => checkout(m, repo, info);
+        }
         const session = await driver.start(m, repo, deadline, () => models.read(m.creator, m.modelProvider), async provider => {
           m.provider = provider;
           await run("UPDATE machines SET provider=? WHERE id=?", provider, m.id);

@@ -7,7 +7,7 @@ import { ArrowLeft, ArrowUp, Atom, Cloud, Plus, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select-field";
-import { hasModelConnection, openCloudTask, external, request, type Chat, type Launch, type Machine, type Overview, type Resource, type Workspace as Team } from "@/lib/workspaceCloud";
+import { canPublish, hasModelConnection, openCloudTask, external, request, type Chat, type Launch, type Machine, type Overview, type Resource, type Workspace as Team } from "@/lib/workspaceCloud";
 import { providers } from "./Connections";
 import { cloudProviders, type CloudProvider } from "@/lib/cloudAccounts";
 import type { Run } from "./WorkspaceDialog";
@@ -203,7 +203,8 @@ function Create({ w, overview, launch, kind, close, submit }: Pick<Props, "w" | 
   const [project, setProject] = useState(w.projects.find(p => !p.archived && p.repo === launch.repo)?.id ?? "");
   const [size, setSize] = useState(w.projects.find(p => p.id === project)?.size ?? overview.sizes.find(s => sizeAllowed(w, s))?.id ?? "");
   const atom = kind === "atom";
-  const [audience, setAudience] = useState(() => initialSharing(w));
+  const [audience, setAudience] = useState(() => !atom && canPublish(overview) ? "private" : initialSharing(w));
+  const checkout = !atom && audience === "private" && canPublish(overview) && w.projects.find(p => p.id === project && p.repo);
   const choices = Object.entries(overview.agents).flatMap(([harness, ids]) => ids.filter(id => overview.connections.includes(id)).map(modelProvider => ({
     harness, modelProvider, value: harness + "/" + modelProvider,
     label: cloudProviders[harness as CloudProvider].name + (ids.length > 1 ? " · " + providers[modelProvider].label : ""),
@@ -223,6 +224,9 @@ function Create({ w, overview, launch, kind, close, submit }: Pick<Props, "w" | 
       <SelectField label="Machine size" value={size} onChange={setSize}
         options={overview.sizes.filter(s => sizeAllowed(w, s)).map(s => ({ value: s.id, label: `${s.cpu} CPU / ${s.ram} GB · ${s.weight}× minutes` }))} />
     </div>
+    {checkout && <label className="grid gap-1 wrap-anywhere">Base branch for {checkout.repo}
+      <Input key={checkout.id} name="branch" placeholder="Repository default" maxLength={240} defaultValue={checkout.branch} />
+    </label>}
     <SelectField label={atom ? "Atom access" : "Task access"} roundedMenu value={audience} onChange={setAudience} options={visibilityOptions} />
     {atom && audience === "workspace" && <p>Workspace members with project access can direct this Atom and use your model budget.</p>}
     {!overview.local && <SelectField label="Agent" value={agent} options={choices} onChange={setAgent} />}
@@ -281,8 +285,8 @@ export function Conversation({ m, workspace, run, close, access, full }: { full?
   }, [workspace, id, task]);
   useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [chat?.messages.length]);
   return <div className={full ? "flex min-h-0 min-w-0 flex-1 flex-col gap-3" : "grid min-w-0 gap-3"}>
-    <div className="flex items-center gap-2"><Button variant="ghost" size="icon-sm" aria-label={full ? "Back to tasks" : "Back to machines"} onClick={close}><ArrowLeft /></Button>
-      <h2 className="mr-auto truncate font-medium">{m.name}</h2>{access}</div>
+    <div className="flex flex-wrap items-center gap-2"><Button variant="ghost" size="icon-sm" aria-label={full ? "Back to tasks" : "Back to machines"} onClick={close}><ArrowLeft /></Button>
+      <h2 className="min-w-0 flex-[1_1_8rem] truncate font-medium">{m.name}</h2>{access}</div>
     {!!chat?.tasks.length && <SelectField label="Conversation" value={task} onChange={value => { setChat(undefined); setTask(value); }}
       options={[{ value: "", label: "Atom" }, ...chat.tasks.map(t => ({ value: t.id, label: t.title }))]} />}
     <div role="log" ref={log} className={"flex flex-col gap-3 overflow-y-auto select-text " + (full ? "min-h-0 flex-1 py-4" : "h-[36dvh] rounded-xl bg-muted/50 p-3")}>

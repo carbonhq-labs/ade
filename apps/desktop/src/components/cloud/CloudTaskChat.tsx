@@ -2,7 +2,8 @@ import { useState } from "react";
 import { Cloud, Pin, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { organization } from "@/lib/taskOptions";
-import { loadOverview, openCloudTask, request, type Workspace, type Machine } from "@/lib/workspaceCloud";
+import { canPublish, loadOverview, openCloudTask, request, type Workspace, type Machine, type Overview } from "@/lib/workspaceCloud";
+import { TaskDelivery } from "./TaskDelivery";
 import { Access, Conversation } from "./Workspace";
 
 export function CloudTaskRows({ w, search, selected }: { w: Workspace; search: string; selected: string }) {
@@ -16,12 +17,17 @@ export function CloudTaskRows({ w, search, selected }: { w: Workspace; search: s
       aria-pressed={m.id === selected} onClick={() => openCloudTask.emit(m.id)}>
       {info[m.id]?.pinned ? <Pin className="size-3.5 shrink-0" /> : <Cloud className="size-3.5 shrink-0" />}
       <span className="mr-auto truncate">{m.name}</span>
+      {m.pull && <span className="shrink-0 text-xs text-muted-foreground">#{m.pull.number} · {m.pull.status}</span>}
       {m.state !== "running" && <span className="text-xs text-muted-foreground">{m.state}</span>}
     </button>)}
   </section>;
 }
 
-export function CloudTaskChat({ w, m, user, close }: { w: Workspace; m: Machine; user: string; close: () => void }) {
+export function CloudTaskChat({ w, m, overview, close }: { w: Workspace; m: Machine; overview: Overview; close: () => void }) {
+  const user = overview.user.id;
+  const project = w.projects.find(p => p.id === m.project);
+  const delivery = canPublish(overview) && m.kind === "task" && m.creator === user && m.audience === "private" && project?.repo
+    ? <TaskDelivery workspace={w.id} id={m.id} repo={project.repo} running={m.state === "running"} /> : null;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [sharing, setSharing] = useState(false);
@@ -43,10 +49,12 @@ export function CloudTaskChat({ w, m, user, close }: { w: Workspace; m: Machine;
     {sharing ? <Access w={w} item={m} close={() => setSharing(false)} save={(audience, users) =>
       act("share", { audience: audience === "specific" && !users.length ? "private" : audience, users })} /> :
       m.state === "running" ? <Conversation full workspace={w.id} m={m} run={run} close={close} access={<>
+        {delivery}
         {user === m.creator && <Button variant="outline" size="sm" onClick={() => setSharing(true)}><Users />Access</Button>}
         <Button size="sm" variant="outline" onClick={() => act("stop")}>Stop machine</Button>
       </>} /> : <div className="m-auto grid justify-items-center gap-3"><Cloud /><h2>{m.name}</h2>
         <p className="text-muted-foreground">{m.needsKey ? "Waiting for the owner’s model connection." : "Machine " + m.state}</p>
+        {delivery}
         {m.state === "stopped" && !m.needsKey && <Button onClick={() => act("resume")}>Resume machine</Button>}
         <Button variant="ghost" onClick={close}>Back to tasks</Button></div>}
   </fieldset>;
