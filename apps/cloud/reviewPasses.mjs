@@ -101,6 +101,18 @@ function addFile(passes, prefix, path, rows) {
   }
 }
 
+function excluded(paths, file) {
+  return paths.some(prefix => file.filename.startsWith(prefix) || file.previous_filename?.startsWith(prefix));
+}
+
+export function excludedCoverage(spec) {
+  if (spec.total !== spec.files.length || !spec.files.every(file => excluded(spec.paths, file))) return null;
+  const skipped = spec.files.map(({ filename }) => ({
+    path: credential.test(filename) ? "[hidden]" : filename, reason: "Excluded by path",
+  }));
+  return { total: spec.total, reviewed: 0, passes: 0, completed: 0, skipped, incomplete: true, mergeBase: "" };
+}
+
 export function planReview(spec, checkout, config) {
   if (spec.sha !== checkout.sha || spec.baseSha !== checkout.baseSha) throw new Error("Review checkout changed.");
   const prefix = instructions(spec, checkout, config);
@@ -122,7 +134,7 @@ export function planReview(spec, checkout, config) {
   for (const [path, file] of files) {
     const patch = patches.get(path);
     let reason;
-    if (spec.paths.some(prefix => path.startsWith(prefix) || file.previous_filename?.startsWith(prefix))) reason = "Excluded by path";
+    if (excluded(spec.paths, file)) reason = "Excluded by path";
     else if (patch?.reason || !patch?.patch) reason = patch?.reason || "No patch";
     else if (credential.test(path) || credential.test(patch.patch)) reason = "Possible credentials";
     else if (controls.test(path) || controls.test(patch.patch)) reason = "Unsupported control characters";

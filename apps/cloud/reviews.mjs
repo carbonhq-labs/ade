@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, randomUUID } from "node:crypto";
 import { now, field, requireThat, Refusal, canRun } from "./plans.mjs";
 import { findingSchema, reviewFindings } from "./reviewFindings.mjs";
-import { planReview, readFindings, reviewBody } from "./reviewPasses.mjs";
+import { excludedCoverage, planReview, readFindings, reviewBody } from "./reviewPasses.mjs";
 
 export const reviewSchema = `
   CREATE TABLE IF NOT EXISTS review_settings(
@@ -66,6 +66,9 @@ export function reviews(store, fleet, models, catalog, github = fetch, authSecre
   const setupVersion = `COALESCE((SELECT MAX(version) FROM project_recipes WHERE project=p.id),0) AS "setupVersion"`;
   const setupChanged = "Project setup changed. Check the new setup and turn reviews back on.";
   const accountChanged = "Check your GitHub and model connections and save review settings again.";
+  const rateChanged = "Review machine availability or cost changed. Check the rate and save review settings again.";
+  const sizeFor = w => catalog.sizes.find(s => canRun(w.plan, s));
+  const rateMatches = (size, config) => size && size.id === config.size && size.weight === config.weight;
   const stale = (p, config) => config.enabled && (config.expectedSetup ?? 0) !== p.setupVersion;
   async function connected(p, config) {
     if (!exact || !config.enabled) return true;
@@ -76,17 +79,19 @@ export function reviews(store, fleet, models, catalog, github = fetch, authSecre
   async function api(project, path, body) {
     const key = await models.read(project.creator, "github", project.connection);
     requireThat(key, "Connect GitHub first.", 409);
-    const res = await github("https://api.github.com/repos/" + project.repo + path, {
-      method: body ? "POST" : "GET", signal: AbortSignal.timeout(15000), redirect: "error",
-      headers: { authorization: "Bearer " + key, "user-agent": "Carbon", accept: "application/vnd.github+json", "content-type": "application/json" },
-      body: body && JSON.stringify(body),
-    }).catch(error => {
-      if (body) throw new Refusal(504, "Publication unconfirmed");
+    try {
+      const res = await github("https://api.github.com/repos/" + project.repo + path, {
+        method: body ? "POST" : "GET", signal: AbortSignal.timeout(15000), redirect: "error",
+        headers: { authorization: "Bearer " + key, "user-agent": "Carbon", accept: "application/vnd.github+json", "content-type": "application/json" },
+        body: body && JSON.stringify(body),
+      });
+      if (body && res.status >= 500) throw new Refusal(504, "Publication unconfirmed");
+      requireThat(res.ok, "GitHub refused access. Check repository and pull request permissions.", 409);
+      return await res.json();
+    } catch (error) {
+      if (body && !(error instanceof Refusal)) throw new Refusal(504, "Publication unconfirmed");
       throw error;
-    });
-    if (body && res.status >= 500) throw new Refusal(504, "Publication unconfirmed");
-    requireThat(res.ok, "GitHub refused access. Check repository and pull request permissions.", 409);
-    return res.json();
+    }
   }
   async function dispatch(w, uid, data) {
     const id = field(data.project, "project");
@@ -131,9 +136,11 @@ export function reviews(store, fleet, models, catalog, github = fetch, authSecre
         }
         if (exact) {
           const versions = await models.versions(uid);
-          config.connection = versions.github;
-          config.modelConnection = versions[provider];
-          requireThat(config.connection && config.modelConnection, accountChanged, 409);
+          const consent = data.consent;
+          requireThat(consent && rateMatches(sizeFor(w), consent), rateChanged, 409);
+          requireThat(consent.github && consent.github === versions.github &&
+            consent.model && consent.model === versions[provider], accountChanged, 409);
+          Object.assign(config, { connection: consent.github, modelConnection: consent.model, size: consent.size, weight: consent.weight });
           p.connection = config.connection;
         }
         const repo = await api(p, "");
@@ -145,7 +152,8 @@ export function reviews(store, fleet, models, catalog, github = fetch, authSecre
     }
     const settings = await one(projectSql + " WHERE p.id=?", id);
     const config = JSON.parse(settings?.config ?? "{}");
-    const paused = stale(settings, config) ? setupChanged : !await connected(settings, config) ? accountChanged : null;
+    const paused = stale(settings, config) ? setupChanged : !await connected(settings, config) ? accountChanged :
+      exact && config.enabled && !rateMatches(sizeFor(w), config) ? rateChanged : null;
     const history = await all(`SELECT id,pr,sha,state,url,started,coverage FROM review_rounds
       WHERE project=? ORDER BY started DESC,id DESC LIMIT 25`, id);
     const { connection, modelConnection, repository, ...visible } = config;
@@ -168,6 +176,7 @@ export function reviews(store, fleet, models, catalog, github = fetch, authSecre
       throw new Refusal(409, setupChanged);
     }
     requireThat(await connected(p, config), accountChanged, 409);
+    requireThat(!exact || rateMatches(sizeFor(w), config), rateChanged, 409);
     p.connection = config.connection;
     return { w, config, user: { id: p.creator, name: "Carbon Review" } };
   }
@@ -182,8 +191,9 @@ export function reviews(store, fleet, models, catalog, github = fetch, authSecre
         requireThat(!prior || prior.pr === pr.number, "This request already belongs to another PR.", 409);
         if (prior) return null;
       }
-      if (!request && await one(`SELECT 1 FROM review_rounds WHERE project=? AND pr=? AND (sha=? OR ?=1) LIMIT 1`,
-        p.id, pr.number, pr.head.sha, Number(modeOf(config) === "once"))) return null;
+      if (!request && await one(`SELECT 1 FROM review_rounds WHERE project=? AND pr=? AND (sha=? OR ?=1)
+          AND (state!='Superseded' OR base_sha IS NULL OR base_sha=?) LIMIT 1`,
+        p.id, pr.number, pr.head.sha, Number(modeOf(config) === "once"), pr.base?.sha ?? null)) return null;
       if (await one(`SELECT 1 FROM review_rounds WHERE project=? AND pr=? AND state IN ${active}`, p.id, pr.number)) {
         requireThat(!request, "A review is already running for that PR.", 409);
         return null;
@@ -247,8 +257,9 @@ export function reviews(store, fleet, models, catalog, github = fetch, authSecre
   async function launch(job) {
     if (!(await run("UPDATE review_rounds SET state='Starting' WHERE id=? AND state='Queued'", job.id)).changes) return;
     try {
+      if (now() - job.started >= 3600) return finish(job, "Timed out");
       const { project: p, w, user, config } = await current(job);
-      const size = catalog.sizes.find(s => s.available !== false && canRun(w.plan, s));
+      const size = sizeFor(w);
       requireThat(size, "No machine available.");
       if (exact) await repository(p, config);
       const files = [];
@@ -267,10 +278,20 @@ export function reviews(store, fleet, models, catalog, github = fetch, authSecre
         const spec = { repo: p.repo, pr: job.pr, sha: job.sha, baseRef: job.base_ref, baseSha: job.base_sha, paths,
           files: files.map(({ filename, status, previous_filename }) => ({ filename, status, previous_filename })),
           total: pr.changed_files ?? files.length };
+        const excluded = excludedCoverage(spec);
+        if (excluded) {
+          job.coverage = JSON.stringify(excluded);
+          return finish(job, "Skipped");
+        }
         data.reviewSource = spec;
         data.linkMachine = async id => {
+          const start = now();
+          requireThat(start - job.started < 3600, "Review expired.", 409);
+          const { count } = await one(`SELECT count(*) AS count FROM review_rounds WHERE project=? AND started>=? AND id<>?`,
+            p.id, Math.floor(start / 86400) * 86400, job.id);
+          requireThat(Number(count) < config.cap, "Daily review limit reached.", 409);
           job.machine = id;
-          await run("UPDATE review_rounds SET machine=? WHERE id=?", id, job.id);
+          await run("UPDATE review_rounds SET machine=?,started=? WHERE id=?", id, start, job.id);
         };
         data.reviewPrompt = async checkout => {
           requireThat(checkout.sha === job.sha && checkout.baseSha === job.base_sha && shaPattern.test(checkout.mergeBase),
@@ -304,19 +325,22 @@ export function reviews(store, fleet, models, catalog, github = fetch, authSecre
   }
   async function publish(job) {
     let posted = false;
+    let pending;
     try {
       const { project: p, w, user, config } = await current(job);
       const elapsed = now() - job.started;
       if (elapsed >= 3600) return finish(job, "Timed out");
       const chat = await (exact ? fleet.reviewTurn(w, user, job.machine) : fleet.act(w, user, "read", { id: job.machine }))
         .catch(error => { if (error.status === 503) return { working: true }; throw error; });
-      if (chat.working || (!chat.lastTurn && elapsed < 1200 && !chat.asks?.length)) return;
+      if (chat.asks?.length) return finish(job, "Failed");
+      if (chat.working || (!chat.lastTurn && elapsed < 1200)) return;
       const text = chat.messages.at(-1)?.role === "assistant" && chat.messages.at(-1).text?.trim();
       const coverage = job.coverage && JSON.parse(job.coverage);
-      if (chat.lastTurn !== "success" || chat.asks?.length || !text ||
+      if (chat.lastTurn !== "success" || !text ||
         chat.messages.filter(m => m.role === "user").length !== (coverage?.completed ?? 0) + 1) return finish(job, "Failed");
       await head(job, p, config);
       const payload = { event: "COMMENT", commit_id: job.sha };
+      let issues;
       if (exact) {
         const plan = work.open(job);
         const pass = plan.passes[coverage.completed];
@@ -335,9 +359,7 @@ export function reviews(store, fleet, models, catalog, github = fetch, authSecre
           return;
         }
         await repository(p, config);
-        await current(job);
-        payload.comments = await findings.prepare(p.id, job.pr, job.sha, plan.issues, config);
-        payload.body = reviewBody(coverage, plan.issues, payload.comments.length);
+        issues = plan.issues;
       } else {
         payload.body = "Automated review by Carbon\n\n" + text.slice(0, 40000).replaceAll("@", "@\u200b");
       }
@@ -346,11 +368,23 @@ export function reviews(store, fleet, models, catalog, github = fetch, authSecre
       if (!claimed.changes) return;
       await head(job, p, config);
       await current(job);
+      if (exact) {
+        pending = await store.atomic(async () => {
+          const comments = await findings.prepare(p.id, job.pr, job.sha, issues, config);
+          await findings.published(p.id, job.pr, job.sha, comments, "pending");
+          return comments;
+        });
+        payload.comments = pending;
+        payload.body = reviewBody(coverage, issues, pending.length);
+      }
       const review = await api(p, `/pulls/${job.pr}/reviews`, payload);
       posted = true;
       if (exact) await findings.published(p.id, job.pr, job.sha, payload.comments);
       await finish(job, catalog.local && !review.html_url ? "Simulated" : "Published", review.html_url);
-    } catch (e) { await finish(job, posted ? "Publication unconfirmed" : failure(e)); }
+    } catch (e) {
+      if (pending && !posted && e.status !== 504) await findings.published(job.project, job.pr, job.sha, pending, "rejected");
+      await finish(job, posted ? "Publication unconfirmed" : failure(e));
+    }
   }
   let polling;
   function complete() {

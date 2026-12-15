@@ -34,7 +34,7 @@ export function reviewFindings(store, authSecret) {
     cipher.setAAD(aad(id, project, pr, sha));
     cipher.setAuthTag(bytes.subarray(12, 28));
     const finding = JSON.parse(Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString());
-    return { ...finding, id, pr, sha, status, posted: !!posted };
+    return { ...finding, id, pr, sha, status, posted: posted === 1, ...(posted === 2 && { unconfirmed: true }) };
   }
   async function list(project, pr) {
     const filter = pr === undefined ? [] : [pr];
@@ -61,7 +61,7 @@ export function reviewFindings(store, authSecret) {
     if (!unique.size) return [];
     const updated = Date.now();
     const values = [...unique].map(([id, f]) => [id, project, pr, sha, updated, encode(id, project, pr, sha, f)]);
-    const regression = "review_findings.status='resolved' AND review_findings.sha<>excluded.sha";
+    const regression = "review_findings.status='resolved' AND review_findings.sha<>excluded.sha AND review_findings.posted<>2";
     const rows = await all(`INSERT INTO review_findings(id,project,pr,sha,updated,data,status,posted)
       VALUES ${values.map(() => "(?,?,?,?,?,?,'open',0)").join(",")}
       ON CONFLICT(id) DO UPDATE SET sha=excluded.sha,updated=excluded.updated,data=excluded.data,
@@ -71,10 +71,11 @@ export function reviewFindings(store, authSecret) {
     const pending = new Set(rows.filter(row => row.status === "open" && !row.posted).map(row => row.id));
     return [...unique].filter(([id, f]) => pending.has(id) && eligible(f)).slice(0, 40).map(([id, f]) => comment(id, f));
   }
-  async function published(project, pr, sha, comments) {
+  async function published(project, pr, sha, comments, state = "confirmed") {
+    const value = { confirmed: 1, pending: 2, rejected: 0 }[state];
     const ids = comments.map(c => c.body.match(/\n\n<!-- carbon-finding:([a-f0-9]{64}) -->$/)?.[1]).filter(Boolean);
-    if (ids.length) await run(`UPDATE review_findings SET posted=1 WHERE project=? AND pr=? AND sha=?
-      AND id IN (${ids.map(() => "?").join(",")})`, project, pr, sha, ...ids);
+    if (ids.length) await run(`UPDATE review_findings SET posted=? WHERE project=? AND pr=? AND sha=?
+      AND id IN (${ids.map(() => "?").join(",")})`, value, project, pr, sha, ...ids);
   }
   return { list, triage, prepare, published };
 }

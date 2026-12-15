@@ -5,6 +5,8 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { service } from "./service.mjs";
 import { now, secret } from "./store.mjs";
+import { sizes } from "./plans.mjs";
+import { proxy } from "./proxy.mjs";
 import { reviewFixture } from "./reviewCheckout.test.mjs";
 
 const target = "src/file-34.js";
@@ -30,7 +32,7 @@ async function setup(t, source) {
   const pr = { number: 7, title: "Update checkout", state: "open", user: { login: "author" }, labels: [],
     base: { ref: "main", sha: source?.spec.baseSha ?? "b".repeat(40) },
     head: { sha: source?.spec.sha ?? "a".repeat(40), repo: { full_name: "fork/web" } } };
-  const f = { posts: [], pages: [], prompts: [], starts: [], removed: [], files, pr };
+  const f = { posts: [], pages: [], prompts: [], starts: [], removed: [], files, pr, sizes: structuredClone(sizes) };
   const chats = new Map();
   const reply = (m, text) => {
     f.prompts.push(text);
@@ -38,7 +40,7 @@ async function setup(t, source) {
     chats.get(m.id).push({ role: "user", text }, { role: "assistant", text: JSON.stringify({ findings }) });
   };
   const driver = {
-    setup: true, reviewCheckout: true, requiresModel: true,
+    setup: true, reviewCheckout: true, requiresModel: true, sizes: f.sizes,
     async github(url, opts) {
       const { pathname, searchParams } = new URL(url);
       assert(pathname.startsWith("/repos/owner/repo"));
@@ -46,6 +48,7 @@ async function setup(t, source) {
         assert.equal(pathname, "/repos/owner/repo/pulls/7/reviews");
         f.posts.push(JSON.parse(opts.body));
         if (f.lostResponse) throw new Error("Connection closed after posting");
+        if (f.truncatedResponse) return new Response('{"html_url":', { status: 201 });
         return Response.json({ html_url: "https://github.com/owner/repo/pull/7" });
       }
       if (pathname.endsWith("/files")) {
@@ -77,6 +80,7 @@ async function setup(t, source) {
     },
     async chat(m, prompt) {
       if (prompt) reply(m, prompt);
+      if (f.waiting) return { working: true, asks: [{ type: "questions_asked" }], messages: [] };
       return { working: false, lastTurn: "success", messages: chats.get(m.id) };
     },
     async stop(m, remove) { if (remove) f.removed.push(m.id); },
@@ -104,9 +108,11 @@ async function setup(t, source) {
   await call("connect", { provider: "github", key: secret() });
   await call("connect", { provider: "anthropic", key: "sk-ant-api-" + secret() });
   project = (await call("project", { repo: "owner/repo" })).id;
+  const { versions } = await call("overview");
+  const consent = { size: "small", weight: 1, github: versions.github, model: versions.anthropic };
   const settings = (data, status) => call("reviewSettings", data, status);
-  const enable = (mode = "always", extra = {}) => settings({ enabled: true, mode, harness: "claude_code",
-    provider: "anthropic", cap: 5, publish: true, instructions: "Check the monetary units.", ...extra });
+  const enable = (mode = "always", extra = {}, status) => settings({ enabled: true, mode, harness: "claude_code",
+    provider: "anthropic", cap: 5, publish: true, consent, instructions: "Check the monetary units.", ...extra }, status);
   const due = () => store.run("UPDATE review_settings SET due=0 WHERE project=?", project);
   const complete = async () => {
     for (let n = 0; n < 16; n++) {
@@ -115,8 +121,131 @@ async function setup(t, source) {
     }
     return settings();
   };
-  return Object.assign(f, { call, settings, enable, due, complete, reviewer, store });
+  return Object.assign(f, { call, settings, enable, due, complete, reviewer, store, consent });
 }
+
+test("review inference does not offer CLI tools to any managed model provider", async t => {
+  for (const [provider, route, model] of [
+    ["anthropic", "messages", "claude-sonnet-4"], ["openai", "responses", "gpt-5"],
+    ["xai", "responses", "grok"], ["mistral", "chat/completions", "devstral-latest"],
+    ["vercel", "chat/completions", "openai/gpt-5.4-nano"],
+  ]) {
+    let sent;
+    const relay = await proxy(() => secret(), now() + 60, async (_, request) => {
+      sent = JSON.parse(request.body);
+      return Response.json({});
+    }, provider, null, secret(), true);
+    t.after(() => relay.close());
+    const result = await fetch(`http://127.0.0.1:${relay.port}/v1/${route}`, {
+      method: "POST", headers: { authorization: `Bearer ${relay.token}` },
+      body: JSON.stringify({ model, tools: [{ type: "function", name: "shell" }], tool_choice: "auto",
+        functions: [{}], function_call: "auto", parallel_tool_calls: true, mcp_servers: [{}] }),
+    });
+    assert.equal(result.status, 200);
+    assert.deepEqual(sent, route === "responses" ? { model, store: false } : { model });
+  }
+});
+
+test("a hidden question releases the review machine even when the agent is working", async t => {
+  const f = await setup(t);
+  f.waiting = true;
+  await f.enable();
+  await f.reviewer.tick();
+  await f.reviewer.complete();
+  assert.equal((await f.settings()).history[0].state, "Failed");
+  assert.equal(f.removed.length, 1);
+  assert.equal(f.posts.length, 0);
+});
+
+test("a queued request that expired yesterday cannot start a machine today", async t => {
+  const f = await setup(t);
+  await f.enable("manual", { cap: 1 });
+  await f.settings({ run: 7, requestId: randomUUID() });
+  await f.store.run("UPDATE review_rounds SET started=?", now() - 86400);
+  await f.reviewer.provision();
+  assert.equal((await f.settings()).history[0].state, "Timed out");
+  assert.equal(f.starts.length, 0);
+  await f.settings({ run: 7, requestId: randomUUID() });
+  await f.reviewer.provision();
+  await f.complete();
+  assert.equal(f.starts.length, 1);
+  await f.settings({ run: 7, requestId: randomUUID() }, 409);
+});
+
+test("a changed rate or connection needs fresh consent before saving or starting", async t => {
+  const f = await setup(t);
+  await f.enable("always", { consent: { ...f.consent, weight: 4 } }, 409);
+  await f.enable();
+  f.sizes[0].available = false;
+  await f.reviewer.tick();
+  assert.equal(f.starts.length, 0);
+  assert.equal((await f.settings()).enabled, false);
+  f.sizes[0].available = true;
+  await f.call("connect", { provider: "github", key: secret() });
+  await f.enable("always", {}, 409);
+  assert.equal((await f.settings()).enabled, false);
+});
+
+test("a superseded base can be reviewed again without a push on the head", async t => {
+  const f = await setup(t);
+  await f.enable();
+  await f.reviewer.tick();
+  f.pr.base.sha = "d".repeat(40);
+  assert.equal((await f.complete()).history[0].state, "Superseded");
+  await f.due();
+  await f.reviewer.tick();
+  await f.complete();
+  assert.equal(f.posts.length, 1);
+  await f.due();
+  await f.reviewer.tick();
+  assert.equal(f.starts.length, 2);
+});
+
+test("the final head check preserves resolved findings and honors new triage", async t => {
+  const f = await setup(t);
+  await f.enable();
+  await f.reviewer.tick();
+  const [first] = (await f.complete()).findings;
+  await f.settings({ finding: first.id, status: "resolved" });
+  f.pr.head.sha = "d".repeat(40);
+  await f.due();
+  await f.reviewer.tick();
+  f.onHead = async () => {
+    if (await f.store.one("SELECT 1 FROM review_rounds WHERE state='Publishing'")) f.pr.head.sha = "e".repeat(40);
+  };
+  const [unchanged] = (await f.complete()).findings;
+  assert.equal(unchanged.sha, first.sha);
+  assert.equal(unchanged.status, "resolved");
+  await f.due();
+  await f.reviewer.tick();
+  f.onHead = async () => {
+    if (await f.store.one("SELECT 1 FROM review_rounds WHERE state='Publishing'")) {
+      await f.settings({ finding: first.id, status: "irrelevant" });
+    }
+  };
+  await f.complete();
+  assert.equal(f.posts.length, 2);
+  assert.equal(f.posts[1].comments.length, 0);
+});
+
+test("unconfirmed inline comments stay withheld on the next push", async t => {
+  const f = await setup(t);
+  await f.enable();
+  f.lostResponse = true;
+  await f.reviewer.tick();
+  const first = await f.complete();
+  assert.equal(first.findings[0].unconfirmed, true);
+  assert.equal(first.findings[0].posted, false);
+  await f.reviewer.recover();
+  f.lostResponse = false;
+  f.pr.head.sha = "f".repeat(40);
+  await f.due();
+  await f.reviewer.tick();
+  await f.complete();
+  assert.equal(f.posts.length, 2);
+  assert.equal(f.posts[0].comments.length, 1);
+  assert.equal(f.posts[1].comments.length, 0);
+});
 
 test("a real 34-file checkout reviews the tail after 13K, anchors one finding and spends one reservation", async t => {
   const source = await reviewFixture(t);
@@ -193,6 +322,30 @@ test("a push on the last GitHub read prevents even an already prepared review", 
   assert.equal(result.history[0].state, "Superseded");
   assert.equal(f.posts.length, 0);
   assert.equal(f.removed.length, 1);
+});
+
+test("a fully excluded change records coverage without spending machine minutes", async t => {
+  const f = await setup(t);
+  f.files.push({ filename: "moved.js", status: "renamed", previous_filename: "src/old.js" });
+  await f.enable("always", { paths: "src/" });
+  await f.reviewer.tick();
+  const result = await f.complete();
+  assert.equal(f.starts.length, 0);
+  assert.equal((await f.call("usage")).length, 0);
+  assert.equal(result.history[0].state, "Skipped");
+  assert.equal(result.history[0].coverage.incomplete, true);
+  assert.equal(result.history[0].coverage.skipped.length, 2);
+  assert.equal(f.posts.length, 0);
+});
+
+test("a truncated success response does not misreport a submitted review as failed", async t => {
+  const f = await setup(t);
+  f.truncatedResponse = true;
+  await f.enable();
+  await f.reviewer.tick();
+  const result = await f.complete();
+  assert.equal(f.posts.length, 1);
+  assert.equal(result.history[0].state, "Publication unconfirmed");
 });
 
 test("changing the model pauses reviews and does not count pending files as reviewed", async t => {

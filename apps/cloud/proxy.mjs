@@ -35,7 +35,7 @@ function referencesAccountData(value) {
     || referencesAccountData(child));
 }
 
-export async function proxy(credential, deadline, forward = fetch, provider = "anthropic", clone, token = secret()) {
+export async function proxy(credential, deadline, forward = fetch, provider = "anthropic", clone, token = secret(), review = false) {
   const [origin, ...paths] = provider === null ? [] : destinations[provider];
   if (clone) requireThat(/^[a-z0-9][a-z0-9-]*\/[a-z0-9_][a-z0-9._-]*$/i.test(clone.repo), "Invalid GitHub repository.");
   requireThat(typeof token === "string" && /^[\w-]+$/.test(token) && Number.isSafeInteger(deadline), "Invalid machine gateway.");
@@ -79,6 +79,12 @@ export async function proxy(credential, deadline, forward = fetch, provider = "a
         try { payload = JSON.parse(body); }
         catch { return res.writeHead(400).end(); }
         const model = payload?.model;
+        if (review && model) {
+          for (const field of ["tools", "tool_choice", "parallel_tool_calls", "functions", "function_call", "mcp_servers", "tool_resources"]) {
+            delete payload[field];
+          }
+          body = Buffer.from(JSON.stringify(payload));
+        }
         if (payload?.background || payload?.prompt?.id || referencesAccountData(payload)) return res.writeHead(403).end();
         if (path === "/v1/responses") body = Buffer.from(JSON.stringify({ ...payload, store: false }));
         if (typeof model !== "string" || !/^[a-zA-Z0-9._:/-]{1,140}$/.test(model)) return res.writeHead(400).end();

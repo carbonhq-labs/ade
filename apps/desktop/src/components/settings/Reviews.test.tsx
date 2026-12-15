@@ -166,3 +166,19 @@ it("only offers projects owned by the signed-in user", async () => {
   expect(button("Add project")).toBeDefined();
   expect(request).not.toHaveBeenCalled();
 });
+
+it("binds review consent to the displayed machine rate and both connections", async () => {
+  const { render, overview, request } = fixture();
+  overview.checkoutReviews = true;
+  overview.versions = { github: "first", openai: "model" };
+  await render();
+  await act(async () => input("publish").click());
+  overview.versions.github = "second";
+  await render();
+  expect(input("publish").checked).toBe(false);
+  await act(async () => input("publish").click());
+  await click("Save changes");
+  expect(request).toHaveBeenLastCalledWith("reviewSettings", expect.objectContaining({
+    consent: { size: "default", weight: 2, github: "second", model: "model" },
+  }));
+});

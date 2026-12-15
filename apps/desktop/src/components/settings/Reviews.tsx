@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select-field";
 import { sizeAllowed } from "@/lib/taskOptions";
-import { openCloudSettings, external, request, type Project, type Workspace, type Overview } from "@/lib/workspaceCloud";
+import { openCloudSettings, external, request, type Project, type Workspace, type Overview, type Provider } from "@/lib/workspaceCloud";
 
 const modes = [
   { value: "off", label: "Off" },
@@ -25,7 +25,7 @@ type Finding = {
   id: string; pr: number; sha: string; path: string; line: number; side: "LEFT" | "RIGHT";
   status: typeof statuses[number]["value"]; severity: typeof thresholds[number]["value"];
   confidence: "confirmed" | "investigate"; category: "bug" | "risk" | "maintainability" | "refactor";
-  body: string; posted: boolean;
+  body: string; posted: boolean; unconfirmed?: boolean;
 };
 type Run = {
   id: string; pr: number; sha: string; state: string; url?: string; started: number;
@@ -116,7 +116,9 @@ function ReviewForm({ w, project, overview }: { w: Workspace; project: Project; 
   const enabled = current !== "off";
   const ready = !unavailable && !!settings.mode && (simulated || !!size);
   const canRun = ready && !!settings.enabled && settings.mode !== "off" && !stale && connected(savedAgent);
-  const permission = JSON.stringify([current, selected, expectedSetup, simulated, size?.id, size?.weight]);
+  const approval = overview.checkoutReviews && size ? { size: size.id, weight: size.weight,
+    github: overview.versions.github, model: overview.versions[selected.split("/")[1] as Provider] } : undefined;
+  const permission = JSON.stringify([current, selected, expectedSetup, simulated, size?.id, size?.weight, approval]);
   const consent = accepted === permission;
   const canSave = enabled ? ready && connected(selected) && consent : !!settings.enabled;
 
@@ -141,7 +143,7 @@ function ReviewForm({ w, project, overview }: { w: Workspace; project: Project; 
         }
         const data = Object.fromEntries(new FormData(e.currentTarget));
         const [harness, provider] = selected.split("/");
-        void save({ ...data, enabled, mode: current, threshold: threshold ?? settings.threshold ?? "medium",
+        void save({ ...data, enabled, mode: current, ...(enabled && approval && { consent: approval }), threshold: threshold ?? settings.threshold ?? "medium",
           investigate: data.investigate === "on", cap: Number(data.cap), publish: enabled && consent, harness, provider, expectedSetup });
       }}>
         <fieldset disabled={busy} className="grid min-w-0 grid-cols-1 gap-3">
@@ -255,7 +257,7 @@ function ReviewResults({ settings, busy, simulated, publicReviews, save, recheck
             <span className="mr-auto font-medium">#{f.pr} · <span className="capitalize">{f.severity}</span> {f.category} · {f.confidence === "confirmed" ? "Confirmed" : "Investigate"}</span>
             <SelectField label={`Status for #${f.pr} ${f.path}:${f.line}`} size="sm" disabled={busy} value={f.status} options={statuses} onChange={status => void save({ finding: f.id, status })} />
           </div>
-          <p className="text-xs text-muted-foreground"><code>{f.path}:{f.line}</code> ({f.side === "LEFT" ? "old" : "new"}) · {f.sha.slice(0, 7)}{outdated && " · Outdated"} · {simulated ? "Simulated" : f.posted ? "Posted to GitHub" : "Carbon only"}</p>
+          <p className="text-xs text-muted-foreground"><code>{f.path}:{f.line}</code> ({f.side === "LEFT" ? "old" : "new"}) · {f.sha.slice(0, 7)}{outdated && " · Outdated"} · {simulated ? "Simulated" : f.unconfirmed ? "Publication unconfirmed" : f.posted ? "Posted to GitHub" : "Carbon only"}</p>
           <p className="select-text whitespace-pre-wrap">{f.body}</p>
         </article>;
       })}

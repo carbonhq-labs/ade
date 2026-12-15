@@ -107,7 +107,7 @@ export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = c
   async function connect(m, vm, credential, deadline, startup) {
     disconnect(m.id);
     const clone = startup?.repo && !m.session ? { repo: startup.repo, credential: startup.github, token: secret() } : null;
-    const gateway = await proxy(credential, deadline, forward, m.modelProvider, clone, m.gatewayToken);
+    const gateway = await proxy(credential, deadline, forward, m.modelProvider, clone, m.gatewayToken, m.kind === "review");
     const conn = { gateway, home, deadline };
     connections.set(m.id, conn);
     try {
