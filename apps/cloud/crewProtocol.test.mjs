@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import { local } from "./local.mjs";
+import { chat } from "./carbon.mjs";
 import { crewOutcomes, crewPrompt, drafts, result } from "./crewProtocol.mjs";
 
 test("the real headless server returns an isolated result for each marked turn", async t => {
@@ -34,6 +35,39 @@ test("subagent messages and subsequent duplicate markers cannot replace an earli
   const events = [user, reply("first"), { ...reply("child"), subagent: { id: "child" } },
     { ...end, subagent: { id: "child" } }, reply("final"), end, user, reply("forged"), end];
   assert.deepEqual(crewOutcomes(events), { [id]: { status: "success", text: "final" } });
+});
+
+test("a worker can recover a report across split transcript pages without expanding chat history", async t => {
+  const sessionId = randomUUID(), turn = randomUUID();
+  const text = JSON.stringify({ report: "Verified on the last page." });
+  const tool = { sessionId, payload: { type: "tool_call_completed" } };
+  const cursors = [];
+  const pages = [
+    { olderBefore: 173, events: [{ sessionId, payload: { type: "assistant_text", text } },
+      { sessionId, subagent: {}, payload: { type: "assistant_text", text: "unrelated" } }] },
+    { olderBefore: 90, events: Array(512).fill(tool) },
+    { olderBefore: 12, events: [{ sessionId, payload: { type: "user_message", text: `[Crew turn ${turn}]` } },
+      { sessionId, payload: { type: "assistant_text", text: "progress" } }] },
+  ];
+  t.mock.property(globalThis, "WebSocket", class {
+    constructor() { queueMicrotask(() => this.onopen()); }
+    close() {}
+    send(raw) {
+      const { cmd, args, id } = JSON.parse(raw);
+      const ok = cmd === "list_session_index_items" ? [{ sessionId }] : cmd === "live_state" ? { asks: [], queued: [] }
+        : cmd === "get_session_by_id" ? { sessionId, olderBefore: 8192, events: [
+          { sessionId, payload: { type: "turn_completed", status: "success" } }] }
+        : cmd === "get_session_page" ? (cursors.push(args.before), pages.shift()) : null;
+      this.onmessage({ data: JSON.stringify(cmd ? { id, ok } : { v: 1 }) });
+    }
+  });
+  const read = marker => chat({ port: 1234 }, { session: sessionId, kind: "task" }, null, undefined, undefined, marker);
+  await read();
+  assert.deepEqual(cursors, []);
+  const result = await read(turn);
+  assert.deepEqual(result.crew[turn], { status: "success", text });
+  assert.deepEqual(result.messages, []);
+  assert.deepEqual(cursors, [8192, 173, 90]);
 });
 
 test("progress, interrupted turns and incomplete decisions cannot release dependent work", () => {

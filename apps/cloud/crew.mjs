@@ -211,7 +211,7 @@ export function crews(store, fleet, models, catalog, authSecret) {
     const { workspace, owner } = item.pin;
     let chat;
     try {
-      chat = await fleet.act({ id: workspace }, { id: owner }, "read", { id: item.machine });
+      chat = await fleet.crewObserve({ id: workspace }, { id: owner }, item.machine, item.turn);
     } catch {
       return;
     }
@@ -265,7 +265,7 @@ export function crews(store, fleet, models, catalog, authSecret) {
       const created = await destination(child.id, user.id, w.id);
       await update(item, { state: "Running", machine: child.id, session: created.session });
     } else {
-      await fleet.crewSend(w, user, { id: machine.id, prompt }, dispatching);
+      await fleet.crewSend(w, user, { id: machine.id, prompt }, dispatching, item.turn);
       await update(item, { state: "Running" });
     }
   }
@@ -292,6 +292,9 @@ export function crews(store, fleet, models, catalog, authSecret) {
       const current = await one("SELECT * FROM crew_items WHERE id=? AND turn=?", row.id, row.turn);
       if (!current || !active(current) || current.state === "Revoked") return;
       item = decode(current);
+      if (error.beforeDispatch && error.status === 409 && item.state === "Starting" && item.machine) {
+        return update(item, { state: "Queued" });
+      }
       if (error.status === 503 && ["Running","Queued"].includes(item.state)) return;
       if (item.state === "Sending") {
         await update(item, { state: "Running", error: "Delivery unconfirmed. Checking the recorded turn without resending." });

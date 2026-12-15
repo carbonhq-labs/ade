@@ -314,7 +314,7 @@ print(json.dumps([int(p) for p in sys.argv[1:] if missing(p)]))`;
     },
     forget: disconnect,
     pulse: m => api.pulse(connections.get(m.id), m),
-    chat: (m, prompt, task, delivery) => api.chat(connections.get(m.id), m, prompt, task, delivery),
+    chat: (m, ...args) => api.chat(connections.get(m.id), m, ...args),
     control: (m, task, data) => api.control(connections.get(m.id), m, task, data),
     close() { ports.disconnect(); for (const id of connections.keys()) disconnect(id); },
   };

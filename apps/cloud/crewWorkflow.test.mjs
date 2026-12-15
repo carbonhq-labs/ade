@@ -75,6 +75,7 @@ async function setup(t, kind = "task", mode = {}) {
       return session;
     },
     async chat(m, prompt) {
+      if (!prompt && f.busyOnRead && --f.busyOnRead === 0) return { working: true };
       if (prompt) send(m.id, prompt);
       if (prompt && f.dropResponse) throw new Error("lost after sending");
       return structuredClone(chats.get(m.id));
@@ -209,6 +210,10 @@ test("an Atom drafts without launching, then runs the edited batch once and shar
   const share = { id, consent, taskIds: done.tasks.map(task => task.id), requestId: randomUUID() };
   await call("crewReport", { ...share, taskIds: [randomUUID()] }, 409);
   await call("crewReport", share);
+  f.busyOnRead = 2;
+  await f.tick();
+  assert.equal((await f.list()).report.state, "Queued");
+  assert.equal(f.turns.length, 4);
   await f.until(v => v.report?.state === "Running");
   f.finish(id, { report: "Received" });
   await f.until(v => v.report?.state === "Sent" && !v.busy);

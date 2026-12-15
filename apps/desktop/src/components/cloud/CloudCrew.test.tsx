@@ -154,6 +154,22 @@ it("preserves answers while polling, resets them for a new decision, and sends r
   expect(button("Send reports to parent")).toBeUndefined();
 });
 
+it("refreshes the workspace before navigating to a newly provisioned writer", async () => {
+  const { render, view } = fixture();
+  view.tasks = [{ ...writer, id: "child", position: 1, state: "Running", machine: "vm" }];
+  const opened = vi.spyOn(cloud.openCloudTask, "emit");
+  const refresh = vi.spyOn(cloud, "loadOverview").mockRejectedValueOnce(new Error("Unavailable"))
+    .mockResolvedValue({ user: { id: "me" }, workspaces: [{ id: "team", machines: [{ id: "vm" }] }] } as cloud.Overview);
+  await render();
+  await click("Crew");
+  await click("Open writer");
+  expect(opened).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain("Unavailable");
+  await click("Open writer");
+  expect(refresh).toHaveBeenCalledTimes(2);
+  expect(opened).toHaveBeenCalledWith("vm");
+});
+
 it("does not offer to share stopped, incomplete, unsuccessful or previously sent batches", async () => {
   const { render, view } = fixture();
   const task = { ...reader, id: "r", state: "Completed", position: 1, report: "Result" };

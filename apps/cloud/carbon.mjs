@@ -89,7 +89,7 @@ export async function pulse(conn, machine) {
   return { working: queued.length > 0 || sessions.some(s => s.status === "in_progress"), waiting: asks.length > 0, queued };
 }
 
-export async function chat(conn, machine, prompt, task, delivery) {
+export async function chat(conn, machine, prompt, task, delivery, crewTurn) {
   requireThat(delivery === undefined || delivery === "steer" || delivery === "queue", "Check message delivery.");
   const { target, sessions } = await scope(conn, machine, task);
   let sent;
@@ -97,7 +97,7 @@ export async function chat(conn, machine, prompt, task, delivery) {
     requireThat(target.harness === (machine.harness ?? "claude_code"), "This task uses another model connection.", 409);
     sent = await send(conn, target.sessionId, target.cwd, prompt, false, target.harness, target.model, target, delivery);
   }
-  const result = await transcript(conn, machine, target, sessions);
+  const result = await transcript(conn, machine, target, sessions, crewTurn);
   if (sent?.queued) result.queuedId = sent.queued.id;
   return result;
 }
@@ -186,10 +186,10 @@ export async function history(conn, machine, before) {
   return { messages, olderBefore };
 }
 
-async function transcript(conn, machine, target, sessions) {
+async function transcript(conn, machine, target, sessions, crewTurn) {
   const tasks = sessions.filter(s => s.parentSessionId === machine.session)
     .map(({ sessionId, title }) => ({ id: sessionId, title }));
-  const [{ events, messages, status }, { asks, queued }] = await Promise.all([
+  const [{ events, messages, status, olderBefore }, { asks, queued }] = await Promise.all([
     messagePage(conn, machine, target.sessionId),
     liveState(conn, [target]),
   ]);
@@ -203,6 +203,18 @@ async function transcript(conn, machine, target, sessions) {
     }
   }
   const last = events.findLast(e => e.payload.type === "turn_completed")?.payload;
-  return { session: target.sessionId, tasks, messages, outcomes, crew: crewOutcomes(events), lastTurn: last?.authFailed ? "error" : last?.status,
-    working: status === "in_progress" || queued.length > 0, queued, asks };
+  const working = status === "in_progress" || queued.length > 0;
+  const tail = {};
+  const crew = crewOutcomes(events, tail);
+  let cursor = olderBefore;
+  while (crewTurn && !working && !asks.length && !crew[crewTurn] && cursor !== null) {
+    requireThat(validCursor(cursor), "Invalid conversation cursor from Carbon.", 502);
+    const page = await messagePage(conn, machine, target.sessionId, cursor);
+    requireThat(page.olderBefore === null || page.olderBefore < cursor, "Invalid conversation cursor from Carbon.", 502);
+    const outcome = crewOutcomes(page.events, tail)[crewTurn];
+    if (outcome) crew[crewTurn] = outcome;
+    cursor = page.olderBefore;
+  }
+  return { session: target.sessionId, tasks, messages, outcomes, crew, lastTurn: last?.authFailed ? "error" : last?.status,
+    working, queued, asks };
 }

@@ -4,7 +4,7 @@ import { Dialog as Primitive } from "radix-ui";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { looksSecret } from "@/lib/wake";
-import { openCloudTask, request, type Machine, type Overview, type Project, type Workspace } from "@/lib/workspaceCloud";
+import { loadOverview, openCloudTask, request, type Machine, type Overview, type Project, type Workspace } from "@/lib/workspaceCloud";
 import { providers } from "./Connections";
 import { area, CrewDrafts, type Draft, type Execute } from "./CrewDrafts";
 
@@ -98,6 +98,22 @@ function CrewDialog({ w, project, m, overview, working }: Props & { w: Workspace
       setPending("");
     }
   };
+  async function openWriter(machine: string) {
+    setPending("openWriter");
+    setError("");
+    try {
+      const fresh = await loadOverview();
+      if (fresh.user.id !== overview.user.id || !fresh.workspaces.find(w => w.id === workspace)?.machines.some(m => m.id === machine)) {
+        throw new Error("This writer is no longer available.");
+      }
+      setOpen(false);
+      openCloudTask.emit(machine);
+    } catch (e) {
+      setError(e instanceof Error ? safe(e.message) : "Couldn’t open the writer.");
+    } finally {
+      setPending("");
+    }
+  }
   const tasks = view?.tasks ?? [];
   const plan = owner ? view?.plan : undefined;
   const ready = plan?.state === "Ready" ? plan.tasks : undefined;
@@ -146,7 +162,7 @@ function CrewDialog({ w, project, m, overview, working }: Props & { w: Workspace
           </div>
           <ol className="divide-y rounded-xl ring-1 ring-border">
             {tasks.map(task => <Task key={`${task.id}:${task.decisionId ?? ""}`} task={task} owner={!!owner} enabled={!!consent}
-              execute={execute} weight={view.writerWeight} inspect={machine => { setOpen(false); openCloudTask.emit(machine); }} />)}
+              execute={execute} weight={view.writerWeight} inspect={openWriter} />)}
           </ol>
           {owner && <p className="text-xs text-muted-foreground empty:hidden">
             {view.readerModel && `Readers: ${safe(view.readerModel)}. `}

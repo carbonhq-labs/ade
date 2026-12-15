@@ -66,23 +66,24 @@ ${item.mode === "reader" ? "Read only the supplied files. Do not use tools." : "
 Return only JSON {"report":"your findings, changes and verification"} (up to 12000 characters). If a decision is needed, stop and return {"decision":"one question for the owner"} (up to 2000 characters).${answer}${context}${tag}`;
 }
 
-export function crewOutcomes(events) {
+export function crewOutcomes(events, tail = {}) {
   const replies = {};
-  let id, text;
-  for (const event of events) {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i];
     if (event.subagent) continue;
     const p = event.payload;
-    if (p.type === "user_message") {
-      if (id) replies[id] = { status: "interrupted" };
-      id = p.text.match(/\[Crew turn ([a-f0-9-]{36})\]$/)?.[1];
-      if (id && replies[id]) id = undefined;
-      text = "";
-    }
-    if (id && p.type === "assistant_text") text = p.text;
-    if (id && p.type === "turn_completed") {
+    if (p.type === "turn_completed") {
       const stopped = /interrupt|cancel|abort|max_tokens|length|error/i.test(p.stopReason ?? "");
-      replies[id] = { status: p.authFailed || stopped ? "error" : p.status, text };
-      id = undefined;
+      tail.status = p.authFailed || stopped ? "error" : p.status;
+      tail.text = undefined;
+    } else if (p.type === "assistant_text") {
+      tail.text ??= p.text;
+    } else if (p.type === "user_message") {
+      const id = p.text.match(/\[Crew turn ([a-f0-9-]{36})\]$/)?.[1];
+      if (id && tail.status) replies[id] = tail.status === "interrupted"
+        ? { status: tail.status } : { status: tail.status, text: tail.text ?? "" };
+      tail.status = "interrupted";
+      tail.text = undefined;
     }
   }
   return replies;

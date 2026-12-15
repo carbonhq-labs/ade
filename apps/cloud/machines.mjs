@@ -290,7 +290,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       }
     });
   }
-  async function act(w, user, action, data, internalReview = false, beforeSend, crew = false) {
+  async function act(w, user, action, data, internalReview = false, beforeSend, crewTurn) {
     requireThat(!driver.disabled, "Cloud machines are disabled in this preview.", 503);
     if (action === "create" || action === "resume") return start(w, user.id, data, action === "create");
     const id = field(data.id, "machine");
@@ -360,7 +360,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       } else if (action === "send") {
         if (beforeSend) {
           const chat = await driver.chat(m);
-          requireThat(m.kind === "atom" || (crew && m.kind === "task"), "Choose an Atom.", 409);
+          requireThat(m.kind === "atom" || (crewTurn && m.kind === "task"), "Choose an Atom.", 409);
           if (chat.working || chat.asks?.length) throw Object.assign(new Refusal(409, "Atom busy."), { beforeDispatch: true });
           await beforeSend();
         }
@@ -372,7 +372,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       } else {
         requireThat(action === "read", "Unknown operation.");
         requireThat(!driver.connected || driver.connected(id), "Reconnecting to the machine.", 503);
-        try { result = await driver.chat(m, null, data.task); }
+        try { result = await driver.chat(m, null, data.task, undefined, crewTurn); }
         catch (error) {
           if (driver.reconnect && error.status === 502) throw new Refusal(503, "Reconnecting to the machine.");
           throw error;
@@ -484,7 +484,8 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       await changed?.(w.id, id);
     })),
     backgroundTask: (w, user, data, check) => start(w, user.id, data, true, false, check),
-    crewSend: (w, user, data, check) => act(w, user, "send", data, false, check, true),
+    crewObserve: (w, user, id, turn) => act(w, user, "read", { id }, false, undefined, turn),
+    crewSend: (w, user, data, check, turn) => act(w, user, "send", data, false, check, turn),
     crewRead: async (m, data, check) => {
       await exclusive(m.id, async () => {
         const { machine } = await check();
