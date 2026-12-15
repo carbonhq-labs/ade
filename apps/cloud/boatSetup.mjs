@@ -4,6 +4,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { Refusal, requireThat } from "./plans.mjs";
 import { proxy } from "./proxy.mjs";
 import { copyFiles, inspectSnapshot, resetBoot, runStep } from "./boatSetupGuest.mjs";
+import { reviewCheckout } from "./reviewCheckout.mjs";
 
 const pathFor = (repo, i) => i ? "repos/" + repo.repo : "project";
 const gitScript = String.raw`
@@ -113,6 +114,9 @@ export function boatSetup(boat, vm, m, { upload, openTunnel, forward, github, ch
     try {
       tunnel = openTunnel(vm, 7412, gateway.port, true);
       const file = await put(gateway.token);
+      if (m.kind === "review") {
+        return await reviewCheckout(boat, vm, m.reviewSource, { file, finishClone: gateway.finishClone });
+      }
       const branch = (!i && !config.build && m.branch) || recipe.branch;
       const restore = config.restore && !recipe.lazy;
       const result = await checkout(boat, vm, { branch, config: { restore } }, recipe.repo,
@@ -170,6 +174,13 @@ export function boatSetup(boat, vm, m, { upload, openTunnel, forward, github, ch
     requireThat(!config.build || (baking && !config.restore || verifying && config.restore), "Invalid snapshot phase.");
     requireThat(!(config.restore || config.build) || (config.snapshot && !config.files), "Unsafe snapshot.");
     await phase("Machine architecture", () => exec("sh", "-ec", 'test "$(uname -m)" = x86_64'));
+    if (m.kind === "review") {
+      requireThat(repo && m.reviewSource.repo === repo && !config.build && !config.restore, "Invalid review source.");
+      const checkout = await phase("Checkout pull request", () => clone(repos[0], 0));
+      m.prompt = await m.reviewPrompt(checkout);
+      await exec("sh", "-ec", 'rm -rf -- "$HOME/review-source"; mkdir -p "$HOME/project"');
+      return { scripts: [] };
+    }
     if (config.restore) await phase("Snapshot inspection", inspect);
     if (verifying) return;
     const checkouts = [];

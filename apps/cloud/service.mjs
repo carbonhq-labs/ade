@@ -81,13 +81,14 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
     tools: setupEnabled, pauseDelivery: id => delivery?.pause("id=?", id),
     authSecret, builds, checkout: publishing ? (m, repo, info) => delivery.checkout(m, repo, info) : null,
     pendingCompletion: id => store.one(`SELECT 1 FROM schedule_runs WHERE machine=? AND finished IS NULL
-      UNION ALL SELECT 1 FROM reviews WHERE machine=? AND state IN ('Reviewing','Publishing') LIMIT 1`, id, id),
+      UNION ALL SELECT 1 FROM review_rounds WHERE machine=? AND state IN ('Reviewing','Sending','Publishing') LIMIT 1`, id, id),
   });
   const delivery = publishing ? deliveries({ store, fleet, driver, models, publisher, authSecret, webhookSecret }) : null;
   const ports = setupEnabled && driver.previewPort && previewGateway
     ? previewGateway({ url, store, fleet, driver, environment }) : null;
   const collaborate = await shared(store, fleet);
   const catalog = { preview: !!previewCode, compute: !driver.disabled, publishing, lifecycle: !driver.disabled, jobs: fleet.jobEnabled,
+    checkoutReviews: setupEnabled && !!driver.reviewCheckout,
     inspection: setupEnabled && !!driver.inspect, handoff: setupEnabled && !!driver.capture && !!driver.restore, portPreviews: !!ports,
     projectSetup: true, setupBuilds: setupEnabled && driver.savedSnapshots !== false,
     agents: driver.simulated ? { claude_code: agents.claude_code } : agents, plans, sizes: driver.sizes ?? sizes,
@@ -95,7 +96,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
   const scheduler = await automations(store, fleet, catalog);
   const reviewer = reviews(store, fleet, models, catalog, driver.github ?? (driver.simulated ? async () => {
     throw new Refusal(409, "GitHub publishing needs a connected Cloud worker.");
-  } : undefined));
+  } : undefined), authSecret);
   async function dispatch(action, user, data, session) {
     const uid = user.id;
     if (action === "overview") {
@@ -365,7 +366,7 @@ export async function service({ url, origins, file, databaseUrl, authSecret, pol
   const server = createServer(handle);
   await builds.recover();
   await fleet.sweep();
-  await store.run("UPDATE reviews SET state='Interrupted' WHERE state IN ('Starting','Publishing')");
+  await reviewer.recover();
   let reviewWork;
   let reviewCompletion;
   let deliveryWork;

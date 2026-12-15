@@ -98,7 +98,12 @@ const actions = {
   scheduleCreate: "Created an automation", scheduleDelete: "Deleted an automation", scheduleEnable: "Enabled an automation",
 };
 export async function recordActivity(store, action, actor, data, result) {
-  if ((action === "reviewSettings" && data.enabled === undefined) || !Object.hasOwn(actions, action) || (["projectConfig","projectSetup"].includes(action) && !data.edit)) return;
+  if (action === "reviewSettings" && data.enabled === undefined) {
+    if (data.run === undefined && data.finding === undefined) return;
+    return store.run("INSERT INTO workspace_log VALUES(?,?,?,?,?)", randomUUID(), data.workspace, actor,
+      data.finding ? "Triaged a review finding" : "Requested a pull request review", now());
+  }
+  if (!Object.hasOwn(actions, action) || (["projectConfig","projectSetup"].includes(action) && !data.edit)) return;
   await store.run("INSERT INTO workspace_log VALUES(?,?,?,?,?)", randomUUID(), action === "join" ? result.id : data.workspace,
     actor, actions[action], now());
 }

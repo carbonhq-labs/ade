@@ -146,7 +146,7 @@ export function open(file, databaseUrl) {
   }
   async function share(w, uid, id, audience, users) {
     const item = await one("SELECT * FROM projects WHERE id=? AND workspace=?", id, w.id)
-      ?? await one("SELECT * FROM machines WHERE id=? AND workspace=? AND state!='deleted'", id, w.id)
+      ?? await one("SELECT * FROM machines WHERE id=? AND workspace=? AND state!='deleted' AND kind IN ('atom','task')", id, w.id)
       ?? await one("SELECT *, 'transcript' AS kind FROM transcripts WHERE id=? AND workspace=?", id, w.id);
     requireThat(item && item.creator === uid, "Only the creator can change access.", 403);
     requireThat(["private","specific","workspace"].includes(audience) && Array.isArray(users), "Choose who has access.");
@@ -173,7 +173,7 @@ export function open(file, databaseUrl) {
       (SELECT MAX(version) FROM project_recipes WHERE project=p.id) AS "setupVersion" FROM projects p
       LEFT JOIN project_details d ON d.project=p.id LEFT JOIN project_copies f ON f.project=p.id WHERE p.workspace=?`, workspace)).filter(visible).map(decorate);
     const rows = await all(`SELECT id,name,project,kind,size,state,deadline,creator,audience,harness,"modelProvider" FROM machines
-      WHERE workspace=? AND state!='deleted' AND kind!='setup' ORDER BY created DESC`, workspace);
+      WHERE workspace=? AND state!='deleted' AND kind IN ('atom','task') ORDER BY created DESC`, workspace);
     const machines = await Promise.all(rows.filter(m => visible(m) && (!m.project || projects.some(p => p.id === m.project)))
       .map(async m => ({ ...decorate(m), needsKey: await needsKey?.(m.creator, m.modelProvider) ?? false })));
     const transcripts = (await all("SELECT id,name,creator,audience,updated FROM transcripts WHERE workspace=? ORDER BY updated DESC", workspace)).filter(visible).map(decorate);

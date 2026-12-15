@@ -30,8 +30,9 @@ export async function connections(store, secret) {
       DO UPDATE SET nonce=excluded.nonce, ciphertext=excluded.ciphertext, tag=excluded.tag`, owner, provider, nonce, data, cipher.getAuthTag());
     return nonce.toString("hex");
   }
-  async function read(owner, provider) {
+  async function read(owner, provider, version) {
     const row = await store.one("SELECT * FROM provider_connections WHERE owner=? AND provider=?", owner, provider);
+    if (version && (!row || Buffer.from(row.nonce).toString("hex") !== version)) return null;
     return decode(owner, provider, row);
   }
   function decode(owner, provider, row) {

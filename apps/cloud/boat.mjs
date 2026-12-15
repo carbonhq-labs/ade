@@ -248,7 +248,7 @@ print(json.dumps([int(p) for p in sys.argv[1:] if missing(p)]))`;
     }
   }
   return {
-    start, stop, reconnect, connected, providerInfo, requiresModel: true, verify: verifyProvider, setup: true,
+    start, stop, reconnect, connected, providerInfo, requiresModel: true, verify: verifyProvider, setup: true, reviewCheckout: true,
     inspect: (m, data) => ["desktop", "browser"].includes(data.op)
       ? screen(boat, machineId(m), data) : inspect(boat, machineId(m), data),
     previewPort: (m, port) => ports.port(m, port),

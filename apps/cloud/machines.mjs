@@ -38,6 +38,13 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       const current = await access(m.workspace, m.creator, m.id);
       if (!["starting", "running"].includes(current.state) || current.deadline <= clock()) return null;
       if (m.project && await configApi.invalid(m.id)) return null;
+      if (current.kind === "review") {
+        const settings = await one(`SELECT s.config FROM review_rounds r JOIN review_settings s
+          ON s.project=r.project AND s.version=r.version WHERE r.machine=? AND r.state IN ('Starting','Reviewing','Sending')`, m.id);
+        if (!settings) return null;
+        const config = JSON.parse(settings.config);
+        return models.read(m.creator, provider, provider === "github" ? config.connection : config.modelConnection);
+      }
       return models.read(m.creator, provider);
     };
   }
@@ -180,6 +187,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       if (fresh && details) data = { ...data, size: data.size ?? details.size, branch: data.branch ?? details.branch };
       const id = fresh ? await create(w, uid, data) : field(data.id, "machine");
       const m = await access(w.id, uid, id);
+      requireThat(m.kind !== "review", "Review machines are disposable.", 409);
       requireThat(m.state === "stopped" && !busy.has(id), "Machine already started.", 409);
       if (driver.requiresModel) requireThat(await models.read(m.creator, m.modelProvider), "The owner must connect this provider in Connections.", 409);
       if (fresh && m.kind === "task") {
@@ -195,6 +203,15 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         m.effort = data.effort;
         m.fast = data.fast === true;
         m.permissionMode = data.permissionMode;
+      }
+      if (review && data.reviewSource) {
+        requireThat(driver.reviewCheckout && projectRow?.repo === data.reviewSource.repo && m.audience === "private",
+          "Review checkout unavailable.", 409);
+        m.kind = "review";
+        m.reviewSource = data.reviewSource;
+        m.reviewPrompt = data.reviewPrompt;
+        await run("UPDATE machines SET kind='review' WHERE id=?", id);
+        await data.linkMachine(id);
       }
       return { m, deadline: await lease.reserve(w, m) };
     });
@@ -215,7 +232,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         if (!review && fresh && repo && checkout && m.kind === "task" && m.audience === "private") {
           m.onCheckout = info => checkout(m, repo, info);
         }
-        if (fresh && m.kind === "task") {
+        if (fresh && (m.kind === "task" || m.kind === "review")) {
           m.beforeInitialSend = async session => {
             initialPrompt = await atomic(async () => {
               const saved = await run("UPDATE machines SET session=? WHERE id=? AND state='starting'", session, m.id);
@@ -245,7 +262,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         return { id: m.id };
       } catch (error) {
         const cancelled = (await one("SELECT state FROM machines WHERE id=?", m.id))?.state;
-        await stop({ ...m, state: "starting" }, cancelled === "deleting" || (fresh && !initialPrompt), cancelled === "stopping"
+        await stop({ ...m, state: "starting" }, m.kind === "review" || cancelled === "deleting" || (fresh && !initialPrompt), cancelled === "stopping"
           ? "Startup cancelled. Resume when ready." : initialPrompt
           ? "First message unconfirmed. Resume and check the conversation before resending."
           : "Could not resume this machine. Check its connections and try again.");
@@ -253,7 +270,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       }
     });
   }
-  async function act(w, user, action, data) {
+  async function act(w, user, action, data, internalReview = false) {
     requireThat(!driver.disabled, "Cloud machines are disabled in this preview.", 503);
     if (action === "create" || action === "resume") return start(w, user.id, data, action === "create");
     const id = field(data.id, "machine");
@@ -263,7 +280,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       (action === "control" && ["permission", "answer"].includes(data.op));
     if (action === "stop" || action === "delete") {
       const m = await access(w.id, user.id, id, ownerOnly);
-      requireThat(m.kind !== "setup", "Machine unavailable.", 404);
+      requireThat(m.kind !== "setup" && m.kind !== "review", "Machine unavailable.", 404);
       if (m.state === "starting") {
         const state = action === "delete" || !m.session ? "deleting" : "stopping";
         const cancelled = await run("UPDATE machines SET state=? WHERE id=? AND state='starting'", state, id);
@@ -275,7 +292,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     }
     async function perform() {
       const m = await access(w.id, user.id, id, ownerOnly);
-      requireThat(m.state !== "deleted" && m.kind !== "setup", "Machine unavailable.", 404);
+      requireThat(m.state !== "deleted" && m.kind !== "setup" && (m.kind === "review") === internalReview, "Machine unavailable.", 404);
       if (action === "delete" || action === "stop") return stop(m, action === "delete");
       if (tools && !["read", "presence", "jobList", "pending", "machineSetup"].includes(action)) await requireSettled(id);
       if (action === "machineSetup" || action === "taskVariable") {
@@ -416,7 +433,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       else if (error instanceof Refusal && [402,403].includes(error.status)) reason = "Workspace or project access changed.";
       else reason = "Could not confirm the machine or its reservation. Check the work before resuming.";
     }
-    if (reason) await stop(m, false, reason);
+    if (reason) await stop(m, m.kind === "review", reason);
   }
   async function sweep(shutdown = false, periodic = false, scope = {}) {
     const filters = ["workspace", "creator", "project", "modelProvider"].filter(key => scope[key] != null);
@@ -437,6 +454,11 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     share: (w, uid, id, audience, users) => withStableAccess(id, async () => {
       await requireSettled(id);
       return store.share(w, uid, id, audience, users);
+    }),
+    reviewTurn: (w, user, id, prompt) => act(w, user, prompt ? "send" : "read", { id, prompt }, true),
+    discardReview: id => exclusive(id, async () => {
+      const m = await one("SELECT * FROM machines WHERE id=? AND kind='review' AND state!='deleted'", id);
+      if (m) await stop(m, true);
     }),
     prepare, recipe: configApi.recipe, review: (w, user, data) => start(w, user.id, data, true, true) };
 }
