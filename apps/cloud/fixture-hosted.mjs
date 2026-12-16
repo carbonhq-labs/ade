@@ -13,7 +13,7 @@ import { setupService } from "./splitSetup.mjs";
 import { privateBoatWorker } from "./splitWorker.mjs";
 import { secret } from "./store.mjs";
 
-export async function hostedFixture({ mail, manual = true, workflows = false, upgrade = false }) {
+export async function hostedFixture({ mail, manual = true, workflows = false, upgrade = false, createGuest = local }) {
   const socket = process.env.CARBON_TEST_PG_SOCKET;
   if (!socket?.startsWith("/") || process.env.BOAT_API_KEY) throw new Error("Use a disposable local cluster without live credentials.");
   const name = "host" + randomUUID().replaceAll("-", "");
@@ -71,7 +71,7 @@ export async function hostedFixture({ mail, manual = true, workflows = false, up
       if (endpoint === "https://api.github.com/repos/studio/demo/branches/main") return Response.json({ name: "main", commit: { sha: "a".repeat(40) } });
       return new Response(null, { status: 404 });
     }));
-    const guest = await local();
+    const guest = await createGuest();
     services.push(guest);
     const machines = new Map();
     const github = [];

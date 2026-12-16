@@ -3,6 +3,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import test from "node:test";
 import pg from "pg";
+import { deliveryGithub } from "./fixture-delivery-github.mjs";
 import { hostedFixture } from "./fixture-hosted.mjs";
 import { deployment } from "./splitDeployment.mjs";
 import { now, secret } from "./store.mjs";
@@ -30,9 +31,9 @@ test("hosted v5 upgrades offline with separate worker and ingress privileges", o
   }
 });
 
-async function fixture(t) {
+async function fixture(t, createGuest) {
   let code, session;
-  const f = await hostedFixture({ workflows: true, mail: message => { code = message.code; } });
+  const f = await hostedFixture({ workflows: true, createGuest, mail: message => { code = message.code; } });
   t.after(f.close);
   const { store } = f.owner;
   async function post(path, body, status = 200, token = session) {
@@ -79,6 +80,43 @@ async function fixture(t) {
   }
   return { f, store, workspace, project, post, submit, command, receipt, run, policy, schedule, desktop, webhook, login };
 }
+
+test("hosted delivery: the queued task runs a real checkout test once and cannot publish, preview or share", options, async t => {
+  const github = await deliveryGithub(t);
+  const { f, post, desktop, store, command, submit } = await fixture(t, github.createGuest);
+  const task = { ...desktop, requestId: randomUUID(), prompt: "ISS-1: Show the item count\nUse the right plural." };
+  const receipt = await post("desktop/create", task, 202);
+  assert.equal((await post("desktop/create", task, 202)).id, receipt.id);
+  await f.restart();
+  assert.equal(f.launches.length, 0);
+  await f.worker.drain();
+  const result = await post("desktop/receipt", { ...desktop, requestId: task.requestId });
+  assert.equal(result.status, 201);
+  const scope = { ...desktop, id: result.taskId };
+  const read = () => post("desktop/read", scope);
+  for (let i = 0; i < 60; i++) {
+    await f.worker.maintain();
+    const chat = await read();
+    if (!chat.working && chat.messages.at(-1)?.role === "assistant") break;
+    await wait(100);
+  }
+  await f.restart();
+  assert.deepEqual(await post("desktop/create", task), result);
+  await f.worker.drain();
+  const { messages } = await read();
+  assert.equal(messages.filter(m => m.role === "user" && m.text.includes(task.prompt)).length, 1);
+  assert.match(messages.at(-1).text, /Local test passed\. Preview: 2 item\./);
+  for (const action of ["deliveryPublish", "previewCreate", "share", "invite", "sharedWrite"]) {
+    await post(action, scope, 404);
+    await submit(command(action, { id: scope.id }), 400);
+  }
+  assert.equal(f.launches.length, 1);
+  assert.equal((await store.all("SELECT id FROM dispatch_jobs")).length, 1);
+  assert.equal((await store.all("SELECT id FROM usage")).length, 1);
+  assert(!await store.one('SELECT 1 FROM usage WHERE "end">?', now()));
+  assert(!await store.one("SELECT 1 FROM task_delivery"));
+  assert(f.github.every(method => method === "GET"));
+});
 
 test("private Atoms and their messages are session-bound queued work, including after a worker restart", options, async t => {
   const { f, post, desktop, store } = await fixture(t);
