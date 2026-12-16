@@ -266,10 +266,11 @@ async function transcript(conn, machine, target, sessions, crewTurn) {
   ]);
   const outcomes = {};
   let run;
-  for (const { payload } of events) {
+  for (const { payload, subagent } of events) {
+    if (subagent) continue;
     if (payload.type === "user_message") run = payload.text.match(/\[Automation run ([a-f0-9-]{36})\]$/)?.[1];
     if (run && payload.type === "turn_completed") {
-      outcomes[run] = payload.authFailed ? "error" : payload.status;
+      outcomes[run] = turnKind(payload) === "completed" ? "success" : "error";
       run = undefined;
     }
   }

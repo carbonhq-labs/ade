@@ -196,6 +196,56 @@ test("a hosted hold fences an active automatic test before the worker can push",
   assert.equal(github.state.pushes.length, 1);
 });
 
+for (const limit of ["workspace", "global"]) {
+  test(`a hosted hold blocks an in-flight push at the ${limit} queue limit`, options, async t => {
+    const { f, id, call, github, store, answer, submit, command, receipt, workspace } = await deliveryTask(t);
+    const { head, change } = await call("deliveryDiff");
+    await call("deliveryPublish", { head, digest: change.digest, title: "Edit", draft: false, auto: true, testCommand: "node check.cjs" });
+    async function tick() {
+      await store.run("UPDATE task_delivery SET due=0 WHERE machine=?", id);
+      await f.worker.maintain();
+      await f.worker.drain();
+    }
+    await tick();
+    await answer(/Fixed plural labels/);
+    const hold = command("deliveryHold", { id, hold: true });
+    const { boat } = f.transport;
+    let admission;
+    f.transport.boat = async (...args) => {
+      if (args.at(-1) === "node check.cjs") {
+        const total = limit === "global" ? 255 : 31;
+        if (limit === "global") await store.exec(`INSERT INTO workspaces(id,name)
+          SELECT 'load-'||n,'Load' FROM generate_series(0,7) n`);
+        try {
+          for (let n = 0; n < total; n++) {
+            await f.owner.queue.enqueue({ workspace: limit === "global" ? `load-${Math.floor(n / 32)}` : workspace,
+              member: "load", keyId: "load", requestId: randomUUID(), action: "workflow", expires: now() + 900,
+              workflow: { action: "deliveryStatus", data: { id } } });
+          }
+          await submit(command("deliveryStatus", { id }), 429);
+          const accepted = await submit(hold);
+          assert.equal((await submit(hold)).id, accepted.id);
+          await submit(command("deliveryHold", { id, hold: true }), 429);
+          assert.deepEqual(await store.all("SELECT job FROM hosted_holds WHERE machine=?", id), [{ job: accepted.id }]);
+          admission = true;
+        } catch (error) {
+          admission = error;
+        } finally {
+          await store.run("DELETE FROM dispatch_jobs WHERE issuer='load'");
+        }
+      }
+      return boat(...args);
+    };
+    await f.restart();
+    await tick();
+    if (admission instanceof Error) throw admission;
+    assert.equal(admission, true);
+    await f.worker.drain();
+    assert.equal((await receipt(hold)).result.hold, true);
+    assert.equal(github.state.pushes.length, 1);
+  });
+}
+
 test("v7 grants only task metadata to the API and rejects unsafe activation", options, async t => {
   const delivery = await deliveryGithub(t);
   const f = await hostedFixture({ delivery, mail() {} });

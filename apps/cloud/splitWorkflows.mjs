@@ -42,6 +42,15 @@ export async function workflowApi(app, models, catalog, url) {
   }, null, { ...catalog, privateWorkflows: true, automationEvents: true },
   { authSecret: workflowSecret, models, url, ingressOnly: true });
 
+  function reserveHold(workspace, id) {
+    return store.one(`SELECT 1 FROM task_delivery WHERE machine=? AND NOT EXISTS (
+      SELECT 1 FROM hosted_holds h JOIN dispatch_jobs j ON j.id=h.job
+      WHERE h.machine=? AND j.finished IS NULL AND j.position > COALESCE((
+        SELECT MAX(q.position) FROM dispatch_jobs q WHERE q.workspace=? AND q.finished IS NULL
+        AND q.action='workflow' AND NOT EXISTS (SELECT 1 FROM hosted_holds p WHERE p.job=q.id)
+      ),0))`, id, id, workspace);
+  }
+
   function request(route, member, session, body) {
     const { workspace, requestId, action, data, ...extra } = body;
     requireThat(typeof requestId === "string" && uuid.test(requestId) && !Object.keys(extra).length, "Check the workflow request.");
@@ -56,13 +65,15 @@ export async function workflowApi(app, models, catalog, url) {
           if (data[key] != null) requireThat(typeof data[key] === "string" && !credential.test(data[key]),
             "Remove credentials from workflow instructions.");
         }
-        receipt = await queue.enqueue({ ...identity, expires, action: "workflow", workflow: { session, action, data, grant } });
+        const hold = action === "deliveryHold" && data.hold === true;
+        receipt = await queue.enqueue({ ...identity, expires, action: "workflow", workflow: { session, action, data, grant } },
+          hold ? () => reserveHold(workspace, data.id) : undefined);
         if (action === "teamGrant" && receipt.state === "queued") {
           requireThat(Number.isSafeInteger(data.accessRevision) && await store.one(`SELECT 1 FROM machines m
             WHERE m.id=? AND m.handoff_revision=? AND NOT EXISTS (SELECT 1 FROM hosted_handoffs WHERE machine=m.id)`,
             data.id, data.accessRevision), "Refresh the task before sharing.", 409);
         }
-        if (action === "deliveryHold" && data.hold === true && receipt.state === "queued") {
+        if (hold && receipt.state === "queued") {
           await store.run("INSERT INTO hosted_holds VALUES(?,?) ON CONFLICT DO NOTHING", receipt.id, data.id);
         }
       } else {

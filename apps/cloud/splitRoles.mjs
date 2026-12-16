@@ -102,6 +102,7 @@ function runtimePolicies(hosted, workflows, delivery) {
     worker.sequences += " schedules_rowid_seq schedule_runs_rowid_seq";
   }
   if (delivery) {
+    api.select += " hosted_holds";
     api.columns.select.task_delivery = "machine pr status held";
     api.columns.select.hosted_handoffs = "machine recipient grant_id";
     api.columns.select.hosted_work = "job machine grant_id";

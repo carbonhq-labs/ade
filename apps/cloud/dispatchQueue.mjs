@@ -117,7 +117,7 @@ export function dispatchQueue(store, dispatchSecret, clock = now, accepted, admi
     return receipt(row);
   }
 
-  async function enqueue(job) {
+  async function enqueue(job, reserveHold) {
     const { expires, ...request } = encode(job);
     const text = JSON.stringify({ ...request, expires });
     const { workspace, member, keyId, requestId, action } = request;
@@ -132,7 +132,7 @@ export function dispatchQueue(store, dispatchSecret, clock = now, accepted, admi
       requireThat(expires > at, "Dispatch request expired.", 410);
       const { total, local } = await one(`SELECT COUNT(*) total,COUNT(CASE WHEN workspace=? THEN 1 END) local
         FROM dispatch_jobs WHERE finished IS NULL`, workspace);
-      requireThat(Number(total) < 256 && Number(local) < 32, "Dispatch queue full.", 429);
+      requireThat((Number(total) < 256 && Number(local) < 32) || await reserveHold?.(), "Dispatch queue full.", 429);
       const row = { id: randomUUID(), workspace, member, issuer: keyId, request: requestId, action, digest: fingerprint,
         position: position + 1, created: at, deadline: Math.min(at + waitLimit, expires) };
       await run("UPDATE dispatch_lock SET position=? WHERE id=1", row.position);

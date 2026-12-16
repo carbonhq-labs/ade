@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { automations } from "./automations.mjs";
+import { chat } from "./carbon.mjs";
 import { deliverySchema } from "./delivery.mjs";
 import { leaseSchema } from "./leases.mjs";
 import { machines } from "./machines.mjs";
@@ -62,6 +63,7 @@ async function fixture(t) {
         state.prompts.push(prompt);
       }
       const last = state.prompts.at(-1);
+      if (last && state.repairStop) return chat({}, m);
       const run = last?.match(/\[Automation run (.+)\]$/)?.[1];
       return { session: m.session, working: false, outcomes: run ? { [run]: "success" } : {},
         messages: last ? [{ role: "user", text: last }] : [] };
@@ -230,6 +232,38 @@ test("maintenance queues stable references; only fresh claimed work resumes, sen
   assert.equal(f.state.merges, 0);
   assert.equal((await f.call("deliveryStatus")).auto, false);
 });
+
+for (const stopReason of ["max_tokens", "refusal", "cancelled"]) {
+  test(`a repair ending in ${stopReason} cannot test or publish partial edits`, async t => {
+    const f = await fixture(t);
+    await f.publish(true);
+    f.pr.feedback.push({ id: "failed", text: "Repair" });
+    await f.engine().runQueued(await f.due());
+    const { session: sessionId } = await f.db.one("SELECT session FROM machines WHERE id=?", f.id);
+    const events = [
+      { sessionId, payload: { type: "user_message", text: f.state.prompts[0] } },
+      { sessionId, subagent: { id: "child" }, payload: { type: "turn_completed", status: "success" } },
+      { sessionId, payload: { type: "turn_completed", status: "success", stopReason } },
+    ];
+    const replies = { list_session_index_items: [{ sessionId }], get_session_by_id: { sessionId, events },
+      live_state: { asks: [], queued: [] } };
+    t.mock.property(globalThis, "WebSocket", class {
+      constructor() { queueMicrotask(() => this.onopen()); }
+      close() {}
+      send(raw) {
+        const { cmd, id } = JSON.parse(raw);
+        this.onmessage({ data: JSON.stringify(cmd ? { id, ok: replies[cmd] } : { v: 1 }) });
+      }
+    });
+    f.state.repairStop = stopReason;
+    await f.engine().runQueued(await f.due());
+    assert.equal(f.state.tests, 0);
+    assert.equal(f.state.pushes, 1);
+    const status = await f.call("deliveryStatus");
+    assert.equal(status.auto, false);
+    assert.match(status.activity.at(-1), /Follow-up interrupted/);
+  });
+}
 
 test("losing the last fleet slot before reservation defers the fix without spending a round", async t => {
   const f = await fixture(t);
