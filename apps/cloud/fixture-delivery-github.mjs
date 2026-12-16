@@ -154,12 +154,14 @@ export async function deliveryGithub(t) {
     assert.fail("Unexpected GitHub request: " + route);
   }
   let checkout;
+  const projects = new Map();
   function createGuest() {
     return local(new URL("fixture-delivery-agent.mjs", import.meta.url), async (m, path) => {
       execFileSync("git", ["clone", "-q", "--no-local", "--branch", "main", cwd, path]);
       checkout = path;
+      projects.set(m.provider ?? m.id, path);
       await m.onCheckout?.({ base: "main", baseSha });
     });
   }
-  return { repo, baseSha, key, publisher: githubPublisher(env, request), state, createGuest, get project() { return checkout; } };
+  return { repo, baseSha, key, publisher: githubPublisher(env, request), state, createGuest, projects, get project() { return checkout; } };
 }

@@ -10,7 +10,7 @@ import { ProviderSettings } from "@/components/cloud/Connections";
 import WorkspaceSettings from "@/components/settings/WorkspaceSettings";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
-import { cloudDialog, isCloudConversation, useCloudAccount, openCloudSettings, openCloudTask } from "@/lib/workspaceCloud";
+import { cloudDialog, hasTaskAccess, isCloudConversation, useCloudAccount, openCloudSettings, openCloudTask } from "@/lib/workspaceCloud";
 import { CloudTaskRows, CloudTaskChat } from "@/components/cloud/CloudTaskChat";
 import "../App.css";
 import "@/components/settings/settings.css";
@@ -22,7 +22,7 @@ function Demo() {
   const { w: team } = useCloudAccount("tasks");
   const [selected, select] = useState("");
   useEffect(() => openCloudTask.subscribe(select), []);
-  const task = team?.machines.find(m => m.id === selected && isCloudConversation(m, overview));
+  const task = team?.machines.find(m => m.id === selected && isCloudConversation(m, overview, team));
   useEffect(() => openCloudSettings.subscribe(tab => setSection(tab === "accounts" ? "Accounts" : tab === "cloudAccount" ? "My account" : "Projects")), []);
   return <TooltipProvider><main className="h-dvh overflow-y-auto bg-background text-foreground">
     <div className="settings-page">
@@ -38,7 +38,7 @@ function Demo() {
           {sections.filter(s => s !== "Activity" || w.admin).map(s => <Button variant={s === section ? "secondary" : "ghost"} size="sm" key={s} onClick={() => setSection(s)}>{s}</Button>)}
         </nav>
       </>}
-      {overview?.privateTasks && team?.plan && <div className="mb-5 grid gap-3">
+      {overview?.privateTasks && team && hasTaskAccess(team, overview) && <div className="mb-5 grid gap-3">
         <CloudTaskRows w={team} search="" selected={selected} />
         {task && <div className="flex h-[55dvh] rounded-2xl border border-border">
           <CloudTaskChat key={task.id} w={team} m={task} overview={overview} close={() => select("")} />

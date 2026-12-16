@@ -21,7 +21,7 @@ export async function privateWorker(config, driver) {
 export async function privateBoatWorker(config, transport) {
   requireThat(config.profile === "boat" && config.approveBoat === config.deployment && config.deployment,
     "Boat needs explicit approval for this deployment.", 503);
-  return runWorker(config, guard => privateTaskDriver(guard, transport));
+  return runWorker(config, guard => privateTaskDriver(guard, transport, config.delivery));
 }
 
 async function runWorker(config, connect) {
@@ -54,14 +54,17 @@ async function runWorker(config, connect) {
     const builds = setupBuilds(guarded, driver, recipe, false);
     const environment = environments(guarded, projectConfig(guarded, authSecret), recipe, builds, driver);
     const activity = taskActivity(guarded, driver, true);
-    const pendingCompletion = config.workflows ? id => store.one(`SELECT 1 FROM schedule_runs WHERE machine=? AND finished IS NULL
-      UNION ALL SELECT 1 FROM review_rounds WHERE machine=? AND state IN ('Reviewing','Sending','Publishing')`, id, id) : undefined;
+    let workflows;
+    const pendingCompletion = app.workflowSecret ? async id => await store.one(`SELECT 1 FROM schedule_runs WHERE machine=? AND finished IS NULL
+      UNION ALL SELECT 1 FROM review_rounds WHERE machine=? AND state IN ('Reviewing','Sending','Publishing')`, id, id)
+      || await workflows?.delivery?.pending(id) : undefined;
     const fleet = machines(guarded, driver, models, environment, { activity, authSecret, builds, workerGuard: owner.guard,
-      pendingCompletion, workerCapacity: config.workflows ? owner.capacity : undefined });
+      checkout: config.publisher ? (...args) => workflows.delivery.checkout(...args) : undefined,
+      pendingCompletion, workerCapacity: app.workflowSecret ? owner.capacity : undefined });
     const catalog = { apiAccess: true, agents: driver.simulated ? { claude_code: agents.claude_code } : agents,
       sizes: driver.sizes ?? sizes, local: !!driver.simulated };
-    const workflows = config.workflows && await workerWorkflows(app, guarded, fleet, models,
-      { ...catalog, agents: { claude_code: agents.claude_code } }, config, driver.github, owner);
+    workflows = app.workflowSecret && await workerWorkflows(app, guarded, fleet, models,
+      { ...catalog, agents: { claude_code: agents.claude_code } }, config, driver.github, owner, { driver, activity, environment });
     const api = taskApi(store, fleet, models, catalog, authSecret, {
       workflows: !!workflows,
       verify: app.verify, capacity: owner.capacity, chats: app.chats,
@@ -150,6 +153,12 @@ async function runWorker(config, connect) {
       clearInterval(timer);
       clearInterval(sweep);
       try {
+        if (workflows?.previewServer?.listening) {
+          const server = workflows.previewServer;
+          const closed = new Promise(resolve => server.close(resolve));
+          server.closeAllConnections();
+          await closed;
+        }
         await Promise.allSettled([polling, maintaining]);
         await Promise.allSettled(running.values());
         if (await owner.held()) await fleet.sweep(true);
@@ -171,8 +180,8 @@ async function runWorker(config, connect) {
       await activity.tick();
       if (hosted) {
         const ids = driver.sizes.filter(s => s.available).map(s => s.id);
-        const published = await store.run("UPDATE split_runtime SET available_sizes=? WHERE id=1 AND owner=? AND expires>?",
-          ids, owner.id, now());
+        const published = await store.run(`UPDATE split_runtime SET available_sizes=?${config.delivery ? ",publishing=?" : ""}
+          WHERE id=1 AND owner=? AND expires>?`, ids, ...config.delivery ? [!!config.publisher] : [], owner.id, now());
         requireThat(published.changes, "Worker lease lost.", 503);
       }
     }
@@ -190,7 +199,7 @@ async function runWorker(config, connect) {
         await tick();
         await Promise.all(running.values());
       },
-      maintain, stats: app.stats, close: shutdown, failed: failure.promise,
+      maintain, stats: app.stats, close: shutdown, failed: failure.promise, previewServer: workflows?.previewServer,
     };
   } catch (error) {
     await driver?.close?.();

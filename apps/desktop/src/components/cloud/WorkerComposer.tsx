@@ -6,8 +6,9 @@ import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select-field";
 import { readLocalStorage } from "@/hooks/useLocalStorage";
 import { sizeAllowed } from "@/lib/taskOptions";
-import { loadOverview, openCloudTask, request, type Machine, type Overview, type Workspace } from "@/lib/workspaceCloud";
+import { hasHostedDelivery, loadOverview, openCloudTask, request, type Machine, type Overview, type Workspace } from "@/lib/workspaceCloud";
 import { PrivateProjectSetup } from "./PrivateProjectSetup";
+import { useTaskWorkflow } from "./PrivateWorkflow";
 
 type Pending = { requestId: string; project: string };
 type Receipt = { requestId: string; action: "create" | "reply"; state: "queued" | "claimed" | "failed" | "expired" | "succeeded";
@@ -40,9 +41,62 @@ export function NewWorkerTask({ w, overview, setupOnly, atom }: { w: Workspace; 
   </Dialog>;
 }
 
-export function WorkerComposer({ overview, workspace, machine, disabled, working, atom }: {
+type ComposerProps = {
   overview: Overview; workspace: string; machine?: Machine; disabled?: boolean; working?: boolean; atom?: boolean;
+};
+
+export function WorkerComposer(props: ComposerProps) {
+  const { overview, workspace, machine } = props;
+  if (hasHostedDelivery(overview) && !overview.workspaces.find(w => w.id === workspace)?.owner) {
+    return machine?.handoff?.grant && machine.creator !== overview.user.id
+      ? <TeamReply {...props} machine={machine} grant={machine.handoff.grant} /> : null;
+  }
+  return <OwnerComposer {...props} />;
+}
+
+function TeamReply({ overview, workspace, machine, disabled, grant }: ComposerProps & { machine: Machine; grant: string }) {
+  const [prompt, setPrompt] = useState("");
+  const [sent, setSent] = useState(false);
+  const size = overview.sizes.find(s => s.id === machine.size);
+  const flow = useTaskWorkflow(overview, workspace, machine.id, "reply", () => {
+    setPrompt("");
+    setSent(true);
+  });
+  const blocked = machine.state !== "running" ? "Only the owner can resume this machine." :
+    !size ? "Waiting for the machine rate." : disabled ? "Waiting for the worker to update this conversation…" : "";
+  function send() {
+    if (blocked || flow.pending || !prompt.trim()) return;
+    setSent(false);
+    flow.send("teamReply", { prompt, grant });
+  }
+  return <div className="grid gap-3">
+    {flow.notice}
+    {sent && <p role="status" className="text-muted-foreground">Delivered to the worker.</p>}
+    {blocked ? <p className="text-muted-foreground">{blocked}</p> : !flow.pending &&
+      <form className="grid gap-3" onSubmit={e => { e.preventDefault(); send(); }}>
+        <p className="text-xs text-pretty text-muted-foreground">Your replies use the owner’s Anthropic API key and {size?.weight}× workspace minutes. The owner sees every message.</p>
+        <div className="grid gap-2 rounded-2xl border border-border bg-card p-3 shadow-sm">
+          <WorkerMessage reply prompt={prompt} change={value => { setPrompt(value); setSent(false); }} send={send} />
+          <Button size="sm" className="justify-self-end" disabled={!prompt.trim()}>Send<ArrowUp /></Button>
+        </div>
+      </form>}
+  </div>;
+}
+
+function WorkerMessage({ reply, prompt, change, send }: {
+  reply: boolean; prompt: string; change: (value: string) => void; send: (queue: boolean) => void;
 }) {
+  return <textarea aria-label={reply ? "Message" : "Task"} rows={3} autoFocus required maxLength={16000} value={prompt}
+    placeholder={reply ? "Send a message" : "Describe the task…"} className="min-w-0 resize-none px-1 outline-none"
+    onChange={e => change(e.target.value)} onKeyDown={e => {
+      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+        e.preventDefault();
+        send(reply && (e.ctrlKey || e.metaKey));
+      }
+    }} />;
+}
+
+function OwnerComposer({ overview, workspace, machine, disabled, working, atom }: ComposerProps) {
   const key = storage(overview, workspace, atom ? "new-atom" : machine?.id);
   const w = overview.workspaces.find(item => item.id === workspace);
   const projects = w?.projects.filter(p => !p.archived && (!atom || (p.audience === "private" && p.creator === overview.user.id))) ?? [];
@@ -167,14 +221,7 @@ export function WorkerComposer({ overview, workspace, machine, disabled, working
         {resume && <p>Sending a message restarts this Atom and uses workspace minutes.</p>}
         <div className="grid gap-2 rounded-2xl border border-border bg-card p-3 shadow-sm">
           {atom ? <Input aria-label="Atom name" placeholder="Atom name" autoFocus required maxLength={80} value={prompt} onChange={e => setPrompt(e.target.value)} /> :
-          <textarea aria-label={machine ? "Message" : "Task"} rows={3} autoFocus required maxLength={16000} value={prompt}
-            placeholder={machine ? "Send a message" : "Describe the task…"} className="min-w-0 resize-none px-1 outline-none"
-            onChange={e => { setPrompt(e.target.value); setStatus(""); }} onKeyDown={e => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                void send(!!machine && (e.ctrlKey || e.metaKey));
-              }
-            }} />}
+            <WorkerMessage reply={!!machine} prompt={prompt} change={value => { setPrompt(value); setStatus(""); }} send={send} />}
           <div className="flex items-center justify-end gap-2">
             {working && <Button type="button" variant="outline" size="sm" disabled={!prompt.trim()} onClick={() => void send(true)}>Queue</Button>}
             <Button size="sm" disabled={!size || !prompt.trim()}>{atom ? "Create private Atom" : !machine ? "Start task" : resume ? "Resume and send" : working ? "Steer" : "Send"}<ArrowUp /></Button>

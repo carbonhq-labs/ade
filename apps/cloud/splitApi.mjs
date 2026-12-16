@@ -46,8 +46,13 @@ export async function hostedApi(config) {
     return sizes.map(s => ({ ...s, available: s.available !== false && !!worker?.available_sizes?.includes(s.id) }));
   }
   const api = taskApi(store, { access }, models, { ...catalog, availableSizes }, config.identitySecret, app);
-  const workflows = config.workflows && await workflowApi(app, models, catalog, config.url);
+  const workflows = app.workflowSecret && await workflowApi(app, models, catalog, config.url);
   if (workflows) Object.assign(catalog, { workflows: true, automationEvents: true, checkoutReviews: true });
+  async function capabilities() {
+    if (!app.team) return catalog;
+    const active = await store.one("SELECT publishing FROM split_runtime WHERE id=1 AND expires>? AND available_sizes IS NOT NULL", now());
+    return { ...catalog, delivery: true, publishing: !!active?.publishing, portPreviews: !!active };
+  }
 
   async function handle(req, res) {
     const json = (data, status = 200) => {
@@ -68,7 +73,7 @@ export async function hostedApi(config) {
         res.setHeader("Access-Control-Expose-Headers", "set-auth-token");
       }
       if (req.method === "OPTIONS") return res.writeHead(204).end();
-      if (req.method === "GET" && path === "/plans") return json({ ...catalog, sizes: await availableSizes() });
+      if (req.method === "GET" && path === "/plans") return json({ ...await capabilities(), sizes: await availableSizes() });
       if (req.method === "GET" && (path === "/return" || path.startsWith("/return?"))) {
         res.setHeader("Content-Type", "text/plain; charset=utf-8");
         return res.end(`Return to Carbon to check your ${hosted ? "" : "sandbox "}subscription. Payment must be verified before a plan activates.`);
@@ -100,7 +105,7 @@ export async function hostedApi(config) {
       const task = app.chats && /^desktop\/(create|reply|receipt|read)$/.exec(action);
       const workflow = workflows && /^workflows\/(submit|receipt)$/.exec(action);
       const handoff = app.checkout && ["checkout","portal"].includes(action);
-      requireThat(task || workflow || handoff || (hosted && action === "onboarding/setup") ||
+      requireThat(task || workflow || handoff || (hosted && action === "onboarding/setup") || (app.team && action === "team/revoke") ||
         ["overview","apiKeyCreate","apiKeyList","apiKeyRevoke","onboarding/workspace"].includes(action), "Unknown route.", 404);
       const session = await auth.api.getSession({ headers: new Headers({ authorization: req.headers.authorization ?? "" }) });
       requireThat(session?.user, "Sign in again.", 401);
@@ -122,12 +127,22 @@ export async function hostedApi(config) {
               expires: null, used: 0, reserved: 0, invites: [], members: [], sources: [], projects: [], machines: [] };
           }
         }
+        if (app.team) await app.team.overview(workspaces, id);
         const versions = await models.versions(id);
-        return json({ ...catalog, sizes: await availableSizes(), privateTasks: !!app.chats,
+        return json({ ...await capabilities(), sizes: await availableSizes(), privateTasks: !!app.chats,
           user: { id, name, email }, workspaces, versions, connections: Object.keys(versions), providers: [] });
       }
       const body = await data(task || workflow ? 100 * 1024 : undefined);
       const workspace = field(body?.workspace, "workspace");
+      if (app.team && action === "team/revoke") return json(await app.team.revoke(workspace, id, body));
+      if (app.team && task?.[1] === "read" && !await store.one("SELECT 1 FROM workspaces WHERE id=? AND owner=?", workspace, id)) {
+        const { m } = await app.team.task(workspace, id, field(body.id, "task"));
+        requireThat(m.handoffGrant && m.project === body.project, "Task unavailable.", 403);
+        const chat = await app.chats.read(m);
+        const latest = await app.team.task(workspace, id, m.id);
+        requireThat(latest.m.handoffGrant === m.handoffGrant, "Handoff changed.", 403);
+        return json(chat);
+      }
       if (action === "onboarding/setup") return json(await setupTicket(app, workspace, id, session.session.id));
       if (workflow) {
         const receipt = await workflows.request(workflow[1], id, session.session.id, body);

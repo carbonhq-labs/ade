@@ -28,9 +28,14 @@ export function portRelay(openTunnel, availablePort) {
     signal.throwIfAborted();
     if (!validPort(port) || [...tunnels.values()].some(t => t.local === port)) throw unavailable();
     entry.local = port;
-    const child = entry.child = openTunnel(entry.vm, remote, port);
+    const child = await openTunnel(entry.vm, remote, port);
     child.once?.("error", () => stop(entry));
     child.once?.("exit", () => stop(entry));
+    if (signal.aborted) {
+      if (alive(child)) child.kill("SIGKILL");
+      throw unavailable();
+    }
+    entry.child = child;
     while (alive(child) && !signal.aborted) {
       const socket = createConnection({ host: loopback, port, signal });
       try {

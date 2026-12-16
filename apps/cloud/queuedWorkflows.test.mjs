@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
+import { request } from "node:http";
 import test from "node:test";
 import pg from "pg";
 import { deliveryGithub } from "./fixture-delivery-github.mjs";
@@ -31,9 +32,9 @@ test("hosted v5 upgrades offline with separate worker and ingress privileges", o
   }
 });
 
-async function fixture(t, createGuest) {
+async function fixture(t, createGuest, delivery) {
   let code, session;
-  const f = await hostedFixture({ workflows: true, createGuest, mail: message => { code = message.code; } });
+  const f = await hostedFixture({ workflows: !delivery, createGuest, delivery, upgrade: !!delivery, mail: message => { code = message.code; } });
   t.after(f.close);
   const { store } = f.owner;
   async function post(path, body, status = 200, token = session) {
@@ -59,7 +60,7 @@ async function fixture(t, createGuest) {
   const webhook = event => fetch(f.billing + "/polar", { method: "POST", ...event });
   assert.equal((await webhook(f.polar.pay(workspace))).status, 204);
   const { ticket } = await post("onboarding/setup", { workspace });
-  const { id: project } = await post("provision", { repo: "studio/demo", github: secret(), anthropic: "sk-ant-api-" + secret(),
+  const { id: project } = await post("provision", { repo: "studio/demo", github: delivery?.key ?? secret(), anthropic: "sk-ant-api-" + secret(),
     initialize: "pnpm install", variables: { EXAMPLE: secret() } }, 200, ticket);
   const overview = await post("overview", {});
   assert.equal(overview.workflows, true);
@@ -78,8 +79,225 @@ async function fixture(t, createGuest) {
     assert.equal(response.status, status, `${action}: ${response.state} ${response.status}`);
     return response.result;
   }
-  return { f, store, workspace, project, post, submit, command, receipt, run, policy, schedule, desktop, webhook, login };
+  async function teammate(email) {
+    const owner = session;
+    const user = { email, password: secret() };
+    await post("onboarding/start", { email }, 200, null);
+    await post("onboarding/finish", { ...user, code, name: "Alex" }, 200, null);
+    await post("api/auth/sign-in/email", user, 200, null);
+    const token = session;
+    session = owner;
+    return (path, data, status) => post(path, data, status, token);
+  }
+  return { f, store, workspace, project, post, submit, command, receipt, run, policy, schedule, desktop, webhook, login, teammate };
 }
+
+async function deliveryTask(t) {
+  const github = await deliveryGithub(t);
+  const context = await fixture(t, undefined, github);
+  const { f, desktop, post, run } = context;
+  const requestId = randomUUID();
+  await post("desktop/create", { ...desktop, requestId, prompt: "Show the item count" }, 202);
+  await f.worker.drain();
+  const { taskId: id, status } = await post("desktop/receipt", { ...desktop, requestId });
+  assert.equal(status, 201);
+  const scope = { ...desktop, id };
+  async function answer(pattern) {
+    for (let i = 0; i < 60; i++) {
+      await f.worker.maintain();
+      const chat = await post("desktop/read", scope);
+      if (!chat.working && pattern.test(chat.messages.at(-1)?.text)) return chat;
+      await wait(100);
+    }
+    assert.fail("Guest never finished: " + pattern);
+  }
+  await answer(/Local test passed/);
+  const call = (action, data, expected) => run(action, { id, ...data }, expected);
+  return { ...context, github, id, scope, call, answer };
+}
+
+test("hosted v7 publishes approved changes, fixes one failed check after restart and replies without merging", options, async t => {
+  const { f, post, id, call, github, store, answer } = await deliveryTask(t);
+  assert.equal((await f.owner.stats()).version, 7);
+  await assert.rejects(deployment({ ...f.apiConfig, delivery: false }), /privileges|mismatch/);
+  await assert.rejects(deployment({ ...f.apiConfig, previewDomain: "other.site.test" }), /domain mismatch/);
+  const overview = await post("overview", {});
+  assert(overview.delivery && overview.publishing && overview.portPreviews);
+  assert(overview.workspaces[0].machines[0].publishable);
+  const { head, change } = await call("deliveryDiff");
+  assert.deepEqual(change.files, ["label.cjs"]);
+  const publish = { head, digest: change.digest, title: "Show item count", draft: false, auto: true, testCommand: "node check.cjs" };
+  await call("deliveryPublish", { ...publish, digest: "stale" }, 409);
+  const pr = await call("deliveryPublish", publish);
+  assert.equal(pr.branch, "carbon/task-" + id);
+  assert.equal(pr.checks[0].state, "failure");
+  await call("deliveryMerge", { head: pr.head, confirm: true }, 409);
+  async function tick() {
+    await store.run("UPDATE task_delivery SET due=0 WHERE machine=?", id);
+    await f.worker.maintain();
+    await f.worker.maintain();
+    await f.worker.drain();
+  }
+  await tick();
+  const chat = await answer(/Fixed plural labels/);
+  assert.equal(chat.messages.filter(m => m.text.includes("[Automation run")).length, 1);
+  await f.restart();
+  await tick();
+  const fixed = await call("deliveryStatus");
+  assert.equal(fixed.rounds, 1);
+  assert.equal(fixed.checks[0].state, "success");
+  assert.equal(fixed.number, pr.number);
+  assert.deepEqual(github.state.pushes, [pr.head, fixed.head]);
+  assert.equal(github.state.opens, 1);
+  github.state.reviews.push({ id: 41, user: { type: "User", login: "reviewer" }, author_association: "MEMBER",
+    path: "label.cjs", line: 1, body: "Is the plural covered?" });
+  const reply = { head: fixed.head, comment: 41, body: "Yes, CI checks it." };
+  await call("deliveryReply", reply);
+  await call("deliveryMerge", { head: pr.head, confirm: true }, 409);
+  await call("deliveryMerge", { head: fixed.head }, 409);
+  github.state.writable = false;
+  await call("deliveryReply", reply, 403);
+  assert.deepEqual(github.state.replies, [reply.body]);
+  assert.equal(github.state.merges, 0);
+  assert.equal((await store.all("SELECT id FROM dispatch_jobs WHERE action='delivery'")).length, 2);
+});
+
+test("a hosted hold fences an active automatic test before the worker can push", options, async t => {
+  const { f, id, call, github, store, answer, submit, command, receipt } = await deliveryTask(t);
+  const { head, change } = await call("deliveryDiff");
+  await call("deliveryPublish", { head, digest: change.digest, title: "Show item count",
+    draft: false, auto: true, testCommand: "node check.cjs" });
+  async function tick() {
+    await store.run("UPDATE task_delivery SET due=0 WHERE machine=?", id);
+    await f.worker.maintain();
+    await f.worker.drain();
+  }
+  await tick();
+  await answer(/Fixed plural labels/);
+  const hold = command("deliveryHold", { id, hold: true });
+  const { boat } = f.transport;
+  let requested = false;
+  f.transport.boat = async (...args) => {
+    if (args.at(-1) === "node check.cjs") {
+      await submit(hold);
+      requested = true;
+    }
+    return boat(...args);
+  };
+  await f.restart();
+  await tick();
+  assert(requested);
+  await f.worker.drain();
+  assert.equal((await receipt(hold)).result.hold, true);
+  assert.equal(github.state.pushes.length, 1);
+  const resumed = await call("deliveryHold", { hold: false });
+  assert.equal(resumed.hold, false);
+  assert.equal(resumed.auto, false);
+  assert.equal(github.state.pushes.length, 1);
+});
+
+test("v7 grants only task metadata to the API and rejects unsafe activation", options, async t => {
+  const delivery = await deliveryGithub(t);
+  const f = await hostedFixture({ delivery, mail() {} });
+  t.after(f.close);
+  await assert.rejects(deployment({ ...f.apiConfig, delivery: "true" }), /Invalid delivery/);
+  await assert.rejects(deployment({ ...f.apiConfig, publisher: delivery.publisher }), /publishing/);
+  await assert.rejects(deployment({ ...f.apiConfig, previewDomain: "apps.example.test" }), /dedicated HTTPS/);
+  for (const [role, query] of [
+    ["api", "SELECT data FROM task_delivery"], ["api", "UPDATE task_delivery SET held=0"],
+    ["api", "DELETE FROM hosted_holds"], ["api", "DELETE FROM hosted_preview_grants"],
+    ["api", "INSERT INTO hosted_handoffs DEFAULT VALUES"], ["api", "SELECT ciphertext FROM provider_connections"],
+    ["worker", "SELECT token FROM session"], ["worker", "INSERT INTO members DEFAULT VALUES"],
+    ["setup", "SELECT * FROM hosted_work"], ["billing", "SELECT * FROM hosted_handoffs"],
+  ]) {
+    const client = new pg.Client({ connectionString: f.db(role) });
+    await client.connect();
+    try { await assert.rejects(client.query(query), { code: "42501" }); }
+    finally { await client.end(); }
+  }
+});
+
+test("hosted v7 scopes live preview, transcript and replies to one revocable handoff", options, async t => {
+  const { f, post, id, scope, call, teammate, command, answer, workspace, store } = await deliveryTask(t);
+  const email = "teammate@example.test";
+  const guest = await teammate(email);
+  async function guestRun(action, data) {
+    const body = command(action, { id, ...data });
+    await guest("workflows/submit", body, 202);
+    await f.worker.drain();
+    const receipt = await guest("workflows/receipt", { workspace, requestId: body.requestId });
+    assert.equal(receipt.status, 200, action);
+    return receipt.result;
+  }
+  const browse = (link, cookie = "", code) => new Promise((resolve, reject) => {
+    const { host, origin } = new URL(link.url);
+    const req = request({ hostname: "127.0.0.1", port: f.worker.previewServer.address().port, headers: { host, origin, cookie },
+      method: code ? "POST" : "GET", path: code ? "/_carbon/redeem" : "/" }, res => {
+      let text = "";
+      res.on("data", chunk => { text += chunk; });
+      res.on("end", () => resolve({ status: res.statusCode, text: text.trim(), cookie: res.headers["set-cookie"]?.[0].split(";")[0] }));
+    });
+    req.on("error", reject);
+    req.end(code);
+  });
+  await guest("desktop/read", scope, 403);
+  assert.deepEqual((await guest("overview", {})).workspaces, []);
+  await call("previewCreate", { port: 7412 }, 400);
+  await call("previewCreate", { port: 3000 });
+  const [link] = await call("previewList");
+  const preview = link.id;
+  assert.equal((await browse(link)).status, 401);
+  await call("previewShare", { preview, shared: true }, 409);
+  const consent = { size: "small", weight: 1, confirm: true, accessRevision: 0 };
+  await call("teamGrant", { email, ...consent, confirm: false }, 409);
+  const { grant } = await call("teamGrant", { email, ...consent });
+  const [team] = (await guest("overview", {})).workspaces;
+  assert.equal(team.owner, false);
+  assert.deepEqual(team.members, []);
+  assert.deepEqual([team.plan, team.expires, team.used, team.reserved], [null, null, 0, 0]);
+  assert.equal(team.machines[0].handoff.grant, grant);
+  assert.equal((await guest("desktop/read", scope)).messages.length, 2);
+  for (const action of ["deliveryDiff","taskResume","teamGrant","previewShare"]) {
+    await guest("workflows/submit", command(action, { id }), 403);
+  }
+  await guest("desktop/reply", { ...scope, requestId: randomUUID(), prompt: "Wrong route" }, 403);
+  await call("deliveryDiff", {}, 403);
+  assert.deepEqual(await guestRun("previewList"), []);
+  await call("previewShare", { preview, shared: true }, 409);
+  await call("previewShare", { preview, shared: true, grant });
+  const { url } = await guestRun("previewOpen", { preview });
+  const { cookie, status } = await browse(link, "", new URL(url).hash.slice(1));
+  assert.equal(status, 204);
+  assert.equal((await browse(link, cookie)).text, "2 item");
+  const reply = { grant, prompt: "Verify the handoff" };
+  await guestRun("teamReply", reply);
+  await answer(/Handoff verified/);
+  const pending = command("teamReply", { id, ...reply });
+  await guest("workflows/submit", pending, 202);
+  const delayed = command("teamGrant", { id, email, ...consent, accessRevision: 1 });
+  await post("workflows/submit", delayed, 409);
+  await post("team/revoke", { id, workspace, grant });
+  await guest("desktop/read", scope, 403);
+  assert.equal((await browse(link, cookie)).status, 403);
+  assert.deepEqual((await guest("overview", {})).workspaces, []);
+  await f.worker.drain();
+  assert.equal((await store.one("SELECT status FROM dispatch_jobs WHERE request=?", pending.requestId)).status, 403);
+  assert.deepEqual((await guest("overview", {})).workspaces, []);
+  await post("workflows/submit", command("teamGrant", { id, ...consent, email }), 409);
+  const next = await call("teamGrant", { ...consent, email, accessRevision: 1 });
+  assert.notEqual(next.grant, grant);
+  await call("previewShare", { preview, shared: true, grant }, 409);
+  assert.deepEqual(await guestRun("previewList"), []);
+  assert.equal((await browse(link, cookie)).status, 403);
+  await post("team/revoke", { id, workspace, grant: next.grant });
+  assert.equal((await call("deliveryStatus")).hold, true);
+  await call("taskStop");
+  await call("taskResume", { ...consent, weight: 2 }, 409);
+  await call("taskResume", consent);
+  assert.equal((await call("previewList"))[0].id, link.id);
+  await call("taskStop");
+  assert(!await store.one('SELECT 1 FROM usage WHERE "end">?', now()));
+});
 
 test("hosted delivery: the queued task runs a real checkout test once and cannot publish, preview or share", options, async t => {
   const github = await deliveryGithub(t);

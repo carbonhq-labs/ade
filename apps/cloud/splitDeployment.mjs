@@ -13,6 +13,8 @@ import { checkoutSchema, splitCheckout } from "./splitCheckout.mjs";
 import { chatSchema, splitChats } from "./splitChats.mjs";
 import { fleetReport } from "./splitMonitor.mjs";
 import { automations } from "./automations.mjs";
+import { teamAccess, teamSchema } from "./splitTeam.mjs";
+import { checkPreviewDomain, previewGrantSchema } from "./splitPreviews.mjs";
 
 const schema = `
   CREATE TABLE IF NOT EXISTS split_manifest(
@@ -133,11 +135,17 @@ async function verifyManifest(store, config, fingerprint, version) {
 }
 
 export async function deployment(config) {
+  requireThat(config.delivery === undefined || typeof config.delivery === "boolean", "Invalid delivery profile.", 503);
+  if (config.delivery) config = { ...config, workflows: true };
   const boat = config.profile === "boat";
   const isolated = config.profile === "isolated" || boat;
   const hosted = boat && !!config.organizationId;
   requireThat(!config.workflows || hosted, "Queued workflows require hosted Boat.", 503);
-  const version = config.workflows ? 6 : hosted ? 5 : isolated ? 4 : 2;
+  requireThat(!config.delivery || (hosted && config.workflows), "Delivery needs hosted workflows.", 503);
+  if (config.delivery) checkPreviewDomain(config);
+  requireThat(!config.publisher || (config.delivery && config.role === "worker" && config.approvePublishing === config.deployment),
+    "Keep approved publishing on the private worker.", 503);
+  const version = config.delivery ? 7 : config.workflows ? 6 : hosted ? 5 : isolated ? 4 : 2;
   const mode = `split-${config.profile}`;
   const fingerprint = binding(config, mode);
   requireThat(!!config.databaseUrl !== !!config.file, "Choose a dedicated database.");
@@ -181,11 +189,22 @@ export async function deployment(config) {
             CREATE INDEX IF NOT EXISTS workflow_expiry ON workflow_results(expires);
             ALTER TABLE schedules ADD COLUMN IF NOT EXISTS split_guard BOOLEAN CHECK (split_guard IS NULL);`);
         }
-        await installRoles(store, config.deployment, hosted, config.workflows);
+        if (config.delivery) {
+          await store.exec(`${teamSchema}\n${previewGrantSchema}
+            ALTER TABLE split_manifest ADD COLUMN IF NOT EXISTS preview_domain TEXT;
+            ALTER TABLE split_runtime ADD COLUMN IF NOT EXISTS publishing BOOLEAN;
+            ALTER TABLE dispatch_jobs DROP CONSTRAINT IF EXISTS dispatch_jobs_action_check;
+            ALTER TABLE dispatch_jobs ADD CONSTRAINT dispatch_jobs_action_check
+              CHECK(action IN ('create','reply','workflow','automation','review','delivery'));`);
+          await store.run("UPDATE split_manifest SET preview_domain=? WHERE id=1", config.previewDomain);
+        }
+        await installRoles(store, config.deployment, hosted, config.workflows, config.delivery);
         await store.run("UPDATE split_manifest SET billing=? WHERE id=1", config.billingUrl ?? null);
       }
       await store.run("UPDATE split_manifest SET version=? WHERE id=1", version);
     }
+    if (config.delivery) requireThat((await store.one("SELECT preview_domain FROM split_manifest WHERE id=1")).preview_domain === config.previewDomain,
+      "Preview domain mismatch.", 503);
     const checkout = isolated && config.billingUrl && ["billing","api"].includes(config.role)
       ? splitCheckout(store, config) : null;
     if (config.role === "billing") return { billing, checkout, close: store.close };
@@ -226,7 +245,9 @@ export async function deployment(config) {
     }
     const chats = isolated ? splitChats(store, dispatchSecret) : null;
     const workflowSecret = config.workflows && createHmac("sha256", dispatchSecret).update("carbon/workflows/v1").digest();
-    return { store, queue, billing, checkout, chats, verify, verified, stats, erase, workflowSecret, close: store.close };
+    const app = { store, queue, billing, checkout, chats, verify, verified, stats, erase, workflowSecret, close: store.close };
+    if (config.delivery) app.team = teamAccess(app);
+    return app;
   } catch (error) {
     await store.close();
     throw error;

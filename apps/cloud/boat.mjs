@@ -105,16 +105,17 @@ function processId(pid) {
   return String(pid);
 }
 
-export async function privateTaskDriver(guard, { boat = runBoat, forward = fetch, openTunnel = tunnel, api, github = fetch } = {}) {
+export async function privateTaskDriver(guard, { boat = runBoat, forward = fetch, openTunnel = tunnel, api, github = fetch } = {}, delivery = false) {
   const fenced = fn => async (...args) => {
     await guard();
     return fn(...args);
   };
   const command = fenced(boat);
   const { sizes } = await availableFleet(command);
-  const { start, stop, reconnect, connected, providerInfo, renew, forget, pulse, taskSignals, chat, close } =
+  const { start, stop, reconnect, connected, providerInfo, renew, forget, pulse, taskSignals, chat, close, changes, testTask, previewPort } =
     boatDriver(fenced(forward), command, fenced(openTunnel), api);
   return { start, stop, reconnect, connected, providerInfo, renew, forget, pulse, taskSignals, chat, close,
+    ...delivery && { changes, testTask, previewPort },
     github: fenced(async (url, init) => {
       requireThat(new URL(url).origin === "https://api.github.com" && init.method === "GET" && init.redirect === "error",
         "Private GitHub access is read-only.", 403);

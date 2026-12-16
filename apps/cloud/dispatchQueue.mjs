@@ -31,7 +31,7 @@ function receipt({ id, action, state, task, status, request }) {
 
 function encode({ workspace, member, keyId, requestId, action, machine, prompt, delivery, expires, desktop, workflow, ...extra }) {
   for (const value of [workspace, member, keyId, requestId]) field(value, "dispatch identity");
-  if (["workflow","automation","review"].includes(action)) {
+  if (["workflow","automation","review","delivery"].includes(action)) {
     requireThat(workflow && typeof workflow === "object" && !Array.isArray(workflow) && !Object.keys(extra).length &&
       [prompt, machine, delivery, desktop].every(v => v === undefined) && Number.isSafeInteger(expires),
     "Invalid workflow request.");
