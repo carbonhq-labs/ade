@@ -20,7 +20,7 @@ import { crewReader } from "./crewReader.mjs";
 import { screen } from "./screens.mjs";
 import { portRelay } from "./portRelay.mjs";
 import { hostedAllocation } from "./boatInventory.mjs";
-import { checkIncluded, checkTime, supervisedBoat } from "./boatWindow.mjs";
+import { checkWorkerLimits, checkTime, supervisedBoat } from "./boatWindow.mjs";
 
 export { checkout };
 
@@ -80,9 +80,9 @@ async function availablePort() {
   return port;
 }
 
-export async function availableFleet(boat = runBoat, window) {
+export async function availableFleet(boat = runBoat, window, onLimit) {
   const limits = JSON.parse(await boat("limits", "--all", "--json"));
-  if (window) checkIncluded(limits, window);
+  if (window) await checkWorkerLimits(limits, window, false, onLimit);
   const { machineTypes, features } = limits;
   const available = sizes.filter(s => s.available !== false && (!window || s.id === "small") &&
     machineTypes.some(m => m.type === s.id && m.available === true));
@@ -110,7 +110,7 @@ function processId(pid) {
   return String(pid);
 }
 
-export async function privateTaskDriver(guard, { boat = runBoat, forward = fetch, openTunnel = tunnel, api, github = fetch } = {}, config) {
+export async function privateTaskDriver(guard, { boat = runBoat, forward = fetch, openTunnel = tunnel, api, github = fetch, onLimit } = {}, config) {
   const window = config.boatWindow;
   const fenced = (fn, cleanup = false) => async (...args) => {
     await guard();
@@ -119,8 +119,9 @@ export async function privateTaskDriver(guard, { boat = runBoat, forward = fetch
   };
   const owned = fenced(boat, true);
   const allocation = hostedAllocation(owned, config);
-  const command = window ? supervisedBoat(boat, guard, allocation, window) : owned;
-  const { sizes } = await availableFleet(command, window);
+  const alert = window && onLimit && fenced(onLimit);
+  const command = window ? supervisedBoat(boat, guard, allocation, window, alert) : owned;
+  const { sizes } = await availableFleet(command, window, alert);
   const { start, stop, reconnect, connected, providerInfo, renew, forget, pulse, taskSignals, chat, close, changes, testTask, previewPort } =
     boatDriver(fenced(forward), command, fenced(openTunnel), api, allocation);
   return { start, stop, reconnect, connected, providerInfo, renew, forget, pulse, taskSignals, chat, close,

@@ -34,7 +34,26 @@ export function checkIncluded(limits, window, extending = false) {
   "Small Boat machines or included starts unavailable.", 503);
 }
 
-export function supervisedBoat(boat, guard, allocation, window) {
+async function notifyStartLimit(limits, window, onLimit) {
+  const full = limits?.startWindowFull;
+  if (!onLimit || limits?.teamId !== window.teamId || limits.keepGoing?.mode !== "fail" ||
+      limits.keepGoing.enabled !== false || full?.paidBy !== null || !["minute", "hour", "day"].includes(full.window) ||
+      now() < window.start || now() >= window.end) return;
+  try { await onLimit(); }
+  catch { console.error("Boat plan alert submission failed."); }
+}
+
+export async function checkWorkerLimits(limits, window, extending, onLimit) {
+  if (!extending) await notifyStartLimit(limits, window, onLimit);
+  checkIncluded(limits, window, extending);
+}
+
+export function supervisedBoat(boat, guard, allocation, window, onLimit) {
+  async function recheckStartLimit() {
+    await guard();
+    checkTime(window);
+    await notifyStartLimit(JSON.parse(await boat("limits", "--all", "--json")), window, onLimit);
+  }
   let spending = false;
   return async (op, ...args) => {
     const at = now();
@@ -51,14 +70,21 @@ export function supervisedBoat(boat, guard, allocation, window) {
         (op !== "new" || (args[0] === "--type" && args[1] === "small")), "Unapproved Boat allocation.", 503);
       await allocation.verifyFleet(op, op === "new" ? undefined : args[0]);
       const limits = JSON.parse(await boat("limits", "--all", "--json"));
-      checkIncluded(limits, window, op === "extend");
+      await checkWorkerLimits(limits, window, op === "extend", onLimit);
       requireThat(limits.activeSandboxes === (op === "extend" ? 1 : 0), "Boat fleet count changed.", 503);
       await guard();
       checkTime(window);
       const seconds = deadline - now();
       requireThat(seconds > 0, "Boat reservation expired.", 503);
       args[ttl] = String(seconds);
-      return await boat(op, ...args);
+      try {
+        return await boat(op, ...args);
+      } catch (error) {
+        if (onLimit && op !== "extend") {
+          recheckStartLimit().catch(() => console.error("Could not confirm Boat limits after a failed start."));
+        }
+        throw error;
+      }
     } finally {
       spending = false;
     }

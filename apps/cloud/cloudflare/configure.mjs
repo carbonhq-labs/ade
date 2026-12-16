@@ -76,6 +76,7 @@ export function configurations(shared, { context, build }) {
 
 export function betaConfigurations(shared, image) {
   const configs = configurations(shared, image);
+  configs["boat-worker"].services = [{ binding: "PLAN_ALERT", service: configs["boat-api"].name, entrypoint: "BoatPlanAlert" }];
   for (const config of Object.values(configs)) {
     config.vars.INVITE_ONLY = true;
     delete config.triggers;

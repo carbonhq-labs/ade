@@ -35,6 +35,13 @@ export function sendmail(token, send = fetch) {
   };
 }
 
+export async function reportBoatLimit(send = fetch) {
+  const response = await send("http://boat-alert.invalid/limit", {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(5000),
+  });
+  if (response.status !== 204) throw new Error("Boat plan alert unavailable.");
+}
+
 export function edge(server, env, instance, build) {
   const handlers = server.listeners("request");
   if (handlers.length !== 1) throw new Error("Expected a single role handler.");
@@ -82,6 +89,7 @@ async function start() {
   const { run } = await import("../../split.mjs");
   await run({
     boatWindow: BOAT_WINDOW,
+    onBoatLimit: BOAT_WINDOW ? reportBoatLimit : undefined,
     betaMode: BETA_MODE,
     betaEmails: BETA_EMAILS,
     mail: MAIL_TOKEN ? sendmail(MAIL_TOKEN) : undefined,

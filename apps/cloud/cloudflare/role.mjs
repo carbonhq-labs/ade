@@ -1,5 +1,12 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { RoleProcess, unavailable } from "./container.mjs";
+import { planAlert } from "./planAlert.mjs";
+
+export class BoatPlanAlert extends WorkerEntrypoint {
+  fetch(request) {
+    return planAlert(request, this.env).catch(unavailable);
+  }
+}
 
 export class RoleContainer extends DurableObject {
   constructor(ctx, env) {

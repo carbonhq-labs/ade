@@ -96,6 +96,9 @@ export class RoleProcess {
     if (!container.running) {
       state = { since: Date.now(), retry: Date.now() + 30_000 };
       this.health.put("health", state);
+      if (env.BOAT_WINDOW && this.bindings.PLAN_ALERT) {
+        await container.interceptOutboundHttp("boat-alert.invalid", this.bindings.PLAN_ALERT);
+      }
       container.start({ env, enableInternet: true });
       await container.setInactivityTimeout(180_000);
     }
