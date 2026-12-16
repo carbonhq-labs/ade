@@ -15,8 +15,8 @@ import { invitedPair } from "./splitOnboarding.mjs";
 
 process.umask(0o077);
 const env = process.env;
-const offline = process.argv[2] === "preflight";
-const role = process.argv[offline ? 3 : 2];
+const offline = import.meta.main && process.argv[2] === "preflight";
+const role = import.meta.main ? process.argv[offline ? 3 : 2] : env.ROLE;
 const signIn = env.CARBON_SPLIT_PROFILE === "signin";
 const boat = signIn || env.CARBON_SPLIT_PROFILE === "boat";
 const hosted = boat && ["boat-api","boat-billing","boat-setup"].includes(role);
@@ -80,7 +80,7 @@ function hostedEnvironment() {
   }
 }
 
-async function run() {
+export async function run({ mail, automationEvents = true, listen = (server, port) => server.listen(port, "127.0.0.1") } = {}) {
   if (signIn && env.CARBON_BOAT_DELIVERY !== "1") throw new Error("Use the hosted v7 schema for sign-in staging.");
   if (!signIn && (env.CARBON_SIGNIN_EMAILS || env.CARBON_SIGNIN_APPROVE || env.CARBON_SIGNIN_RESEND_KEY)) throw new Error("Keep staging separate.");
   if (signIn && (env.RESEND_API_KEY || (env.CARBON_SIGNIN_RESEND_KEY && env.CARBON_BOAT_SENDMAIL))) {
@@ -121,9 +121,9 @@ async function run() {
     if (hosted) {
       config.approveHosted = signIn ? env.CARBON_SIGNIN_APPROVE : env.CARBON_BOAT_HOSTED_APPROVE;
       if (role !== "boat-setup") config.billingUrl = config.url;
-      if (role === "boat-api") config.mail = env.CARBON_SIGNIN_RESEND_KEY
+      if (role === "boat-api") config.mail = mail ?? (env.CARBON_SIGNIN_RESEND_KEY
         ? resendVerification(env.CARBON_SIGNIN_RESEND_KEY, config.signInEmails)
-        : verificationMail(env.CARBON_BOAT_SENDMAIL ?? "");
+        : verificationMail(env.CARBON_BOAT_SENDMAIL ?? ""));
       if (role === "boat-billing") {
         config.polar = livePolar(env);
         config.proofKeys.privateKey = env.CARBON_BOAT_PROOF_PRIVATE_KEY;
@@ -165,17 +165,15 @@ async function run() {
     const port = Number(hosted ? env.CARBON_BOAT_LISTEN_PORT : role === "api" ? new URL(config.url).port : env.CARBON_SPLIT_BILLING_PORT);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Choose a loopback port.");
     if (config.role === "setup") app = await setupService(config);
-    else app = config.role === "api" ? await hostedApi(config) : await billingService(config);
-    app.server.listen(port, "127.0.0.1");
-    try { await once(app.server, "listening"); }
+    else app = config.role === "api" ? await hostedApi({ ...config, automationEvents }) : await billingService(config);
+    try { listen(app.server, port); await once(app.server, "listening"); }
     catch (error) { await app.close(); throw error; }
   } else if (boat && role === "boat-worker") {
     const port = Number(env.CARBON_BOAT_PREVIEW_PORT);
     if (config.delivery && !(Number.isInteger(port) && port > 0 && port <= 65535)) throw new Error("Choose a preview port.");
     app = await privateBoatWorker({ ...config, approveBoat: env.CARBON_BOAT_APPROVE });
     if (config.delivery) {
-      app.previewServer.listen(port, "127.0.0.1");
-      try { await once(app.previewServer, "listening"); }
+      try { listen(app.previewServer, port); await once(app.previewServer, "listening"); }
       catch (error) { await app.close(); throw error; }
     }
     app.failed.then(() => { process.exitCode = 1; });
@@ -217,7 +215,7 @@ async function run() {
   console.log(`${boat ? "Private" : "Rehearsal"} ${role} ready`);
 }
 
-run().catch(() => {
+if (import.meta.main) run().catch(() => {
   console.error("Cannot start split service. Check role, dedicated database, migration, secrets and worker ownership.");
   process.exitCode = 1;
 });

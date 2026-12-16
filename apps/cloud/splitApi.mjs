@@ -50,7 +50,7 @@ export async function hostedApi(config) {
   }
   const api = taskApi(store, { access }, models, { ...catalog, availableSizes }, config.identitySecret, app);
   const workflows = !config.signInEmails && app.workflowSecret && await workflowApi(app, models, catalog, config.url);
-  if (workflows) Object.assign(catalog, { workflows: true, automationEvents: true, checkoutReviews: true });
+  if (workflows) Object.assign(catalog, { workflows: true, automationEvents: config.automationEvents !== false, checkoutReviews: true });
   async function capabilities() {
     if (config.signInEmails || !app.team) return catalog;
     const active = await store.one("SELECT publishing FROM split_runtime WHERE id=1 AND expires>? AND available_sizes IS NOT NULL", now());
@@ -88,7 +88,7 @@ export async function hostedApi(config) {
       }
       if (path.startsWith("/api/v1/")) return await api.handle(req, res, path, read, json);
       requireThat(req.method === "POST", "Unknown route.", 404);
-      const event = workflows && /^\/automation-events\/([a-f0-9-]{36})$/.exec(path);
+      const event = catalog.automationEvents && /^\/automation-events\/([a-f0-9-]{36})$/.exec(path);
       if (event) {
         const result = await workflows.receive(event[1], req.headers, await read(req, 256 * 1024 + 1));
         return json(result, result.challenge === undefined ? 202 : 200);
@@ -159,6 +159,9 @@ export async function hostedApi(config) {
       }
       if (action === "onboarding/setup") return json(await setupTicket(app, workspace, id, session.session.id));
       if (workflow) {
+        if (!catalog.automationEvents && body.action === "scheduleCreate") {
+          requireThat(["manual", "interval"].includes(body.data?.trigger?.type), "External automation events are disabled.", 403);
+        }
         const receipt = await workflows.request(workflow[1], id, session.session.id, body);
         return json(receipt, ["queued","claimed"].includes(receipt.state) ? 202 : 200);
       }

@@ -1,0 +1,67 @@
+# Carbon Cloud on Cloudflare
+
+This is the hosted v7 service, not the `carbon-cloud-test` Worker. Build it without an account or deployment. It needs Workers Paid and Containers for a live run. The public API, billing and compute each stay closed until separately approved.
+
+## What runs where
+
+The edge Worker accepts only the configured HTTPS API origin and single-label preview hosts on a separate site. It checks routes, request limits, native origins and the beta IP list. It has **no** database, billing, mail or Boat credentials. The only exception to the IP list is an exact `POST /polar` with signature headers. Billing verifies the original bytes, freshness and replay protection before reading Polar state. A redirect never grants access.
+
+Four independent Workers expose a named `PrivateRole` entrypoint through service bindings. Their default HTTP entrypoint returns 503. Each has a single EU Durable Object controlling a private Linux container on port 8080. The container runs the same Node 24 role as `split.mjs`. No public port, SSH server or VM for the control plane is needed.
+
+| Binding | Role | What it owns |
+| --- | --- | --- |
+| `API` | `boat-api` | Verified email, native sessions, workspace and task API, queue admission |
+| `SETUP` | `boat-setup` | Repository checks and private credential provisioning |
+| `BILLING` | `boat-billing` | `/handoff/<ticket>`, `/polar`, subscription refresh and proof signing |
+| `PREVIEW` | `boat-worker` | Queue consumption, private Boat CLI and tunnels, HTTP preview relay |
+
+Postgres remains authoritative. Only Boat runs user projects. The service image has no Boat CLI. The worker logs in with a dedicated credential over stdin, in a temporary home that is discarded on replacement. Do not mount a developer home or snapshot a running container.
+
+Billing and the worker have one-minute Cron Triggers, independent of incoming requests. Containers idle out after three minutes without activity. The two background roles normally stay running and incur usage even with no customers. API and setup can sleep. One named object and `max_instances: 1` limit concurrency; the database lease still controls which worker can act. Only readiness probes retry, never customer writes. If the running instance has different settings, it receives SIGTERM and the request fails closed. Reconcile ambiguous writes by request ID.
+
+## Build without deployment
+
+Use Node 24.22+, pnpm, Docker BuildKit for Linux amd64 and the repo's Wrangler 4.170.0 in `apps/web`. Run `pnpm install --frozen-lockfile` at the repository root if dependencies are missing. Work from `apps/cloud` below.
+
+1. Prepare a private file outside the checkout with exactly the ten **public** settings in [hosted.env.example](../ops/hosted.env.example). No credentials, approval flags or role settings. Use `https://cloud.carbonhq.sh` for `CARBON_SPLIT_URL` and a different site's DNS suffix for `CARBON_BOAT_PREVIEW_DOMAIN`. Supply the three distinct monthly product IDs, Polar organization and base64 DER SPKI Ed25519 public key. Never migrate with example values.
+2. Generate a fresh configuration and source snapshot on every build. Wrangler can stream the Dockerfile on stdin, so the generator copies only explicitly allowed source files into the build context. Do not deploy a stale `.wrangler/hosted` directory or reuse one across machines.
+
+```sh
+set -e
+node cloudflare/configure.mjs /absolute/private/path/hosted.env
+node --test cloudflare*.test.mjs hostedOps.test.mjs
+for role in boat-api boat-setup boat-billing boat-worker edge; do
+  ../web/node_modules/.bin/wrangler deploy --dry-run --no-autoconfig \
+    --config ".wrangler/hosted/$role.json"
+done
+```
+
+This builds five Workers and two image variants. For a bundle check without Docker, add `--containers-rollout=none` to the **dry run**. For the network-isolated, four-role Postgres test see [image instructions](image/README.md). No production secrets are needed. Generated configurations have no routes, `workers.dev`, previews, logs or activation values. Never run an unqualified deploy from `apps/cloud`.
+
+## Prepare a separate deployment
+
+**Not part of the build.** Require approval before provisioning, migrating, uploading, changing DNS or enabling each live integration. Follow [hosted readiness](../HOSTED-READINESS.md) and the [v7 runbook](../SPLIT-RUNBOOK.md#hosted-task-delivery). Use new databases, identities, keys and accounts. Never promote staging, preview or demo data.
+
+- Use a fresh Neon Postgres database. Give each role its own direct `postgresql://…/database?sslmode=verify-full` connection. No pooler or additional query options. Role names follow the runbook, with hyphens in the deployment name replaced by underscores. Keep owner, monitoring, maintenance, backup and restore credentials outside Cloudflare runtime services.
+- Preflight all nine roles offline with approvals absent. Supply the usual loopback ports 4719/4720/4721/4722 for API/billing/setup/worker. For API preflight use an absolute sendmail path; preflight does not call it. The container uses HTTPS delivery instead. Compare v7 digests, verify grants with `boat-check` after approved migration, test restore, and keep the independent monitor outside this failure domain.
+- Deploy the four private configs before the edge. Keep the deployment name stable. Use clean operator environments and a protected secret store. Never put secrets in Wrangler JSON, command arguments, build context, logs or the shared settings file. For each Worker use only that Worker's config with Wrangler's `secret put` on stdin. Updating a secret can roll a service; drain first.
+
+Each private Worker takes a `ROLE_ENV` secret containing a JSON object of **strings**. Every object includes `CARBON_SPLIT_DATABASE_URL`. Add only the settings below. The controller supplies the shared variables and role port; do not repeat them. A missing `ROLE_ENV` cannot start a container.
+
+| Role | Additional keys inside `ROLE_ENV` | Separate Worker secret |
+| --- | --- | --- |
+| `boat-api` | `CARBON_IDENTITY_SECRET`, `CARBON_DISPATCH_SECRET` | `MAIL_TOKEN` for Resend, verified sender `verify@carbonhq.sh` |
+| `boat-setup` | `CARBON_ENCRYPTION_SECRET` | None |
+| `boat-billing` | `CARBON_BOAT_POLAR_TOKEN`, `CARBON_BOAT_POLAR_WEBHOOK`, `CARBON_BOAT_PROOF_PRIVATE_KEY` | None |
+| `boat-worker` | `CARBON_DISPATCH_SECRET`, `CARBON_WORKER_SECRET`, `CARBON_ENCRYPTION_SECRET` | `BOAT_CREDENTIAL` dedicated to this fleet |
+
+For approved activation only, add `CARBON_BOAT_HOSTED_APPROVE` equal to the deployment name inside the API, setup and billing objects. The worker instead requires `CARBON_BOAT_APPROVE` equal to the deployment name. That secret starts the background controller on the next cron even if the edge is closed. Leave all GitHub App and publishing settings absent. A catalog-management token is not a runtime billing token.
+
+## Ingress and verification
+
+1. Only the edge gets custom hostnames. In Cloudflare configure a proxied API hostname and a proxied wildcard route for the dedicated preview site, with valid certificates on both. Protect unmatched preview requests from falling back to an origin. Do not point either at the collaboration Worker. Do not change the marketing apex. Reject ambiguous raw paths before normalization, bypass caching and disable request-body, path, query, authorization and cookie logging. Check the three generated rate-limit namespace IDs are unused in this account.
+2. Set edge secret `BETA_IPS` to comma-separated individual Cloudflare client IPs, not CIDRs. Use a trusted fixed outbound IP for the native client and checkout browser. This is an additional restriction, not authentication. Do not chain untrusted same-zone Workers ahead of this Worker. Set `ACTIVATE` to the deployment name only after private services are ready. The native build uses `VITE_CARBON_CLOUD_URL` equal to the API origin. Public automation webhook routes stay closed; manual and interval schedules remain available.
+3. Verify `/plans`, native signup, sign-out and denial from outside the allowlist. `/health` reports 503 until the worker holds its lease. Keep Polar products unpublished. Register a raw `2026-10` webhook at `/polar` only after separately approving the receiver and secret handoff; select `customer.state_changed` and `customer.deleted` only. Test rejection of unsigned, stale and replayed events. Require separate approval for a purchase or any Boat allocation.
+4. Before inviting users, verify real Cloudflare placement, cron continuity, Neon TLS, sender delivery, isolated preview cookies, authenticated Boat forwarding in both directions, loss of a container mid-claim, and recovery without duplicate dispatch or use. Repeat [monitoring and recovery](../HOSTED-READINESS.md) against the deployed services. Local tests cannot prove these provider behaviors.
+
+**Stop:** remove edge activation to close admission. This alone does not stop cron, Boat usage or Polar subscriptions. Pause schedules and reconcile pending deliveries. Fence and drain the worker, revoke its approval, verify lease expiry and check provider inventory and usage before replacement. Revoke billing separately, protect retries, and retain the manifest and backups. Never change the deployment name to bypass a failed takeover.

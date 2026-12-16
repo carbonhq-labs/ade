@@ -2,6 +2,8 @@
 
 **Hosted v7 is not activated.** See the [security review, offline configuration checks and recovery drill](HOSTED-READINESS.md) before preparing a deployment.
 
+For the [production Cloudflare build](cloudflare/README.md), use the dedicated edge Worker and four private container services. The root `wrangler.jsonc` in this package is **only** the collaboration preview.
+
 For the separate API, durable queue and private worker, see the [deployment and incident runbook](SPLIT-RUNBOOK.md). The [isolated profile](SPLIT-RUNBOOK.md#isolated-postgres-profile) adds separate Postgres logins, verified email enrollment and signed billing refresh. The [desktop drill](SPLIT-RUNBOOK.md#try-desktop-checkout-without-providers) uses a local mailbox, simulated Polar and a private worker running a local test agent. Choose **New private task** under Sandbox to start a task and reply without a personal API key. This does **not** enable paid compute. The existing demo, hosted preview and private Boat service keep their original flows.
 
 The private machine service runs on Node 24 with Postgres or SQLite. Run one machine service per database. The hosted collaboration preview uses a Cloudflare Worker and Postgres. The desktop switches to managed Cloud when built with `VITE_CARBON_CLOUD_URL`. Builds without it keep their current Boat integration. Managed builds offer sign-in or Continue with Free. Free works locally without an account and remembers that choice until you sign in. Standalone builds work without an account.
