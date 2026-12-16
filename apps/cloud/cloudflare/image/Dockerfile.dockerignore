@@ -24,6 +24,7 @@
 !apps/cloud/boatInventory.mjs
 !apps/cloud/boatSetup.mjs
 !apps/cloud/boatSetupGuest.mjs
+!apps/cloud/boatWindow.mjs
 !apps/cloud/carbon.mjs
 !apps/cloud/connections.mjs
 !apps/cloud/crew.mjs

@@ -34,6 +34,20 @@ export function hostedAllocation(boat, { deployment, workerSecret }) {
   const fleet = async () => page(JSON.parse(await boat("list", "--all", "--json")));
   return {
     label: id => "carbon_allocation=" + proof(id),
+    async verifyFleet(op, provider) {
+      const rows = await fleet();
+      const machines = new Set();
+      for (const row of rows) {
+        const id = row.labels?.carbon_cloud;
+        requireThat(row.access === "owner" && machineId.test(id) && !machines.has(id) && row.labels.carbon_allocation === proof(id),
+          "Unrecognized Boat inventory.", 503);
+        machines.add(id);
+        const active = op === "extend" && row.id === provider;
+        requireThat(active ? ["running", "ready", "idle"].includes(row.state) : ["archived", "stopped"].includes(row.state),
+          "Unexpected active Boat machine.", 503);
+      }
+      requireThat(op === "new" || rows.some(row => row.id === provider), "Missing supervised machine.", 503);
+    },
     async remove(id, provider, remember) {
       requireThat(machineId.test(id) && (provider == null || /^bx_\w+$/.test(provider)), "Invalid machine identity.", 409);
       const matches = vm => vm.id === provider || vm.labels?.carbon_cloud === id;

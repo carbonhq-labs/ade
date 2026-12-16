@@ -10,6 +10,7 @@ import { taskActivity } from "./taskActivity.mjs";
 import { taskApi } from "./taskApi.mjs";
 import { now, Refusal, requireThat, sizes } from "./plans.mjs";
 import { privateTaskDriver } from "./boat.mjs";
+import { boatWindow, checkTime } from "./boatWindow.mjs";
 import { workerWorkflows } from "./splitWorkflows.mjs";
 
 export async function privateWorker(config, driver) {
@@ -21,6 +22,10 @@ export async function privateWorker(config, driver) {
 export async function privateBoatWorker(config, transport) {
   requireThat(config.profile === "boat" && config.approveBoat === config.deployment && config.deployment,
     "Boat needs explicit approval for this deployment.", 503);
+  if (config.boatWindow !== undefined) {
+    requireThat(config.delivery === true && !config.publisher, "Supervised compute cannot publish.", 503);
+    config = { ...config, boatWindow: boatWindow(config.boatWindow, config.deployment) };
+  }
   return runWorker(config, guard => privateTaskDriver(guard, transport, config));
 }
 
@@ -33,7 +38,7 @@ async function runWorker(config, connect) {
   let owner, driver;
   try {
     const hosted = config.profile === "boat" && !!config.organizationId;
-    owner = await acquireWorker(store, hosted);
+    owner = await acquireWorker(store, hosted, config.boatWindow ? 1 : 8);
     driver = await connect(owner.guard);
     await owner.guard();
     const dispatch = new AsyncLocalStorage();
@@ -109,6 +114,7 @@ async function runWorker(config, connect) {
     }
     async function poll() {
       while (!closing && running.size < 4) {
+        if (config.boatWindow) checkTime(config.boatWindow);
         await owner.guard();
         const claim = await queue.claim(owner.id, workflows?.ready);
         if (!claim) break;
@@ -147,11 +153,12 @@ async function runWorker(config, connect) {
         failure.resolve();
       }).finally(() => { renewing = null; });
     }, 10_000);
-    let timer, sweep;
+    let timer, sweep, expiry;
     const tick = () => polling ??= poll().finally(() => { polling = null; });
     async function close() {
       clearInterval(timer);
       clearInterval(sweep);
+      clearTimeout(expiry);
       try {
         if (workflows?.previewServer?.listening) {
           const server = workflows.previewServer;
@@ -193,7 +200,9 @@ async function runWorker(config, connect) {
       }, 5000);
     }
     const shutdown = () => closing ??= close();
-    failure.promise.then(shutdown).catch(() => console.error("Worker shutdown failed"));
+    const stop = () => shutdown().catch(() => console.error("Worker shutdown failed"));
+    if (config.boatWindow) expiry = setTimeout(stop, Math.max(0, config.boatWindow.end * 1000 - Date.now()));
+    failure.promise.then(stop);
     return {
       async drain() {
         await tick();

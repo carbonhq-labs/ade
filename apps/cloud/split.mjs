@@ -80,7 +80,8 @@ function hostedEnvironment() {
   }
 }
 
-export async function run({ mail, betaMode, betaEmails, automationEvents = true, listen = (server, port) => server.listen(port, "127.0.0.1") } = {}) {
+export async function run({ mail, betaMode, betaEmails, boatWindow, automationEvents = true, listen = (server, port) => server.listen(port, "127.0.0.1") } = {}) {
+  if (boatWindow !== undefined && role !== "boat-worker") throw new Error("Keep the Boat window on the worker.");
   if ((betaMode !== undefined || betaEmails !== undefined) && (role !== "boat-api" || signIn)) {
     throw new Error("Keep beta access on the hosted API.");
   }
@@ -174,7 +175,7 @@ export async function run({ mail, betaMode, betaEmails, automationEvents = true,
   } else if (boat && role === "boat-worker") {
     const port = Number(env.CARBON_BOAT_PREVIEW_PORT);
     if (config.delivery && !(Number.isInteger(port) && port > 0 && port <= 65535)) throw new Error("Choose a preview port.");
-    app = await privateBoatWorker({ ...config, approveBoat: env.CARBON_BOAT_APPROVE });
+    app = await privateBoatWorker({ ...config, boatWindow, approveBoat: env.CARBON_BOAT_APPROVE });
     if (config.delivery) {
       try { listen(app.previewServer, port); await once(app.previewServer, "listening"); }
       catch (error) { await app.close(); throw error; }

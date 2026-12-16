@@ -1,3 +1,5 @@
+import { boatWindow } from "../boatWindow.mjs";
+
 const ports = { "boat-api": "4719", "boat-billing": "4720", "boat-setup": "4721", "boat-worker": "4722" };
 const secrets = {
   "boat-api": ["IDENTITY_SECRET", "DISPATCH_SECRET"],
@@ -13,11 +15,12 @@ const exact = (values, keys) => Object.keys(values).length === keys.length && ke
 });
 
 export async function environment({ ROLE, SHARED, BUILD, ROLE_ENV, MAIL_TOKEN, BOAT_CREDENTIAL,
-  INVITE_ONLY, DATABASE_TARGET, BETA_MODE, BETA_EMAILS }) {
+  INVITE_ONLY, DATABASE_TARGET, BETA_MODE, BETA_EMAILS, BOAT_WINDOW }) {
   if (!Object.hasOwn(ports, ROLE) || !/^[a-f0-9]{64}$/.test(BUILD) || !SHARED ||
       !exact(SHARED, common) || SHARED.CARBON_SPLIT_PROFILE !== "boat" ||
       SHARED.CARBON_BOAT_DELIVERY !== "1" || !ROLE_ENV) return null;
   const worker = ROLE === "boat-worker";
+  if (BOAT_WINDOW !== undefined && (!worker || INVITE_ONLY !== true)) return null;
   const gate = worker ? "BOAT_APPROVE" : "BOAT_HOSTED_APPROVE";
   const settings = JSON.parse(ROLE_ENV);
   const name = SHARED.CARBON_SPLIT_NAME;
@@ -42,6 +45,13 @@ export async function environment({ ROLE, SHARED, BUILD, ROLE_ENV, MAIL_TOKEN, B
           !BETA_EMAILS.trim() || BETA_EMAILS.includes("\0")) return null;
       Object.assign(env, { BETA_MODE, BETA_EMAILS });
     } else if (BETA_MODE !== undefined || BETA_EMAILS !== undefined) return null;
+    if (worker) {
+      if (settings.CARBON_BOAT_PUBLISH_APPROVE || typeof BOAT_WINDOW !== "string") return null;
+      try {
+        const window = boatWindow(BOAT_WINDOW, name);
+        env.BOAT_WINDOW = JSON.stringify(window, Object.keys(window).sort());
+      } catch { return null; }
+    }
   }
   if (worker) env.BOAT_CREDENTIAL = BOAT_CREDENTIAL;
   if (ROLE === "boat-api") env.MAIL_TOKEN = MAIL_TOKEN;

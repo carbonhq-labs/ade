@@ -48,7 +48,7 @@ export function leases(store, driver, authSecret, clock = now, workerGuard) {
     eligible(plan, m);
     return Math.floor((plan.minutes * 60 - (await store.allowance(w)).reserved) / m.weight);
   }
-  const limit = w => driver.requiresVerifiedLease ? Math.min(w.expires, w.verifiedUntil) : w.expires;
+  const limit = w => driver.requiresVerifiedLease ? Math.min(w.expires, w.verifiedUntil, driver.operatingUntil ?? Infinity) : w.expires;
   async function confirm(w, m, l) {
     if (!driver.requiresVerifiedLease) return;
     const at = clock();

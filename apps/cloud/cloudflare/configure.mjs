@@ -76,7 +76,10 @@ export function configurations(shared, { context, build }) {
 
 export function betaConfigurations(shared, image) {
   const configs = configurations(shared, image);
-  for (const config of Object.values(configs)) config.vars.INVITE_ONLY = true;
+  for (const config of Object.values(configs)) {
+    config.vars.INVITE_ONLY = true;
+    delete config.triggers;
+  }
   return configs;
 }
 
