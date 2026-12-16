@@ -54,8 +54,9 @@ function proofKeys(value, secret) {
   };
 }
 
-function paidData(w, product, verified) {
-  return Buffer.from(JSON.stringify(["carbon/split-billing/v1", w.id, w.customer, w.subscription,
+function paidData(w, product, verified, boatBinding) {
+  const domain = boatBinding ? `carbon/boat-billing/v1:${boatBinding}` : "carbon/split-billing/v1";
+  return Buffer.from(JSON.stringify([domain, w.id, w.customer, w.subscription,
     w.plan, product, w.period, w.expires, verified]));
 }
 
@@ -63,8 +64,9 @@ function retryData(w, { subscription, attempt, due }) {
   return Buffer.from(JSON.stringify(["carbon/split-retry/v1", w.id, w.customer, subscription, attempt, due]));
 }
 
-export function splitBilling(store, { api, products, secret }, proofSecret) {
+export function splitBilling(store, { api, products, secret }, proofSecret, boatBinding) {
   const keys = proofKeys(proofSecret, secret);
+  requireThat(!boatBinding || (!keys.sign && !api && !secret), "Boat accepts verification keys only.", 503);
   const canRefresh = keys.sign && typeof api?.customers?.getStateExternal === "function";
   if (!Array.isArray(products) ||
       products.length !== plans.length || new Set(products).size !== plans.length || !products.every(identifier)) {
@@ -73,7 +75,7 @@ export function splitBilling(store, { api, products, secret }, proofSecret) {
   function signedPlan(w, { product, verified, proof }, at = now()) {
     const index = plans.findIndex(p => p.id === w.plan);
     if (index >= 0 && products[index] === product && w.period <= verified && verified < w.expires &&
-        verified <= at && keys.valid(paidData(w, product, verified), proof)) return plans[index];
+        verified <= at && keys.valid(paidData(w, product, verified, boatBinding), proof)) return plans[index];
   }
   async function verifiedAccess(w) {
     const current = w?.id && await store.one(`SELECT w.*,e.product,e.verified,e.proof

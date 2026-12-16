@@ -80,10 +80,10 @@ async function availablePort() {
 
 export async function availableFleet(boat = runBoat) {
   const { machineTypes, features } = JSON.parse(await boat("limits", "--all", "--json"));
-  const available = sizes.filter(s => machineTypes.some(m => m.type === s.id && m.available));
+  const available = sizes.filter(s => s.available !== false && machineTypes.some(m => m.type === s.id && m.available === true));
   requireThat(available.length, "No supported Boat machine sizes available.");
   return {
-    sizes: sizes.map(s => ({ ...s, available: available.includes(s) && s.available !== false })),
+    sizes: sizes.map(s => ({ ...s, available: available.includes(s) })),
     savedSnapshots: features?.some(f => f.key === "savedSnapshots" && f.available === true) ?? false,
   };
 }
@@ -103,6 +103,19 @@ function processId(pid) {
   requireThat((typeof pid === "string" || typeof pid === "number") &&
     /^[1-9]\d*$/.test(pid) && Number.isSafeInteger(Number(pid)), "Invalid Boat process.", 502);
   return String(pid);
+}
+
+export async function privateTaskDriver(guard, { boat = runBoat, forward = fetch, openTunnel = tunnel, api } = {}) {
+  const fenced = fn => async (...args) => {
+    await guard();
+    return fn(...args);
+  };
+  const command = fenced(boat);
+  const { sizes } = await availableFleet(command);
+  const { start, stop, reconnect, connected, providerInfo, renew, forget, pulse, taskSignals, chat, close } =
+    boatDriver(fenced(forward), command, fenced(openTunnel), api);
+  return { start, stop, reconnect, connected, providerInfo, renew, forget, pulse, taskSignals, chat, close,
+    sizes, requiresModel: true, requiresVerifiedLease: true, setup: true, savedSnapshots: false };
 }
 
 export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = carbon) {
@@ -131,7 +144,7 @@ export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = c
     const conn = { gateway, home, deadline };
     connections.set(m.id, conn);
     try {
-      conn.outgoing = openTunnel(vm, 7412, gateway.port, true);
+      conn.outgoing = await openTunnel(vm, 7412, gateway.port, true);
       const path = m.project ? home + "/project" : null;
       if (startup) {
         if (clone) await checkout(boat, vm, m, clone.repo, { token: clone.token, finishClone: gateway.finishClone });
@@ -153,7 +166,7 @@ export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = c
     requireThat(/^[a-f0-9]{64}$/.test(token) && probe === conn.gateway.probe, "Couldn’t authenticate the machine.", 502);
     conn.token = token;
     conn.port = await availablePort();
-    conn.incoming = openTunnel(vm, 7317, conn.port);
+    conn.incoming = await openTunnel(vm, 7317, conn.port);
     for (let i = 0; i < 40 && connected(m.id) && now() < conn.deadline; i++) {
       if (await api.rpc(conn, "atom_list").then(() => true, () => false)) return;
       await wait(250);

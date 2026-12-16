@@ -19,7 +19,7 @@ const idleSeconds = 120;
 const renewBefore = 180;
 const hour = 3600;
 
-export function leases(store, driver, authSecret, clock = now) {
+export function leases(store, driver, authSecret, clock = now, workerGuard) {
   const { run, one, all, atomic } = store;
   const key = hkdfSync("sha256", authSecret, "", "carbon/leases/v1", 32);
   const read = id => one("SELECT * FROM machine_leases WHERE machine=?", id);
@@ -48,9 +48,22 @@ export function leases(store, driver, authSecret, clock = now) {
     eligible(plan, m);
     return Math.floor((plan.minutes * 60 - (await store.allowance(w)).reserved) / m.weight);
   }
+  const limit = w => driver.requiresVerifiedLease ? Math.min(w.expires, w.verifiedUntil) : w.expires;
+  async function confirm(w, m, l) {
+    if (!driver.requiresVerifiedLease) return;
+    const at = clock();
+    const deadline = l?.extending ?? m.deadline;
+    const rows = await all(`SELECT workspace,period,started,"end",weight FROM usage
+      WHERE machine=? AND "end">? LIMIT 2`, m.id, at);
+    const [r] = rows;
+    requireThat(l && l.period === w.period && Number.isSafeInteger(m.deadline) &&
+      (l.extending == null || l.extending > m.deadline) && deadline > at && deadline <= Math.min(limit(w), at + windowSeconds) &&
+      rows.length === 1 && r.workspace === w.id && r.period === w.period && r.weight === m.weight &&
+      Number.isSafeInteger(r.started) && r.started <= at && r.end === deadline, "Unconfirmed machine reservation.", 409);
+  }
   async function reserve(w, m) {
     const at = clock();
-    const duration = Math.min(windowSeconds, w.expires - at, await available(w, m));
+    const duration = Math.min(windowSeconds, limit(w) - at, await available(w, m));
     requireThat(duration >= 60, "Less than one minute available. Stop another machine or wait for renewal.", 402);
     const deadline = at + duration;
     await run(`INSERT INTO usage(machine,workspace,period,started,"end",weight) VALUES(?,?,?,?,?,?)`,
@@ -68,11 +81,12 @@ export function leases(store, driver, authSecret, clock = now) {
       const current = await one("SELECT state FROM machines WHERE id=?" + store.lock, m.id);
       requireThat(["starting","running"].includes(current?.state), "Reservation cancelled.", 409);
       requireThat(l.period === w.period && (l.extending ?? m.deadline) > clock(), "Reservation expired.", 409);
+      await confirm(w, m, l);
       if (l.extending) {
-        requireThat(l.extending <= w.expires && await available(w, m) >= 0, "Reservation no longer available.", 402);
+        requireThat(l.extending <= limit(w) && await available(w, m) >= 0, "Reservation no longer available.", 402);
         return l.extending;
       }
-      const deadline = Math.min(clock() + windowSeconds, w.expires, m.deadline + await available(w, m));
+      const deadline = Math.min(clock() + windowSeconds, limit(w), m.deadline + await available(w, m));
       if (deadline <= m.deadline) return;
       const result = await run(`UPDATE usage SET "end"=? WHERE machine=? AND period=? AND "end"=? AND started<?`,
         deadline, m.id, w.period, m.deadline, m.deadline);
@@ -83,6 +97,7 @@ export function leases(store, driver, authSecret, clock = now) {
     if (!next) return;
     await driver.renew(m, next);
     await atomic(async () => {
+      await workerGuard?.();
       const result = await run("UPDATE machines SET deadline=? WHERE id=? AND state IN ('running','starting') AND deadline=?", next, m.id, m.deadline);
       requireThat(result.changes, "Machine stopped during renewal.", 409);
       await run("UPDATE machine_leases SET extending=NULL WHERE machine=?", m.id);
@@ -171,5 +186,5 @@ export function leases(store, driver, authSecret, clock = now) {
     }
     if (driver.renew && m.deadline - at <= renewBefore) await renew(m);
   }
-  return { read, token, annotate, available, reserve, renew, release, touch, keepAwake, journal, accepted, pending, dismiss, restoreQueue, heartbeat };
+  return { read, token, annotate, available, confirm, reserve, renew, release, touch, keepAwake, journal, accepted, pending, dismiss, restoreQueue, heartbeat };
 }

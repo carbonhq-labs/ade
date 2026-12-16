@@ -112,7 +112,7 @@ export function boatSetup(boat, vm, m, { upload, openTunnel, forward, github, ch
     const gateway = await proxy(null, deadline(), forward, null, { repo: recipe.repo, credential: github });
     let tunnel;
     try {
-      tunnel = openTunnel(vm, 7412, gateway.port, true);
+      tunnel = await openTunnel(vm, 7412, gateway.port, true);
       const file = await put(gateway.token);
       if (m.kind === "review") {
         return await reviewCheckout(boat, vm, m.reviewSource, { file, finishClone: gateway.finishClone });

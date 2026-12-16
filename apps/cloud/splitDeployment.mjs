@@ -24,16 +24,24 @@ const schema = `
 
 function binding(config, mode) {
   const { profile, deployment, url, polar, dispatchSecret, proofSecret, role, workerSecret, identitySecret, encryptionSecret } = config;
-  const isolated = profile === "isolated";
+  const boat = profile === "boat";
+  const isolated = profile === "isolated" || boat;
   requireThat(profile === "rehearsal" || isolated, "Production activation is disabled.", 503);
+  if (boat) {
+    requireThat(role !== "erase", "Boat workspace deletion requires confirmed disk cleanup.", 409);
+    requireThat(!["api","billing"].includes(role) && !config.billingUrl, "Hosted Boat admission is disabled.", 503);
+    requireThat(role !== "worker" || !identitySecret, "Keep sign-in credentials off workers.", 503);
+    requireThat(typeof url === "string" && url.startsWith("https://") && new URL(url).origin === url,
+      "Pin the HTTPS origin of the private deployment.");
+  }
   requireThat(["migrate","api","worker","status","erase"].includes(role) ||
     (isolated && ["billing","monitor"].includes(role)), "Unknown split role.");
   requireThat(/^[a-z0-9][a-z0-9-]{2,62}$/.test(deployment ?? "") &&
-    /^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/.test(url) && new URL(url).origin === url, "Use a named loopback rehearsal.");
-  const sandboxId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+    (boat || /^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/.test(url) && new URL(url).origin === url), "Use a named loopback rehearsal.");
+  const productId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
   requireThat(polar?.products?.length === 3 && new Set(polar.products).size === 3 &&
-    (polar.products.every(id => /^test-[a-z]+$/.test(id)) || (isolated && polar.products.every(id => sandboxId.test(id)))),
-    "Use isolated test products.");
+    ((!boat && polar.products.every(id => /^test-[a-z]+$/.test(id))) || (isolated && polar.products.every(id => productId.test(id)))),
+    "Check the deployment's product IDs.");
   if (role === "monitor") {
     requireThat(!dispatchSecret && !identitySecret && !workerSecret && !encryptionSecret, "Use a separate monitor login.");
   }
@@ -85,7 +93,7 @@ async function initialize(store, config, fingerprint, mode) {
   const identity = hash(config.identitySecret), worker = hash(config.workerSecret), encryption = hash(config.encryptionSecret);
   await store.run(`INSERT INTO split_manifest(id,version,binding,identity,worker,encryption) VALUES(1,0,?,?,?,?) ON CONFLICT DO NOTHING`,
     fingerprint, identity, worker, encryption);
-  if (config.profile === "isolated") {
+  if (config.profile !== "rehearsal") {
     await store.exec("ALTER TABLE split_manifest ADD COLUMN IF NOT EXISTS dispatch TEXT");
     await store.exec("ALTER TABLE split_manifest ADD COLUMN IF NOT EXISTS billing TEXT");
     await store.run("UPDATE split_manifest SET dispatch=? WHERE id=1 AND version=0 AND dispatch IS NULL", hash(config.dispatchSecret));
@@ -99,7 +107,7 @@ async function verifyManifest(store, config, fingerprint, version) {
     (manifest.version === version || (role === "migrate" && manifest.version >= 0 && manifest.version < version)) &&
     (config.profile !== "isolated" || manifest.version < 3 || !["api","billing","migrate"].includes(role) ||
       manifest.billing === (config.billingUrl ?? null)) &&
-    (config.profile !== "isolated" || role === "billing" || matches(manifest.dispatch, hash(config.dispatchSecret))) &&
+    (config.profile === "rehearsal" || role === "billing" || matches(manifest.dispatch, hash(config.dispatchSecret))) &&
     (["status","worker","billing"].includes(role) || matches(manifest.identity, hash(config.identitySecret))) &&
     (["status","api","billing"].includes(role) || (matches(manifest.worker, hash(config.workerSecret)) &&
       matches(manifest.encryption, hash(config.encryptionSecret)))), "Deployment configuration mismatch.", 503);
@@ -107,7 +115,8 @@ async function verifyManifest(store, config, fingerprint, version) {
 }
 
 export async function deployment(config) {
-  const isolated = config.profile === "isolated";
+  const boat = config.profile === "boat";
+  const isolated = config.profile === "isolated" || boat;
   const version = isolated ? 4 : 2;
   const mode = `split-${config.profile}`;
   const fingerprint = binding(config, mode);
@@ -116,7 +125,7 @@ export async function deployment(config) {
   try {
     if (!store.postgres) await store.exec("PRAGMA busy_timeout=3000");
     store.initializeSchema = config.role === "migrate";
-    const billing = splitBilling(store, config.polar, isolated ? config.proofKeys : config.proofSecret);
+    const billing = splitBilling(store, config.polar, isolated ? config.proofKeys : config.proofSecret, boat ? fingerprint : null);
     if (isolated) await verifyRole(store, config);
     if (store.initializeSchema) await initialize(store, config, fingerprint, mode);
     requireThat((await store.one("SELECT mode FROM cloud_mode WHERE id=1"))?.mode === mode, "Wrong database profile.", 503);
@@ -144,7 +153,10 @@ export async function deployment(config) {
     const checkout = isolated && config.billingUrl && ["billing","api"].includes(config.role)
       ? splitCheckout(store, config) : null;
     if (config.role === "billing") return { billing, checkout, close: store.close };
-    const queue = dispatchQueue(store, config.dispatchSecret, now, async row => {
+    const dispatchSecret = boat
+      ? createHmac("sha256", config.dispatchSecret).update(`carbon/boat/v1:${fingerprint}`).digest()
+      : config.dispatchSecret;
+    const queue = dispatchQueue(store, dispatchSecret, now, async row => {
       const write = await store.one(`SELECT machine FROM api_writes WHERE workspace=? AND member=? AND request=?
         AND issuer=? AND accepted=1`, row.workspace, row.member, row.request, row.issuer);
       return write?.machine;
@@ -155,7 +167,7 @@ export async function deployment(config) {
     }
     async function verify(w, member) {
       await verified(member);
-      await billing.verify(w);
+      return billing.verifiedAccess(w);
     }
     async function stats() {
       const { heartbeat, expires } = await store.one("SELECT heartbeat,expires FROM split_runtime WHERE id=1");
@@ -163,7 +175,7 @@ export async function deployment(config) {
       return { version, workerOnline: expires > now(), heartbeat, activeMachines: Number(count), queue: await queue.stats() };
     }
     async function erase(workspace, confirm) {
-      requireThat(config.role === "erase" && workspace && confirm, "Use the offline erase command.", 403);
+      requireThat(!boat && config.role === "erase" && workspace && confirm, "Use the offline erase command.", 403);
       await store.atomic(async () => {
         const runtime = await store.one("SELECT expires FROM split_runtime WHERE id=1" + store.lock);
         requireThat(runtime?.expires === 0, "Shut the worker down cleanly first.", 409);
@@ -174,7 +186,7 @@ export async function deployment(config) {
         await deleteWorkspaceData(store, setupBuilds(store, {}, null, false), workspace);
       });
     }
-    const chats = isolated ? splitChats(store, config.dispatchSecret) : null;
+    const chats = isolated ? splitChats(store, dispatchSecret) : null;
     return { store, queue, billing, checkout, chats, verify, verified, stats, erase, close: store.close };
   } catch (error) {
     await store.close();

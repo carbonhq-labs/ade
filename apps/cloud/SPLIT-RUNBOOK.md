@@ -1,6 +1,6 @@
 # Split Cloud rehearsal
 
-These are **local rehearsals**, not a way to enable production. Use synthetic data and a dedicated desktop test build only. Do not point a public proxy, real checkout or customer repository at these processes. The API and separate billing listener bind to IPv4 loopback. The worker has no HTTP listener. The CLI refuses live credentials and cannot select Boat.
+The **rehearsal** and **isolated** profiles use synthetic data and a dedicated desktop test build. Do not point a public proxy, real checkout or customer repository at these processes. The API and separate billing listener bind to IPv4 loopback. Neither profile can select Boat. The [private Boat worker](#private-boat-worker) uses a separate database and authorization. No worker accepts inbound public traffic.
 
 ## Run the journey
 
@@ -9,7 +9,7 @@ From `apps/cloud`, with Node 24, the workspace dependencies and Rust installed:
 ```sh
 unset BOAT_API_KEY POLAR_ACCESS_TOKEN POLAR_WEBHOOK_SECRET PREVIEW_CODE DATABASE_URL
 pnpm run build:serve
-node --test split*.test.mjs dispatchQueue.test.mjs desktopTasks.test.mjs
+node --test split*.test.mjs dispatchQueue.test.mjs desktopTasks.test.mjs privateBoat.test.mjs
 ```
 
 For Postgres, repeat with `CARBON_TEST_PG_SOCKET` set to the absolute socket directory of a **disposable local cluster**. The suite needs permission to create and drop databases and login roles, local socket authentication for those test identities, and matching `pg_dump` and `pg_restore` clients. Never enable trust authentication on a shared server. Without the variable the tests use SQLite and skip the Postgres role drill.
@@ -119,6 +119,29 @@ Billing checks up to ten due links on startup and every minute. It refreshes at 
 A lookup failure revokes access immediately. A previously signed link can retry after 1, 5, 15 and 60 minutes; the retry record is signed, bound to the original workspace, customer and subscription, and confers no access. Cancellation, a mismatch or exhausted retries require a fresh signed event. A signed deletion permanently retires that customer for the workspace. A hash of that pair stays alongside the replay guards so delayed events cannot restore access. Never replay an old delivery.
 
 Monitor overdue rows in `split_billing_retries`, proofs older than 12 hours, billing process health and `workspace_log` revocations; `/health` covers the worker only. If the signing key is suspect, stop admission and the worker immediately. Restore from a trusted source or rebuild; do not edit proof rows or downgrade profiles.
+
+## Private Boat worker
+
+**Worker preparation only.** The `boat` profile has no public API, checkout, webhook or entitlement issuer. It does not turn a sandbox subscription into paid compute. Do not deploy it, run the provider worker or provision paid resources without separate approval.
+
+### Offline verification
+
+1. Use a fresh Postgres database and service account. Never restore or upgrade a rehearsal, preview or collaboration database into this profile. Use the same restricted login names and grants as isolated Postgres, with a distinct deployment name. Keep the API and billing logins inaccessible to the worker. Generate fresh secrets and an independent Ed25519 key pair. Keep its private half outside the deployment.
+2. Set `CARBON_SPLIT_PROFILE=boat`, `CARBON_SPLIT_NAME`, `CARBON_SPLIT_URL` to the intended HTTPS origin (no path or trailing slash), and `CARBON_SPLIT_DATABASE_URL` for each role. Pin the base64 DER SPKI key in `CARBON_BOAT_PROOF_PUBLIC_KEY` and three distinct product UUIDs in `CARBON_BOAT_PLUS_PRODUCT`, `CARBON_BOAT_PRO_PRODUCT`, `CARBON_BOAT_MAX_PRODUCT`. UUID syntax does not prove a product is live. A future issuer must verify the live account, product, subscription, price and currency before signing.
+3. On the **empty** database the offline owner runs `node split.mjs migrate` with the same four secret types as the isolated owner. This creates `split-boat`, not `split-isolated`. The owner commands `status` and `grant-monitor` and the separate `monitor` login follow the same rules as isolated Postgres. Never copy credentials across profiles.
+4. Supply only the restricted worker URL and the dispatch, worker and encryption secrets in addition to the pinned public settings. Do not supply identity, signing, mail, Polar, preview, sandbox or `BOAT_API_KEY` credentials. Run `node split.mjs boat-check`. It verifies configuration, schema, login, permissions and row policies without claiming a lease, touching the queue or calling Boat.
+
+The manifest binds the mode, deployment name, HTTPS origin, ordered product IDs and public key. The queue and conversation keys are derived separately for this binding. The worker accepts only the signed `carbon/boat-billing/v1:<binding>` entitlement domain, never a `carbon/split-billing/v1` sandbox proof. The desktop session or scoped key, verified membership, project, model connection, rate and remaining allowance still need to pass at dispatch.
+
+### Activation boundary
+
+`worker` remains simulation-only. The separate `boat-worker` command also requires `CARBON_BOAT_APPROVE` to match the deployment name. Leave it unset. This is an operator interlock, not a credential. After approval the host needs a dedicated Boat CLI login under its private `HOME`; the CLI receives no database or model secrets. Never share a provider account with standalone or sandbox work.
+
+The worker checks fleet availability and owns the lease before issuing Boat commands. It uses private machines, a bounded TTL, authenticated forwarding and the same reservation across reconnects. After a failure fence the old worker and compare provider inventory before takeover. Verify the machine ID, guest session, receipt and usage; never infer continuity from a successful reconnect alone. This path handles task creation and replies, not interactive jobs, snapshot builds, reviews or automations.
+
+Reservations and renewals end no later than the signed proof's freshness cutoff or the subscription expiry, whichever comes first. A missing, conflicting or out-of-bounds reservation blocks reattachment. Stop retains a Boat disk. **Offline `erase` is disabled for Boat**: retain the workspace and its provider IDs until a provider-aware deletion flow can verify disk removal. For an approved disposable drill, independently match the exact machine ID and label to the dedicated inventory, confirm no pending work and verify deletion with the provider before discarding the test database.
+
+`privateBoat.test.mjs` uses disposable Postgres, a test signing key, a real local `carbon-serve` with a fixture agent, and simulated Boat CLI, tunnels and model upstream. It checks the actual HTTP gateway, worker replacement, duplicate requests, revocation and stop. It does not prove live Boat, live payments or production readiness.
 
 ## Read-only fleet check (isolated Postgres v4)
 
