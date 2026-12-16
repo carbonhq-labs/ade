@@ -21,6 +21,8 @@ Billing and the worker have one-minute Cron Triggers, independent of incoming re
 
 Drain background roles before rollouts. Cloudflare can activate the Worker before its image. The build context and both Dockerfiles determine a fingerprint checked before role startup and again at readiness. An unready process gets 90 seconds of startup grace, then SIGTERM. If it remains stuck for another 30 seconds the next probe destroys it. Replacement after forced shutdown waits at least 30 seconds.
 
+The instance ID uses sorted setting keys. Drain once before switching from an older controller; its ID can differ even for the same settings. During a supervised check, filter private controller warnings for `Stopping hosted role:`. The reason distinguishes a changed build, changed settings, invalid bindings and a readiness timeout. Never capture raw request headers or bodies. A 503 alone does not prove a stop. Compare container activity by application and placement against Durable Object invocations for the same UTC interval; the instance list can report an inactive slot during a live request.
+
 ## Build without deployment
 
 Use Node 24.22+, pnpm, Docker BuildKit for Linux amd64 and the repo's Wrangler 4.170.0 in `apps/web`. Run `pnpm install --frozen-lockfile` at the repository root if dependencies are missing. Work from `apps/cloud` below.
