@@ -31,7 +31,20 @@ export function invitedPair(value) {
   return pair;
 }
 
-export function onboarding(store, { mail, identitySecret, signInEmails }, auth) {
+export function betaInvites({ profile, delivery, signInEmails, betaMode, betaEmails }) {
+  if (betaMode === undefined && betaEmails === undefined) return;
+  requireThat(profile === "boat" && delivery === true && !signInEmails &&
+    ["login", "billing", "full"].includes(betaMode) && typeof betaEmails === "string",
+    "Check the hosted beta settings.", 503);
+  const emails = betaEmails.split(",").map(value => address(value.trim()));
+  requireThat(new Set(emails).size === emails.length && emails.every(email => {
+    const [local, domain] = email.split("@");
+    return local.length <= 64 && domain.split(".").every(label => label.length <= 63 && !label.endsWith("-"));
+  }), "Use distinct beta addresses.", 503);
+  return emails;
+}
+
+export function onboarding(store, { mail, identitySecret, signInEmails }, auth, invites = signInEmails) {
   const digest = (...parts) => createHmac("sha256", identitySecret)
     .update(JSON.stringify(["split-onboarding", ...parts])).digest("hex");
 
@@ -112,7 +125,7 @@ export function onboarding(store, { mail, identitySecret, signInEmails }, auth) 
       Object.keys(data).every(key => allowed[action].includes(key)), "Check onboarding fields.");
     if (action === "workspace") return workspace(field(data.name, "workspace name"), member);
     const email = address(data.email);
-    if (signInEmails && !signInEmails.includes(email)) {
+    if (invites && !invites.includes(email)) {
       if (action === "start") return {};
       throw new Refusal(400, invalid);
     }

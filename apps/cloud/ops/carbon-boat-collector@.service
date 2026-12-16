@@ -1,0 +1,24 @@
+[Unit]
+Description=Collect a single Carbon Boat inventory
+
+[Service]
+User=carbon-collector
+WorkingDirectory=/opt/carbon/apps/cloud
+Environment=PATH=/opt/carbon/bin:/usr/bin:/bin
+Environment=HOME=/var/lib/carbon-collector
+EnvironmentFile=/etc/carbon/hosted.env
+StateDirectory=carbon-collector
+StateDirectoryMode=0700
+ExecStart=/usr/bin/env node ops/boat-collector.mjs
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=6s
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0

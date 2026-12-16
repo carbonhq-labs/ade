@@ -12,7 +12,8 @@ const exact = (values, keys) => Object.keys(values).length === keys.length && ke
   return typeof value === "string" && value.length && !value.includes("\0");
 });
 
-export async function environment({ ROLE, SHARED, BUILD, ROLE_ENV, MAIL_TOKEN, BOAT_CREDENTIAL }) {
+export async function environment({ ROLE, SHARED, BUILD, ROLE_ENV, MAIL_TOKEN, BOAT_CREDENTIAL,
+  INVITE_ONLY, DATABASE_TARGET, BETA_MODE, BETA_EMAILS }) {
   if (!Object.hasOwn(ports, ROLE) || !/^[a-f0-9]{64}$/.test(BUILD) || !SHARED ||
       !exact(SHARED, common) || SHARED.CARBON_SPLIT_PROFILE !== "boat" ||
       SHARED.CARBON_BOAT_DELIVERY !== "1" || !ROLE_ENV) return null;
@@ -32,6 +33,15 @@ export async function environment({ ROLE, SHARED, BUILD, ROLE_ENV, MAIL_TOKEN, B
       db.search !== "?sslmode=verify-full" || db.hash) return null;
   const port = worker ? "CARBON_BOAT_PREVIEW_PORT" : "CARBON_BOAT_LISTEN_PORT";
   const env = { ROLE, BUILD, ROLE_ENV: JSON.stringify({ ...SHARED, ...settings, [port]: ports[ROLE] }) };
+  if (INVITE_ONLY !== undefined || DATABASE_TARGET !== undefined || BETA_MODE !== undefined || BETA_EMAILS !== undefined) {
+    if (INVITE_ONLY !== true || !db.password || db.port || !/^\/[a-z][a-z0-9_]*$/.test(db.pathname) ||
+        DATABASE_TARGET !== db.hostname + db.pathname) return null;
+    if (ROLE === "boat-api") {
+      if (!["login", "billing", "full"].includes(BETA_MODE) || typeof BETA_EMAILS !== "string" ||
+          !BETA_EMAILS.trim() || BETA_EMAILS.includes("\0")) return null;
+      Object.assign(env, { BETA_MODE, BETA_EMAILS });
+    } else if (BETA_MODE !== undefined || BETA_EMAILS !== undefined) return null;
+  }
   if (worker) env.BOAT_CREDENTIAL = BOAT_CREDENTIAL;
   if (ROLE === "boat-api") env.MAIL_TOKEN = MAIL_TOKEN;
   const bytes = new TextEncoder();
@@ -102,12 +112,15 @@ export class RoleProcess {
   async fetch(request) {
     const url = new URL(request.url);
     if (url.protocol !== "https:" || request.headers.get("x-carbon-host") !== url.host) return unavailable();
+    if (this.bindings.ROLE === "boat-api" &&
+        request.headers.get("x-carbon-stage") !== (this.bindings.BETA_MODE ?? null)) return unavailable();
     const port = await this.ready();
     if (!port) return unavailable();
     url.protocol = "http:";
     url.host = "container";
     const forwarded = new Request(url, request);
     forwarded.headers.delete("host");
+    forwarded.headers.delete("x-carbon-stage");
     return port.fetch(forwarded, { redirect: "manual" });
   }
 }

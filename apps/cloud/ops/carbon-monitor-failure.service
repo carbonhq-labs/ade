@@ -1,0 +1,19 @@
+[Unit]
+Description=Page the independent route when a Carbon monitor tick fails
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+WorkingDirectory=/opt/carbon/apps/cloud
+Environment=PATH=/opt/carbon/bin:/usr/bin:/bin
+EnvironmentFile=/etc/carbon/roles/monitor-failure.env
+ExecStart=/usr/bin/env node ops/beta-monitor.mjs --failure
+TimeoutStartSec=6s
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0

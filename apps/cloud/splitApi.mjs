@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import { betterAuth } from "better-auth";
+import { APIError } from "better-auth/api";
 import { bearer } from "better-auth/plugins";
 import { toNodeHandler } from "better-auth/node";
 import { agents } from "./connections.mjs";
@@ -9,7 +10,7 @@ import { recordActivity } from "./settings.mjs";
 import { read } from "./service.mjs";
 import { deployment, signInConfig } from "./splitDeployment.mjs";
 import { taskApi } from "./taskApi.mjs";
-import { onboarding } from "./splitOnboarding.mjs";
+import { betaInvites, onboarding } from "./splitOnboarding.mjs";
 import { setupTicket } from "./splitSetup.mjs";
 import { workflowApi } from "./splitWorkflows.mjs";
 
@@ -18,6 +19,9 @@ const signInPaths = new Set(["/plans", "/onboarding/start", "/onboarding/finish"
 
 export async function hostedApi(config) {
   const hosted = config.profile === "boat";
+  const invites = betaInvites(config);
+  const limitedBeta = !!invites && config.betaMode !== "full";
+  const loginOnly = !!config.signInEmails || limitedBeta;
   requireThat(config.role === "api" && !config.driver && !config.workerSecret && !config.encryptionSecret,
     "Do not give the API worker credentials.", 503);
   const origins = ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", config.url];
@@ -28,9 +32,26 @@ export async function hostedApi(config) {
   }
   const app = await deployment(config);
   const { store, billing, verified } = app;
-  const auth = betterAuth({ ...signInConfig(store, config), trustedOrigins: origins, plugins: [bearer({ requireSignature: true })] });
+  const authOptions = signInConfig(store, config);
+  if (invites) {
+    async function invited(member) {
+      const user = await store.one(`SELECT email FROM "user" WHERE id=?`, member);
+      return invites.includes(user?.email?.toLowerCase());
+    }
+    authOptions.databaseHooks = { session: { create: { async before(session) {
+      if (!await invited(session.userId)) {
+        throw new APIError("UNAUTHORIZED", { code: "INVALID_EMAIL_OR_PASSWORD", message: "Invalid email or password" });
+      }
+    } } } };
+    const verify = app.verify;
+    app.verify = async (workspace, member) => {
+      requireThat(await invited(member), "Account unavailable.", 403);
+      return verify(workspace, member);
+    };
+  }
+  const auth = betterAuth({ ...authOptions, trustedOrigins: origins, plugins: [bearer({ requireSignature: true })] });
   const handleAuth = toNodeHandler(auth);
-  const enroll = onboarding(store, config, auth);
+  const enroll = onboarding(store, config, auth, invites);
   const stopRefresh = config.polar.api && config.polar.secret ? billing.startRefresh() : null;
   const models = {
     async versions(member) {
@@ -39,20 +60,21 @@ export async function hostedApi(config) {
     },
   };
   const { access } = machines(store, { disabled: true }, models, {}, { authSecret: config.identitySecret });
-  const enrollment = { enrollment: !!config.mail, checkout: !!app.checkout };
-  const catalog = { apiAccess: !config.signInEmails, compute: false, local: !hosted, demo: false, providers: [],
-    ...hosted ? { hosted: { ...enrollment, setup: !config.signInEmails } } : { sandbox: enrollment },
-    agents: { claude_code: agents.claude_code }, plans, sizes };
+  const enrollment = { enrollment: !!config.mail, checkout: !loginOnly && !!app.checkout };
+  const catalog = { apiAccess: !loginOnly, compute: false, local: !hosted, demo: false, providers: [],
+    ...hosted ? { hosted: { ...enrollment, setup: !loginOnly } } : { sandbox: enrollment },
+    ...limitedBeta ? { agents: {}, plans: [], sizes: [] } : { agents: { claude_code: agents.claude_code }, plans, sizes } };
   async function availableSizes() {
+    if (limitedBeta) return [];
     if (!hosted) return sizes;
     const worker = await store.one("SELECT available_sizes FROM split_runtime WHERE id=1 AND expires>?", now());
     return sizes.map(s => ({ ...s, available: s.available !== false && !!worker?.available_sizes?.includes(s.id) }));
   }
   const api = taskApi(store, { access }, models, { ...catalog, availableSizes }, config.identitySecret, app);
-  const workflows = !config.signInEmails && app.workflowSecret && await workflowApi(app, models, catalog, config.url);
+  const workflows = !loginOnly && app.workflowSecret && await workflowApi(app, models, catalog, config.url);
   if (workflows) Object.assign(catalog, { workflows: true, automationEvents: config.automationEvents !== false, checkoutReviews: true });
   async function capabilities() {
-    if (config.signInEmails || !app.team) return catalog;
+    if (loginOnly || !app.team) return catalog;
     const active = await store.one("SELECT publishing FROM split_runtime WHERE id=1 AND expires>? AND available_sizes IS NOT NULL", now());
     return { ...catalog, delivery: true, publishing: !!active?.publishing, portPreviews: !!active };
   }
@@ -66,7 +88,7 @@ export async function hostedApi(config) {
     res.setHeader("X-Content-Type-Options", "nosniff");
     try {
       const path = req.url;
-      requireThat(!config.signInEmails || signInPaths.has(path), "Unknown route.", 404);
+      requireThat(!loginOnly || signInPaths.has(path), "Unknown route.", 404);
       const origin = req.headers.origin;
       if (origin) {
         requireThat(origins.includes(origin), "Unknown origin.", 403);
@@ -124,9 +146,16 @@ export async function hostedApi(config) {
       const session = await auth.api.getSession({ headers: new Headers({ authorization: req.headers.authorization ?? "" }) });
       requireThat(session?.user, "Sign in again.", 401);
       const { id, name, email } = session.user;
+      requireThat(!invites || invites.includes(email?.toLowerCase()), "Sign in again.", 401);
       await verified(id);
       if (action === "onboarding/workspace") return json(await enroll("workspace", await data(), id));
       if (action === "overview") {
+        if (limitedBeta) {
+          const owned = await store.all("SELECT id,name FROM workspaces WHERE owner=? ORDER BY rowid", id);
+          const workspaces = owned.map(w => ({ ...w, owner: true, admin: true, billing: false, plan: null, expires: null,
+            used: 0, reserved: 0, invites: [], members: [], sources: [], projects: [], machines: [] }));
+          return json({ ...catalog, privateTasks: false, user: { id, name, email }, workspaces, versions: {}, connections: [] });
+        }
         const workspaces = await store.overview(id);
         for (const [index, w] of workspaces.entries()) {
           if (!w.plan) continue;
@@ -143,7 +172,7 @@ export async function hostedApi(config) {
         }
         if (app.team) await app.team.overview(workspaces, id);
         const versions = await models.versions(id);
-        return json({ ...await capabilities(), sizes: await availableSizes(), privateTasks: !config.signInEmails && !!app.chats,
+        return json({ ...await capabilities(), sizes: await availableSizes(), privateTasks: !loginOnly && !!app.chats,
           user: { id, name, email }, workspaces, versions, connections: Object.keys(versions), providers: [] });
       }
       const body = await data(task || workflow ? 100 * 1024 : undefined);

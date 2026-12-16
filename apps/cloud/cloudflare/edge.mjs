@@ -1,4 +1,7 @@
 const signIn = "/api/auth/sign-in/email";
+const signOut = "/api/auth/sign-out";
+const loginPaths = new Set([signIn, signOut, "/plans", "/overview", "/onboarding/start",
+  "/onboarding/finish", "/onboarding/workspace"]);
 const auth = new Set([signIn, "/api/auth/sign-out", "/onboarding/start", "/onboarding/finish",
   "/onboarding/workspace", "/onboarding/setup"]);
 const actions = new Set(["/overview", "/checkout", "/portal", "/team/revoke", "/apiKeyCreate", "/apiKeyList", "/apiKeyRevoke"]);
@@ -34,6 +37,9 @@ function configured(env, ips) {
   const roles = [env.API, env.BILLING, env.SETUP, env.PREVIEW];
   const limits = [env.API_LIMIT, env.AUTH_LIMIT, env.PREVIEW_LIMIT];
   return typeof DEPLOYMENT === "string" && /^[a-z0-9][a-z0-9-]{2,44}$/.test(DEPLOYMENT) &&
+    (env.INVITE_ONLY === undefined && env.BETA_MODE === undefined ||
+      env.INVITE_ONLY === true && ["login", "billing", "full"].includes(env.BETA_MODE)) &&
+    env.BETA_EMAILS === undefined &&
     ACTIVATE === DEPLOYMENT && DEPLOYMENT !== "replace-me" &&
     API_ORIGIN === `https://${host}` && domain(host) && host.length <= 253 &&
     domain(PREVIEW_DOMAIN) && PREVIEW_DOMAIN.length <= 220 && site(host) !== site(PREVIEW_DOMAIN) &&
@@ -147,6 +153,8 @@ export default {
       const ip = incoming.get("cf-connecting-ip");
       const polar = !preview && path === "/polar" && method === "POST";
       if (!address(ip) || incoming.has("cf-worker") || ip === workerClient || (!polar && !ips.includes(ip))) return deny(403);
+      if (env.INVITE_ONLY && env.BETA_MODE !== "full" &&
+          (preview || !(loginPaths.has(path) || polar && env.BETA_MODE === "billing"))) return deny(404);
       const target = route(path, preview);
       if (!target) return deny(404);
       const { service } = target;
@@ -156,7 +164,8 @@ export default {
       if (target.method ? requested !== target.method : !previewMethods.has(method)) return deny(405);
       if (incoming.has("upgrade") || incoming.has("content-encoding")) return deny(415);
       const limiter = preview ? env.PREVIEW_LIMIT : auth.has(path) ? env.AUTH_LIMIT : env.API_LIMIT;
-      const { success } = await limiter.limit({ key: ip });
+      const bucket = !env.INVITE_ONLY ? ip : path === signOut ? `logout:${method}:${ip}` : options ? `options:${ip}` : ip;
+      const { success } = await limiter.limit({ key: bucket });
       if (success !== true) return deny(success === false ? 429 : 503);
 
       let headers;
@@ -177,6 +186,7 @@ export default {
         headers = select(incoming, polar ? ["content-type", ...webhook] : []);
       }
       headers.set("x-carbon-host", host);
+      if (service === "API" && env.INVITE_ONLY) headers.set("x-carbon-stage", env.BETA_MODE);
       const max = options || ["GET", "HEAD"].includes(method) ? 0 : target.max;
       const body = await upload(request, max);
       if (body instanceof Response) return body;

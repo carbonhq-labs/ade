@@ -1,0 +1,10 @@
+[Unit]
+Description=Private one-shot Boat inventory for the Carbon fleet monitor
+
+[Socket]
+ListenStream=/run/carbon-boat-collector.sock
+SocketUser=carbon-monitor
+SocketMode=0600
+Accept=yes
+MaxConnections=1
+RemoveOnStop=yes
