@@ -102,7 +102,9 @@ Only the isolated overview advertises `privateTasks`. The desktop uses the signe
 
 Carbon saves only the request and project IDs for recovery, scoped to the endpoint, user, workspace and destination. Reopen **Check task delivery** or the conversation to query `/desktop/receipt`. The worker can finish while the window is closed. An offline worker cannot reconcile overdue requests until it returns. Dismissing a receipt does not cancel work. Never send a replacement just because the response was lost.
 
-`/desktop/read` serves the most recent encrypted snapshot, not a direct guest connection. While a private task runs the worker samples the latest conversation page about every five seconds. It keeps up to 60 user, assistant or system messages and 128 Ki characters per machine. A stopped machine has only its last saved snapshot. No tool output, interactive approvals, machine controls or full history in this profile. The scoped API event stream remains metadata-only.
+`/desktop/read` serves the most recent encrypted snapshot, not a direct guest connection. The worker saves the transcript returned by a desktop reply in the same transaction as delivery acceptance. Before recording success for a create or reply, it reads the guest again to pick up any new answer. If that read fails, the last snapshot stands and the receipt still confirms delivery, not model completion.
+
+While a private task runs the worker also samples the latest conversation page about every five seconds. It keeps up to 60 user, assistant or system messages and 128 Ki characters per machine. A stopped machine has only its last saved snapshot. No tool output, interactive approvals, machine controls or full history in this profile. The scoped API event stream remains metadata-only.
 
 ### Checkout and portal
 

@@ -77,8 +77,9 @@ export function taskApi(store, fleet, models, catalog, authSecret, split) {
       async release(machine) {
         await run("DELETE FROM api_writes WHERE workspace=? AND member=? AND request=? AND machine=? AND accepted=0", ...request, machine);
       },
-      async accept(machine) {
-        await run("UPDATE api_writes SET accepted=1 WHERE workspace=? AND member=? AND request=? AND machine=?", ...request, machine);
+      async accept(m, chat) {
+        if (key.desktop && chat) await split.chats.save(m, chat);
+        await run("UPDATE api_writes SET accepted=1 WHERE workspace=? AND member=? AND request=? AND machine=?", ...request, m.id);
         await recordActivity(store, id ? "apiTaskReply" : "apiTaskCreate", member, { workspace: w.id });
       },
     };

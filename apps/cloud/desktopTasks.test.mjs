@@ -63,6 +63,7 @@ test("a desktop session dispatches private work, recovers receipts and loses acc
     assert.deepEqual(await post("desktop/create", task), created);
     const id = created.taskId;
     const read = () => post("desktop/read", { ...scope, id });
+    assert.equal((await read()).messages[0]?.text, task.prompt);
     async function conversation(count) {
       for (let i = 0; i < 30; i++) {
         await worker.maintain();
@@ -76,8 +77,28 @@ test("a desktop session dispatches private work, recovers receipts and loses acc
     const reply = { ...task, id, requestId: randomUUID(), prompt: "Summarize the result", delivery: "queue" };
     await post("desktop/reply", reply, 202);
     assert.equal((await receipt(reply.requestId)).workerOnline, true);
+    const guestChat = driver.chat;
+    let atAcceptance;
+    driver.chat = async (machine, prompt, ...args) => {
+      if (prompt) {
+        const sent = await guestChat(machine, prompt, ...args);
+        return { ...sent, messages: sent.messages.slice(0, 3), working: true };
+      }
+      atAcceptance = await read();
+      for (let i = 0; i < 30; i++) {
+        const chat = await guestChat(machine);
+        if (chat.messages.filter(m => m.role === "assistant").length === 2) return chat;
+        await wait(100);
+      }
+      assert.fail("Guest reply did not arrive");
+    };
     await worker.drain();
+    driver.chat = guestChat;
     assert.equal((await receipt(reply.requestId)).taskId, id);
+    assert(atAcceptance.messages.at(-1).text.includes(reply.prompt));
+    const delivered = await read();
+    assert.equal(delivered.messages.filter(m => m.text.includes(reply.prompt)).length, 1);
+    assert.equal(delivered.messages.filter(m => m.role === "assistant").length, 2);
     assert.equal((await post("desktop/reply", reply)).state, "succeeded");
     const messages = await conversation(2);
     assert.equal(messages.filter(m => m.text.includes(reply.prompt)).length, 1);

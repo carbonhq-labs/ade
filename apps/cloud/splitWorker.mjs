@@ -45,6 +45,16 @@ export async function privateWorker(config, driver) {
     const running = new Map();
     const failure = Promise.withResolvers();
     let closing, polling, maintaining, renewing;
+    function refreshChat(workspace, creator, id) {
+      return fleet.exclusive(id, async () => {
+        const m = await fleet.access(workspace, creator, id, true);
+        if (m.state !== "running" || m.deadline <= Date.now() / 1000 || m.kind !== "task" ||
+          m.audience !== "private" || !m.project) return;
+        const chat = await driver.chat(m);
+        await owner.guard();
+        await app.chats.save(m, chat);
+      });
+    }
     async function processClaim(claim) {
       let outcome;
       try {
@@ -52,6 +62,10 @@ export async function privateWorker(config, driver) {
         outcome = { status: result.deduped ? 200 : claim.job.action === "create" ? 201 : 202, taskId: result.taskId };
       } catch (error) {
         outcome = { status: error instanceof Refusal ? error.status : 503 };
+      }
+      if (claim.job.desktop && outcome.taskId) {
+        await refreshChat(claim.job.workspace, claim.job.member, outcome.taskId)
+          .catch(() => console.error("Could not refresh a desktop conversation"));
       }
       await owner.guard();
       await queue.finish(claim, outcome);
@@ -80,10 +94,7 @@ export async function privateWorker(config, driver) {
       if (app.chats) {
         const tasks = await store.all(`SELECT id,workspace,creator FROM machines WHERE state='running'
           AND kind='task' AND audience='private' AND project IS NOT NULL`);
-        const updates = await Promise.allSettled(tasks.map(async row => {
-          const m = await fleet.access(row.workspace, row.creator, row.id, true);
-          if (m.state === "running" && m.deadline > Date.now() / 1000) await app.chats.capture(m, driver);
-        }));
+        const updates = await Promise.allSettled(tasks.map(row => refreshChat(row.workspace, row.creator, row.id)));
         if (updates.some(result => result.status === "rejected")) console.error("Could not refresh a desktop conversation");
       }
     }

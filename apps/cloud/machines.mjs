@@ -294,7 +294,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
           if (initialPrompt) await lease.accepted(initialPrompt);
           await lease.touch(m.id);
           await activity?.begin(m, session, fresh, uid);
-          await api?.accept(m.id);
+          await api?.accept(m);
         });
         return { id: m.id };
       } catch (error) {
@@ -405,7 +405,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
           await workerGuard?.();
           await lease.accepted(record, result.queuedId);
           if (!beforeSend) await activity?.record(id, result.queuedId ? "queued" : "message", { actor: user.id });
-          await api?.accept(id);
+          await api?.accept(m, result);
         });
       } else {
         requireThat(action === "read", "Unknown operation.");
@@ -517,7 +517,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     for (const m of machines) await exclusive(m.id, () => stop(m, true));
   }
   return { act, sweep, testTask, finishTask, discardStopped, annotate: lease.annotate, jobEnabled, access, touch: lease.touch,
-    requireSettled,
+    requireSettled, exclusive,
     share: (w, uid, id, audience, users, changed) => withStableAccess(id, () => atomic(async () => {
       await store.access(w.id, uid, false, true);
       await requireSettled(id);
