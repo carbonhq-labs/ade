@@ -88,6 +88,7 @@ export async function buildContext(dir) {
   }
   for (const rule of files) {
     const source = rule.slice(1);
+    if (source === "carbon-build") continue;
     const target = join(context, source);
     await mkdir(dirname(target), { recursive: true });
     await copyFile(join(root, source), target);
