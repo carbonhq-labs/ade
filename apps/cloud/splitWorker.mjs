@@ -21,7 +21,7 @@ export async function privateWorker(config, driver) {
 export async function privateBoatWorker(config, transport) {
   requireThat(config.profile === "boat" && config.approveBoat === config.deployment && config.deployment,
     "Boat needs explicit approval for this deployment.", 503);
-  return runWorker(config, guard => privateTaskDriver(guard, transport, config.delivery));
+  return runWorker(config, guard => privateTaskDriver(guard, transport, config));
 }
 
 async function runWorker(config, connect) {

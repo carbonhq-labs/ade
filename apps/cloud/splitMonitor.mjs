@@ -1,6 +1,6 @@
 import { plans, requireThat, sizes } from "./plans.mjs";
 
-function compareInventory(inventory, deployment, at, machines, alert) {
+function compareInventory(inventory, deployment, at, machines, alert, delivery) {
   requireThat(inventory?.deployment === deployment && inventory.complete === true &&
     Number.isSafeInteger(inventory.capturedAt) && inventory.capturedAt <= at && at - inventory.capturedAt <= 120 &&
     Array.isArray(inventory.items), "Use a fresh, complete inventory for this deployment.");
@@ -14,7 +14,7 @@ function compareInventory(inventory, deployment, at, machines, alert) {
     seen.add(id);
     const m = byProvider.get(id) ?? byId.get(machine);
     if (!m || m.state === "deleted") alert("orphanProvider");
-    else if (m.provider !== id || (machine && m.id !== machine)) alert("providerMismatch");
+    else if (m.provider !== id || ((delivery || machine) && m.id !== machine)) alert("providerMismatch");
     else if (state === "unknown" || (state === "running" && m.state === "stopped") ||
       (state === "stopped" && m.state === "running")) alert("providerState");
   }
@@ -114,7 +114,7 @@ export async function fleetReport(store, deployment, inventory, delivery = false
       const limit = plans.find(p => p.id === plan);
       if (!limit || Number(reserved) > limit.minutes * 60) alert("overBudget");
     }
-    if (inventory !== undefined) compareInventory(inventory, deployment, at, machines, alert);
+    if (inventory !== undefined) compareInventory(inventory, deployment, at, machines, alert, delivery);
     else if (delivery || providers.size) alert("missingInventory");
     return { at, workerOnline, heartbeat, activeMachines, queue, inventoryChecked: inventory !== undefined, alerts };
   });

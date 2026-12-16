@@ -24,9 +24,9 @@ async function fixture(t) {
   const key = secret();
   const credential = () => key;
   const server = createServer(socket => socket.end());
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(() => server.close());
+  let port;
+  const stopServer = () => new Promise(resolve => server.close(resolve));
+  t.after(stopServer);
   mkdirSync(join(env.HOME, ".carbon"));
   writeFileSync(join(env.HOME, ".carbon/serve-token"), "a".repeat(64));
   mkdirSync(join(env.HOME, ".local/bin"), { recursive: true });
@@ -34,7 +34,7 @@ async function fixture(t) {
     test "$ANTHROPIC_AUTH_TOKEN" = "$(cat "$HOME/.carbon-gateway")" && test "$*" = "--port 7317"`, { mode: 0o700 });
   const calls = [];
   const tunnels = [];
-  const state = { warm: true };
+  const state = {};
   function tunnel(vm, remote, local, reverse) {
     assert.equal(vm, "bx_test");
     assert.equal(remote, reverse ? 7412 : 7317);
@@ -59,11 +59,13 @@ async function fixture(t) {
     if (args.includes("--detach")) {
       const [bin, ...argv] = args.slice(args.indexOf("--") + 1);
       await promisify(execFile)(bin, argv, { env });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      port = server.address().port;
     } else if (args.includes(probeServer) || args.includes(checkGateway)) {
       if (args.includes(probeServer) && state.noProbe) return JSON.stringify({ stdout: "" });
       if (state.badGateway) return JSON.stringify({ stdout: "a".repeat(64) + " stale" });
-      const script = args.at(-1).replace("7412", new URL(state.base).port)
-        .replace("7317", !state.warm && args.includes(probeServer) ? "0" : String(server.address().port));
+      const script = args.at(-1).replace("7412", new URL(state.base).port).replace("7317", String(port));
       return JSON.stringify(await promisify(execFile)("python3", ["-c", script], { env, timeout: 3000 }));
     } else if (args.some(arg => arg.includes("git remote"))) {
       const response = await fetch(state.base + "/repo.git/git-upload-pack", {
@@ -93,7 +95,7 @@ async function fixture(t) {
     await response.text();
     return response.status;
   };
-  return { driver, m, calls, tunnels, state, start, credential, post };
+  return { driver, m, calls, tunnels, state, start, stopServer, credential, post };
 }
 
 test("extend sets the remaining TTL from now and only a successful extension moves the proxy deadline", async t => {
@@ -164,9 +166,9 @@ test("warm resume and reconnect reuse the session and verify new tunnels without
 });
 
 test("cold resume starts Carbon once but never repeats installation or the initial task", async t => {
-  const { driver, m, calls, start, state } = await fixture(t);
+  const { driver, m, calls, start, stopServer, state } = await fixture(t);
   driver.forget(m.id);
-  state.warm = false;
+  await stopServer();
   calls.length = 0;
   assert.equal(await start(), m.session);
   assert.equal(calls.filter(args => args.includes("--detach")).length, 1);
@@ -205,6 +207,20 @@ test("only the provider state confirms expiry, including Boat's archived spellin
 
 test("detached jobs run in the right directory with bounded output, a hard timeout and an opaque process handle", async t => {
   const env = sandbox(t);
+  if (spawnSync("sh", ["-c", "command -v timeout"], { env }).status !== 0) {
+    writeFileSync(join(env.HOME, "timeout"), `#!/usr/bin/env python3
+import os, signal, subprocess, sys
+assert sys.argv[1:3] == ["-s", "KILL"]
+child = subprocess.Popen(sys.argv[4:], start_new_session=True)
+try:
+    sys.exit(child.wait(timeout=int(sys.argv[3])))
+except subprocess.TimeoutExpired:
+    os.killpg(child.pid, signal.SIGKILL)
+    child.wait()
+    sys.exit(137)
+`, { mode: 0o700 });
+    env.PATH = env.HOME + ":" + env.PATH;
+  }
   const m = { provider: "bx_test", project: "project", gatewayToken: secret() };
   let status;
   const driver = boatDriver(undefined, async (op, vm, ...args) => {

@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { proxy } from "./proxy.mjs";
 import { reviewCheckout } from "./reviewCheckout.mjs";
 import { boatSetup } from "./boatSetup.mjs";
+import { guestPath } from "./boatGuestFixture.mjs";
 
 export async function reviewFixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "carbon-review-"));
@@ -95,11 +96,12 @@ export async function reviewFixture(t) {
   }
   async function prepare(m) {
     let port;
+    const env = { HOME: home, PATH: guestPath(dir) };
     const guest = a => a.replaceAll("127.0.0.1:7412", `127.0.0.1:${port}`).replaceAll("/tmp/carbon-", `${home}/carbon-`);
     const boat = async (op, vm, ...args) => {
       assert.equal(op, "exec");
       const [bin, ...argv] = args.slice(args.indexOf("--") + 1);
-      const { stdout } = await promisify(execFile)(bin, argv.map(guest), { env: { HOME: home, PATH: process.env.PATH } });
+      const { stdout } = await promisify(execFile)(bin, argv.map(guest), { env });
       return args.includes("--json") ? JSON.stringify({ stdout }) : stdout;
     };
     const setup = boatSetup(boat, "bx_guest", m, {

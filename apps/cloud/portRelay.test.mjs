@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
 import { createServer, request } from "node:http";
 import { createServer as tcpServer } from "node:net";
+import { finished } from "node:stream/promises";
 import test from "node:test";
 import { Refusal } from "./plans.mjs";
 import { portRelay, relay } from "./portRelay.mjs";
@@ -20,6 +21,10 @@ async function preview(t, handler, authorize = async () => {}) {
     try { await relay(req, res, local, authorize); }
     catch (error) {
       assert(error instanceof Refusal);
+      if (error.status === 413 && req.headers.connection === "close") {
+        req.resume();
+        await finished(req);
+      }
       res.writeHead(error.status).end(error.message);
     }
   });
@@ -133,6 +138,11 @@ test("bounded uploads and responses include chunked bodies, early closes and upg
     res.end("!");
   });
   const body = Buffer.alloc(1024 * 1024 + 1);
+  const early = await get("/", {
+    method: "POST", headers: { "content-length": String(body.length), connection: "keep-alive" },
+  });
+  assert.equal(early.status, 413);
+  assert.equal(early.headers.connection, "close");
   assert.equal((await get("/", { method: "POST", body })).status, 413);
   assert.equal((await get("/", { method: "POST", headers: { "transfer-encoding": "chunked" }, body })).status, 413);
   assert.equal((await get("/", { headers: { "content-length": "1" }, body: "x" })).status, 400);
