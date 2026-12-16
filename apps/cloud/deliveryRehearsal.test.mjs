@@ -52,7 +52,7 @@ async function machine(github) {
       const session = await guest.start(m, null, deadline, null, save);
       app = createServer((req, res) => {
         assert(!req.headers.authorization && !req.headers.cookie);
-        const label = execFileSync(process.execPath, ["-p", "require('./label.cjs')(2)"], { cwd: github.project });
+        const label = execFileSync(process.execPath, ["-p", "require('./label.cjs')(2)"], { cwd: github.project, env: {} });
         res.end(label);
       });
       await listen(app);
@@ -82,7 +82,7 @@ async function machine(github) {
     async testTask(m, command) {
       assert.equal(command, "node check.cjs");
       counts.tests++;
-      execFileSync(process.execPath, ["check.cjs"], { cwd: github.project });
+      execFileSync(process.execPath, ["check.cjs"], { cwd: github.project, env: {} });
       return true;
     },
   };
@@ -167,10 +167,11 @@ async function rehearsal(t, github) {
   return { owner, teammate, project, failed, restart, open, browse, counts: driver.counts, get app() { return app; } };
 }
 
-async function turn(who, id, answer) {
+async function turn(who, id, answer, repair = false) {
   for (let i = 0; i < 100; i++) {
     const chat = await who("read", { id });
-    if (!chat.working && chat.messages.at(-1)?.role === "assistant" && answer.test(chat.messages.at(-1).text)) return chat;
+    if (!chat.working && chat.messages.at(-1)?.role === "assistant" && answer.test(chat.messages.at(-1).text) &&
+        (!repair || Object.keys(chat.outcomes).length)) return chat;
     await wait(50);
   }
   assert.fail("The guest did not finish the expected turn: " + answer);
@@ -207,7 +208,7 @@ test("private delivery: issue to preview, one PR, one CI repair across restart a
   await f.failed(pr.head, delivery);
   await f.failed(pr.head, delivery);
   await f.app.delivery.tick();
-  const repaired = await turn(owner, id, /Fixed plural labels/);
+  const repaired = await turn(owner, id, /Fixed plural labels/, true);
   assert.equal(Object.keys(repaired.outcomes).length, 1);
   assert.equal((await f.app.store.all("SELECT id FROM github_receipts")).length, 1);
   assert.equal(state.pushes.length, 1);

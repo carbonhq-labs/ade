@@ -38,7 +38,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
-function fixture() {
+function fixture(openOnly = false) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   root = createRoot(document.body.appendChild(document.createElement("div")));
   const calls: [string, Record<string, unknown>][] = [];
@@ -48,7 +48,7 @@ function fixture() {
     if (action === "read") return Response.json({ messages: [{ role: "output", text: "8 tests passed" }], tasks: [], working: true });
     const data = JSON.parse(String(init.body));
     calls.push([action, data]);
-    if (action === "deliveryDiff") return Response.json({ ...view, change: { digest: "snapshot", files: ["a.ts"], diff: "+new line" } });
+    if (action === "deliveryDiff") return Response.json({ ...view, change: { digest: "snapshot", files: ["a.ts"], diff: "+new line", openOnly } });
     if (action === "deliveryHold") Object.assign(view, { hold: data.hold, auto: false });
     if (action === "deliveryPublish") Object.assign(view, published, { draft: data.draft, auto: data.auto });
     if (action === "deliveryMerge") Object.assign(view, { state: "merged" });
@@ -149,6 +149,24 @@ it("requires a reviewed snapshot and explicit consent for automatic tests and pu
   await fill(dialog.querySelector("input")!, "Cover the edge case");
   await click("Push update");
   expect(calls.at(-1)).toEqual(["deliveryPublish", { ...scope, digest: "snapshot", head, title: "Cover the edge case", draft: false, auto: false }]);
+});
+
+it("asks to open a PR on the recovered commit without promising another push", async () => {
+  const { render, view, calls } = fixture(true);
+  Object.assign(view, { state: "unpublished", number: undefined, url: undefined });
+  await render();
+  await click("Pull request");
+  await click("Review changes");
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("+new line");
+  expect(dialog.textContent).toContain(head.slice(0, 8));
+  expect(dialog.textContent).not.toContain("to push");
+  expect(dialog.textContent).not.toContain("commit and push");
+  expect(button("Open draft PR")!.disabled).toBe(true);
+  await fill(dialog.querySelector("input")!, "Fix ordering");
+  expect(calls).toEqual([["deliveryStatus", scope], ["deliveryDiff", scope]]);
+  await click("Open draft PR");
+  expect(calls.at(-1)).toEqual(["deliveryPublish", { ...scope, digest: "snapshot", head, title: "Fix ordering", draft: true, auto: false }]);
 });
 
 it("lets the owner hold automatic pushes even when delivery status reports busy", async () => {

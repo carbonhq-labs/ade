@@ -1,7 +1,8 @@
 import { once } from "node:events";
+import { createPrivateKey } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { deployment } from "./splitDeployment.mjs";
-import { grantMonitor } from "./splitRoles.mjs";
+import { deployment, preflight } from "./splitDeployment.mjs";
+import { grantMonitor, login } from "./splitRoles.mjs";
 import { hostedApi } from "./splitApi.mjs";
 import { privateBoatWorker, privateWorker } from "./splitWorker.mjs";
 import { local } from "./local.mjs";
@@ -13,7 +14,8 @@ import { githubPublisher } from "./publicationGithub.mjs";
 
 process.umask(0o077);
 const env = process.env;
-const role = process.argv[2];
+const offline = process.argv[2] === "preflight";
+const role = process.argv[offline ? 3 : 2];
 const boat = env.CARBON_SPLIT_PROFILE === "boat";
 const hosted = boat && ["boat-api","boat-billing","boat-setup"].includes(role);
 const config = {
@@ -26,6 +28,50 @@ const config = {
   polar: { products: plans.map(p => "test-" + p.id) },
 };
 
+function hostedEnvironment() {
+  const shared = ["SPLIT_PROFILE","SPLIT_NAME","SPLIT_DATABASE_URL","SPLIT_URL","BOAT_PROOF_PUBLIC_KEY",
+    "BOAT_POLAR_ORGANIZATION","BOAT_WORKFLOWS","BOAT_DELIVERY","BOAT_PREVIEW_DOMAIN",
+    ...plans.map(p => `BOAT_${p.id.toUpperCase()}_PRODUCT`)];
+  const worker = ["DISPATCH_SECRET","WORKER_SECRET","ENCRYPTION_SECRET"];
+  const roles = {
+    migrate: [...worker, "IDENTITY_SECRET"], status: ["DISPATCH_SECRET"], "grant-monitor": ["DISPATCH_SECRET"],
+    monitor: ["SPLIT_INVENTORY"], "boat-check": worker,
+    "boat-api": ["DISPATCH_SECRET","IDENTITY_SECRET","BOAT_SENDMAIL"],
+    "boat-billing": ["BOAT_POLAR_TOKEN","BOAT_POLAR_WEBHOOK","BOAT_PROOF_PRIVATE_KEY"],
+    "boat-setup": ["ENCRYPTION_SECRET"],
+    "boat-worker": [...worker,"BOAT_PREVIEW_PORT","BOAT_APP_ID","BOAT_APP_SLUG","BOAT_APP_PRIVATE_KEY"],
+  };
+  if (!boat || !Object.hasOwn(roles, role) || env.CARBON_BOAT_DELIVERY !== "1" || !env.CARBON_BOAT_POLAR_ORGANIZATION) {
+    throw new Error("Use a hosted v7 role.");
+  }
+  const allowed = new Set([...shared, ...roles[role]].map(key => `CARBON_${key}`));
+  if (hosted) allowed.add("CARBON_BOAT_LISTEN_PORT");
+  if (!offline && hosted) allowed.add("CARBON_BOAT_HOSTED_APPROVE");
+  if (!offline && role === "boat-worker") {
+    allowed.add("CARBON_BOAT_APPROVE");
+    allowed.add("CARBON_BOAT_PUBLISH_APPROVE");
+  }
+  for (const key of Object.keys(env)) {
+    if (env[key] && !allowed.has(key) && /^(CARBON_|POLAR_|GITHUB_APP_|BETTER_AUTH_|DESKTOP_ORIGIN$|ANTHROPIC_API_KEY$|GITHUB_TOKEN$|GH_TOKEN$)/.test(key)) {
+      throw new Error("Use a clean role environment.");
+    }
+  }
+  const db = new URL(config.databaseUrl);
+  const socket = !db.hostname && db.searchParams.get("host")?.startsWith("/");
+  const user = decodeURIComponent(db.username) || db.searchParams.get("user");
+  if (!["postgres:","postgresql:"].includes(db.protocol) || !/^\/[^/]+$/.test(db.pathname) || db.pathname === "/postgres" ||
+      (!db.hostname && !socket) || (db.hostname && db.searchParams.has("host")) || db.searchParams.getAll("host").length > 1 ||
+      db.searchParams.getAll("user").length > 1 ||
+      (db.username && db.searchParams.has("user")) || (!["migrate","status"].includes(config.role) && user !== login(config.deployment, config.role))) {
+    throw new Error("Check the dedicated database and role.");
+  }
+  if (hosted || role === "boat-worker") {
+    const port = Number(hosted ? env.CARBON_BOAT_LISTEN_PORT : env.CARBON_BOAT_PREVIEW_PORT);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Check the loopback port.");
+    return port;
+  }
+}
+
 async function run() {
   if (env.BOAT_API_KEY || env.POLAR_ACCESS_TOKEN || env.POLAR_WEBHOOK_SECRET || env.PREVIEW_CODE || env.DATABASE_URL ||
       !["rehearsal","isolated","boat"].includes(config.profile)) throw new Error("Use a dedicated deployment.");
@@ -33,12 +79,18 @@ async function run() {
       env.CARBON_BOAT_PROOF_PRIVATE_KEY)) throw new Error("Keep live credentials on the private billing service.");
   if (env.CARBON_BOAT_SENDMAIL && (!hosted || role !== "boat-api")) throw new Error("Keep mail on the hosted API.");
   if (env.GITHUB_APP_PRIVATE_KEY || env.GITHUB_APP_ID || env.GITHUB_APP_SLUG) throw new Error("Use a separate publishing App.");
+  const port = offline || env.CARBON_BOAT_DELIVERY === "1" ? hostedEnvironment() : undefined;
   const publisher = { GITHUB_APP_ID: env.CARBON_BOAT_APP_ID, GITHUB_APP_SLUG: env.CARBON_BOAT_APP_SLUG,
     GITHUB_APP_PRIVATE_KEY: env.CARBON_BOAT_APP_PRIVATE_KEY };
   if (Object.values(publisher).some(Boolean) || env.CARBON_BOAT_PUBLISH_APPROVE) {
     if (!boat || role !== "boat-worker" || env.CARBON_BOAT_DELIVERY !== "1" ||
-        env.CARBON_BOAT_PUBLISH_APPROVE !== config.deployment || !Object.values(publisher).every(Boolean)) {
+        (!offline && env.CARBON_BOAT_PUBLISH_APPROVE !== config.deployment) || !Object.values(publisher).every(Boolean)) {
       throw new Error("Use a dedicated, approved publishing worker.");
+    }
+    const key = createPrivateKey(publisher.GITHUB_APP_PRIVATE_KEY.replaceAll("\\n", "\n"));
+    if (key.asymmetricKeyType !== "rsa" || key.asymmetricKeyDetails.modulusLength < 2048 ||
+        !/^[1-9]\d*$/.test(publisher.GITHUB_APP_ID) || !/^[a-z0-9][a-z0-9-]*$/.test(publisher.GITHUB_APP_SLUG)) {
+      throw new Error("Check the publishing App.");
     }
     config.publisher = githubPublisher(publisher);
     config.approvePublishing = env.CARBON_BOAT_PUBLISH_APPROVE;
@@ -83,6 +135,11 @@ async function run() {
   }
   if (role !== "billing" && (env.CARBON_SPLIT_SANDBOX_TOKEN || env.CARBON_SPLIT_SANDBOX_WEBHOOK || env.CARBON_PROOF_PRIVATE_KEY)) {
     throw new Error("Billing credentials on the wrong role.");
+  }
+  if (offline) {
+    const pins = preflight(config);
+    console.log(JSON.stringify({ role, version: 7, pins, port, publisherConfigured: !!config.publisher, offline: true }));
+    return;
   }
   let app;
   if (hosted || role === "api" || role === "billing") {

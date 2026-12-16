@@ -131,7 +131,8 @@ export function taskApi(store, fleet, models, catalog, authSecret, split) {
     const { key, w, member } = context;
     if (id) await target(context, id, true);
     const job = await split.queue.enqueue({ ...data, workspace: w.id, member, keyId: key.id,
-      expires: Math.min(w.expires, key.expires), action: id ? "reply" : "create", machine: id ?? null, desktop });
+      expires: Math.min(w.expires, key.expires, context.verifiedUntil ?? Infinity),
+      action: id ? "reply" : "create", machine: id ?? null, desktop });
     if (job.taskId) await target(context, job.taskId);
     return job;
   }

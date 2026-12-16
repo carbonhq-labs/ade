@@ -2,7 +2,7 @@ import { requireThat } from "./plans.mjs";
 import { hash } from "./store.mjs";
 
 const quote = value => `"${value.replaceAll('"', '""')}"`;
-const login = (name, role) => `carbon_${name.replaceAll("-", "_")}_${role}`;
+export const login = (name, role) => `carbon_${name.replaceAll("-", "_")}_${role}`;
 
 const common = {
   select: "cloud_mode split_manifest workspaces split_entitlements",
@@ -60,6 +60,15 @@ const monitor = { columns: { select: {
   usage: "id machine workspace period started end weight", workspaces: "id plan period expires",
   split_billing_retries: "due", split_entitlements: "verified",
 } } };
+
+function monitorPolicy(delivery) {
+  if (!delivery) return monitor;
+  const policy = structuredClone(monitor);
+  policy.columns.select.split_manifest += " preview_domain";
+  policy.columns.select.split_entitlements += " workspace";
+  policy.columns.select.task_delivery = "held due";
+  return policy;
+}
 
 const setup = {
   select: `${common.select} members projects provider_connections split_setup_tickets`,
@@ -119,7 +128,8 @@ function runtimePolicies(hosted, workflows, delivery) {
 
 export async function grantMonitor(store, deployment) {
   const { db } = await store.one("SELECT current_database() AS db");
-  await store.atomic(() => grantRole(store, db, login(deployment, "monitor"), monitor));
+  const { version } = await store.one("SELECT version FROM split_manifest WHERE id=1");
+  await store.atomic(() => grantRole(store, db, login(deployment, "monitor"), monitorPolicy(version === 7)));
 }
 
 async function policyDigest(store) {
@@ -194,7 +204,7 @@ export async function installRoles(store, deployment, hosted = false, workflows 
 }
 
 export async function verifyRole(store, { deployment, role, profile, organizationId, workflows, delivery }) {
-  const policy = role === "monitor" ? monitor : runtimePolicies(profile === "boat" && !!organizationId, workflows, delivery)[role];
+  const policy = role === "monitor" ? monitorPolicy(delivery) : runtimePolicies(profile === "boat" && !!organizationId, workflows, delivery)[role];
   const name = login(deployment, role);
   if (["migrate","status","erase"].includes(role)) {
     const db = await store.one(`SELECT 1 FROM pg_database WHERE datname=current_database() AND NOT datistemplate

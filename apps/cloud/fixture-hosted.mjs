@@ -38,12 +38,15 @@ export async function hostedFixture({ mail, manual = true, workflows = false, up
     await once(service.server, "listening");
     return `http://127.0.0.1:${service.server.address().port}`;
   }
+  async function stop() {
+    for (const service of services.splice(0).reverse()) {
+      service.server?.closeAllConnections();
+      await service.close();
+    }
+  }
   async function close() {
     try {
-      for (const service of services.reverse()) {
-        service.server?.closeAllConnections();
-        await service.close();
-      }
+      await stop();
       await admin.query(`DROP DATABASE IF EXISTS ${name}`);
       for (const role of roles) await admin.query(`DROP ROLE IF EXISTS ${role}`);
     } finally { await admin.end(); }
@@ -129,7 +132,7 @@ export async function hostedFixture({ mail, manual = true, workflows = false, up
           return JSON.stringify({ stdout });
         }
         if (delivery && args.at(-1) === "node check.cjs") {
-          execFileSync(process.execPath, ["check.cjs"], { cwd: delivery.projects.get(args[0]) });
+          execFileSync(process.execPath, ["check.cjs"], { cwd: delivery.projects.get(args[0]), env: {} });
           return JSON.stringify({ stdout: "passed" });
         }
       },
@@ -137,7 +140,7 @@ export async function hostedFixture({ mail, manual = true, workflows = false, up
         if (reverse) machines.get(vm).base = `http://127.0.0.1:${port}`;
         if (delivery && !reverse && remote === 3000) {
           const site = createServer((req, res) => {
-            const label = execFileSync(process.execPath, ["-p", "require('./label.cjs')(2)"], { cwd: delivery.projects.get(vm) });
+            const label = execFileSync(process.execPath, ["-p", "require('./label.cjs')(2)"], { cwd: delivery.projects.get(vm), env: {} });
             res.end(label);
           }).listen(port, "127.0.0.1");
           return { exitCode: null, kill() { site.close(); this.exitCode = 0; } };
@@ -177,6 +180,6 @@ export async function hostedFixture({ mail, manual = true, workflows = false, up
     }
     await restart();
     return { api, billing, setup, url, db, owner, get worker() { return worker; }, restart, github, launches, polar, transport,
-      apiConfig, setupConfig, billingConfig, close };
+      apiConfig, setupConfig, billingConfig, workerConfig, stop, close };
   } catch (error) { await close(); throw error; }
 }

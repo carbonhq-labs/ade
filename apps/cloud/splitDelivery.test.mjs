@@ -54,7 +54,7 @@ async function fixture(t) {
     },
     async stop() {},
     async changes() {
-      return { changes: [{ path: "file.txt", content: b64(state.content ?? "edit " + state.prompts.length), original: null }] };
+      return { changes: state.files ?? [{ path: "file.txt", content: b64(state.content ?? "edit " + state.prompts.length), original: null }] };
     },
     async chat(m, prompt) {
       if (prompt) {
@@ -83,15 +83,17 @@ async function fixture(t) {
       await guard();
       Object.assign(pr, { branch, head });
     },
-    async commit() {
+    async commit(branch, parent, title, edits) {
       await state.beforeCommit?.();
       await guard();
+      state.lastCommit = { parent, edits };
       pr.head = String(++state.pushes).repeat(40);
       return pr.head;
     },
     find: async () => state.opens ? 12 : null,
     async open(branch, base, title, draft) {
       await guard();
+      if (state.failOpen) throw new Error("PR not created");
       state.opens++;
       pr.draft = draft;
       if (state.lostResponse) throw new Error("Private provider error " + "x".repeat(2000));
@@ -195,6 +197,78 @@ test("a dropped PR response is inspected after restart, not replayed", async t =
   assert.equal(result.auto, false);
   assert.equal(f.state.opens, 1);
   assert.equal(f.state.pushes, 1);
+});
+
+for (const result of ["accepted", "absent", "retargeted"]) {
+  test(`an interrupted PR-only retry is reconciled without replay: ${result}`, async t => {
+    const f = await fixture(t);
+    f.state.failOpen = true;
+    await assert.rejects(f.publish(), { status: 502 });
+    f.restart();
+    await f.engine().runQueued(await f.due());
+    const parent = f.pr.head;
+    assert.equal((await f.call("deliveryDiff")).change.openOnly, true);
+    f.state.failOpen = result === "absent";
+    f.state.lostResponse = !f.state.failOpen;
+    await assert.rejects(f.publish(true), { status: 502 });
+    f.restart();
+    f.state.failOpen = false;
+    f.state.lostResponse = false;
+    if (result === "retargeted") f.pr.base = "other";
+    await f.engine().runQueued(await f.due());
+    const status = await f.call("deliveryStatus");
+    assert.equal(status.head, parent);
+    assert.equal(status.auto, false);
+    assert.equal(f.state.pushes, 1);
+    assert.equal(f.state.opens, result === "absent" ? 0 : 1);
+    if (result === "retargeted") {
+      assert.equal(status.hold, true);
+      assert.equal(status.number, undefined);
+    } else if (result === "accepted") {
+      assert.equal(status.number, 12);
+      assert.equal(status.state, "open");
+      const row = await f.db.one("SELECT pr,due FROM task_delivery WHERE machine=?", f.id);
+      assert.equal(row.pr, 12);
+      assert(row.due > 0);
+    } else {
+      assert.equal(status.state, "unpublished");
+      assert.equal((await f.call("deliveryDiff")).change.openOnly, true);
+      assert.equal((await f.publish()).number, 12);
+      assert.equal(f.state.pushes, 1);
+    }
+  });
+}
+
+test("after a push without a PR, review and commit the exact patch against the recovered head", async t => {
+  const f = await fixture(t);
+  f.state.failOpen = true;
+  await assert.rejects(f.publish(true), { status: 502 });
+  const parent = f.pr.head;
+  f.restart();
+  await f.engine().runQueued(await f.due());
+  f.state.failOpen = false;
+  const retry = await f.call("deliveryDiff");
+  assert.equal(retry.head, parent);
+  assert.equal(retry.change.openOnly, true);
+  assert.equal(retry.auto, false);
+  const added = { path: "other.txt", original: null, content: b64("replacement") };
+  f.state.files = [added];
+  const { head, change } = await f.call("deliveryDiff");
+  assert.equal(head, parent);
+  assert.deepEqual(change.files, ["file.txt", "other.txt"]);
+  assert.match(change.diff, /-edit 0/);
+  assert.match(change.diff, /\+replacement/);
+  const approval = { head, digest: change.digest, title: "Replace file", draft: true };
+  await assert.rejects(f.call("deliveryPublish", { ...approval, head: baseSha }), /Head changed/);
+  await assert.rejects(f.call("deliveryPublish", { ...approval, digest: retry.change.digest }), /Changes moved/);
+  assert.equal(f.state.pushes, 1);
+  assert.equal(f.state.opens, 0);
+  await f.call("deliveryPublish", approval);
+  assert.deepEqual(f.state.lastCommit, { parent, edits: [
+    { path: "file.txt", original: b64("edit 0"), content: null }, added,
+  ] });
+  assert.equal(f.state.pushes, 2);
+  assert.equal(f.state.opens, 1);
 });
 
 test("maintenance queues stable references; only fresh claimed work resumes, sends and tests twice", async t => {

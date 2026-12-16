@@ -366,6 +366,11 @@ test("holding after a lost push preserves the branch but requires fresh approval
   await f.call("deliveryPublish", { digest: change.digest, head, title: "Fix sum", draft: true }, 502);
   await f.call("deliveryHold", { hold: true });
   await f.call("deliveryHold", { hold: false });
+  const retry = await f.call("deliveryDiff");
+  assert.equal(retry.head, f.pr.head);
+  assert.equal(retry.change.openOnly, true);
+  assert.match(retry.change.diff, /\+module.exports = 3;/);
+  await f.call("deliveryPublish", { digest: change.digest, head: retry.head, title: "Fix sum", draft: true }, 409);
   assert.equal(f.state.opens, 0);
   assert.equal((await f.publish()).number, 7);
   assert.equal(f.state.pushes.length, 1);

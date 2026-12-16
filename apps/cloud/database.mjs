@@ -5,6 +5,7 @@ export function database(file, databaseUrl) {
   const postgres = !!databaseUrl;
   if (postgres) {
     const url = new URL(databaseUrl);
+    if (url.searchParams.getAll("host").length > 1) throw new Error("Choose a single database host.");
     const host = url.searchParams.get("host") ?? url.hostname;
     if (!host.startsWith("/") && !["localhost", "127.0.0.1", "[::1]"].includes(host)) {
       url.searchParams.set("sslmode", "verify-full");

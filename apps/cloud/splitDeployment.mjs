@@ -38,7 +38,7 @@ function binding(config, mode) {
     if (hosted) requireThat(polarId(config.organizationId), "Pin the live Polar organization.", 503);
     requireThat(role === "api" || !config.mail, "Keep verified email on the API.", 503);
     if (["api","billing","setup"].includes(role)) {
-      requireThat(hosted && config.approveHosted === deployment, "Hosted Boat admission is disabled.", 503);
+      requireThat(hosted, "Hosted Boat admission is disabled.", 503);
       if (role !== "setup") requireThat(config.billingUrl === url, "Pin the public billing origin.", 503);
       if (role === "api") requireThat(typeof config.mail === "function" && !encryptionSecret && !workerSecret,
         "Configure verified email without worker secrets.", 503);
@@ -134,12 +134,24 @@ async function verifyManifest(store, config, fingerprint, version) {
   return manifest.version;
 }
 
+export function preflight(config) {
+  requireThat(config.profile === "boat" && config.organizationId && config.delivery === true && !config.file,
+    "Use the hosted delivery profile.", 503);
+  checkPreviewDomain(config);
+  const fingerprint = binding(config, "split-boat");
+  splitBilling(null, config.polar, config.proofKeys, fingerprint);
+  return hash(JSON.stringify([fingerprint, config.previewDomain, 7]));
+}
+
 export async function deployment(config) {
   requireThat(config.delivery === undefined || typeof config.delivery === "boolean", "Invalid delivery profile.", 503);
   if (config.delivery) config = { ...config, workflows: true };
   const boat = config.profile === "boat";
   const isolated = config.profile === "isolated" || boat;
   const hosted = boat && !!config.organizationId;
+  if (boat && ["api","billing","setup"].includes(config.role)) {
+    requireThat(hosted && config.approveHosted === config.deployment, "Hosted Boat admission is disabled.", 503);
+  }
   requireThat(!config.workflows || hosted, "Queued workflows require hosted Boat.", 503);
   requireThat(!config.delivery || (hosted && config.workflows), "Delivery needs hosted workflows.", 503);
   if (config.delivery) checkPreviewDomain(config);
@@ -158,9 +170,10 @@ export async function deployment(config) {
     if (store.initializeSchema) await initialize(store, config, fingerprint, mode);
     requireThat((await store.one("SELECT mode FROM cloud_mode WHERE id=1"))?.mode === mode, "Wrong database profile.", 503);
     if (config.role === "monitor") {
-      const manifest = await store.one("SELECT version,binding FROM split_manifest WHERE id=1");
-      requireThat(manifest?.version === version && matches(manifest.binding, fingerprint), "Deployment configuration mismatch.", 503);
-      return { report: inventory => fleetReport(store, config.deployment, inventory), close: store.close };
+      const manifest = await store.one(`SELECT version,binding${config.delivery ? ",preview_domain" : ""} FROM split_manifest WHERE id=1`);
+      requireThat(manifest?.version === version && matches(manifest.binding, fingerprint) &&
+        (!config.delivery || manifest.preview_domain === config.previewDomain), "Deployment configuration mismatch.", 503);
+      return { report: inventory => fleetReport(store, config.deployment, inventory, config.delivery), close: store.close };
     }
     const installed = await verifyManifest(store, config, fingerprint, version);
     if (store.initializeSchema && installed !== version) {

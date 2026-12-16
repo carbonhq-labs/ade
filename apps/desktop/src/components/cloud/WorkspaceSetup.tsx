@@ -1,12 +1,57 @@
 import { useState } from "react";
 import { ArrowLeft, ArrowRight, CircleCheck, LoaderCircle, RefreshCw, Users } from "lucide-react";
+import { AlertDialog as Alert } from "radix-ui";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select-field";
-import { hasHostedDelivery, request, selectWorkspace } from "@/lib/workspaceCloud";
+import { hasHostedDelivery, request, selectWorkspace, type Workspace } from "@/lib/workspaceCloud";
 import Plans from "./Plans";
 import { NewWorkerTask } from "./WorkerComposer";
-import { useCloud } from "./useCloud";
+import { useCloud, type Run } from "./useCloud";
+
+function SuspendedHandoffs({ w, run, refresh }: { w: Workspace; run: Run; refresh: () => Promise<void> }) {
+  const [error, setError] = useState("");
+  const revoke = (id: string, grant: string) => run(async () => {
+    setError("");
+    try {
+      await request("team/revoke", { workspace: w.id, id, grant });
+    } catch {
+      setError("Couldn’t confirm revocation. Review the list before renewing.");
+    }
+    await refresh();
+  });
+  return <section className="settings-section mb-6 text-left text-ui">
+    <header>
+      <h2>Shared tasks</h2>
+      <p className="text-muted-foreground">Teammate access is suspended. It may return when you renew unless you revoke it.</p>
+    </header>
+    <div className="settings-card settings-rows">
+      {w.handoffs?.map(({ id, grant, email }) => <div key={id} className="flex items-center justify-between gap-3">
+        <div className="min-w-0 wrap-anywhere">
+          <p>{email}</p>
+          <p className="text-xs text-muted-foreground">Task <span className="select-all font-mono">{id}</span></p>
+        </div>
+        <AlertDialog key={grant}>
+          <Alert.Trigger asChild>
+            <Button variant="outline" size="sm" aria-label={`Revoke access for ${email} to task ${id}`}>Revoke</Button>
+          </Alert.Trigger>
+          <AlertDialogContent className="w-[94vw] wrap-anywhere motion-reduce:animate-none">
+            <AlertDialogTitle>Revoke task access?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {email} won’t regain access to task {id} when you renew {w.name}.
+            </AlertDialogDescription>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction destructive onClick={() => revoke(id, grant)}>Revoke access</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </div>)}
+    </div>
+    {error && <p role="alert" className="px-4 text-destructive">{error}</p>}
+  </section>;
+}
 
 export default function WorkspaceSetup({ onFree }: { onFree?: () => void }) {
   const { overview, w, plan, pending, busy, error, setError, setPending, run, refresh, checkout, portal, enterWorkspace } = useCloud(true);
@@ -138,7 +183,11 @@ export default function WorkspaceSetup({ onFree }: { onFree?: () => void }) {
       setPending("");
       setRoute("home");
     }}><ArrowLeft />Back</Button>}
-    <fieldset disabled={busy} className="min-w-0">{content()}</fieldset>
+    <fieldset disabled={busy} className="min-w-0">
+      {route === "home" && hasHostedDelivery(overview) && w?.owner && !w.plan && !!w.handoffs?.length &&
+        <SuspendedHandoffs key={w.id} w={w} run={run} refresh={refresh} />}
+      {content()}
+    </fieldset>
     {busy && <LoaderCircle aria-label="Working" className="mx-auto my-2 size-4 animate-spin" />}
     {error && <p role="alert" className="mt-3 text-destructive">{error}</p>}
   </>;
