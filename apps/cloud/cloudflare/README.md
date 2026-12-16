@@ -48,22 +48,47 @@ This builds five Workers and two image variants. For a bundle check without Dock
 - Preflight all nine roles offline with approvals absent. Supply the usual loopback ports 4719/4720/4721/4722 for API/billing/setup/worker. For API preflight use an absolute sendmail path; preflight does not call it. The container uses HTTPS delivery instead. Compare v7 digests, verify grants with `boat-check` after approved migration, test restore, and keep the independent monitor outside this failure domain.
 - Deploy the four private configs before the edge. Keep the deployment name stable. Use clean operator environments and a protected secret store. Never put secrets in Wrangler JSON, command arguments, build context, logs or the shared settings file. For each Worker use only that Worker's config with Wrangler's `secret put` on stdin. Updating a secret can roll a service; drain first.
 
+The generator sets `INVITE_ONLY: true` on all five Workers. Keep it in every rollout. On each private Worker, set the **separate** `DATABASE_TARGET` secret to the same direct primary hostname and database, `hostname/database` without scheme, credentials, port or query. Check it against the selected primary in Neon, not the URL supplied by that role. A preflight digest alone does not check the database target or login.
+
 Each private Worker takes a `ROLE_ENV` secret containing a JSON object of **strings**. Every object includes `CARBON_SPLIT_DATABASE_URL`. Add only the settings below. The controller supplies the shared variables and role port; do not repeat them. A missing `ROLE_ENV` cannot start a container.
 
 | Role | Additional keys inside `ROLE_ENV` | Separate Worker secret |
 | --- | --- | --- |
-| `boat-api` | `CARBON_IDENTITY_SECRET`, `CARBON_DISPATCH_SECRET` | `MAIL_TOKEN` for Resend, verified sender `verify@carbonhq.sh` |
+| `boat-api` | `CARBON_IDENTITY_SECRET`, `CARBON_DISPATCH_SECRET` | `MAIL_TOKEN` for Resend (sending only, verified sender `verify@carbonhq.sh`), `BETA_EMAILS`, `BETA_MODE` |
 | `boat-setup` | `CARBON_ENCRYPTION_SECRET` | None |
 | `boat-billing` | `CARBON_BOAT_POLAR_TOKEN`, `CARBON_BOAT_POLAR_WEBHOOK`, `CARBON_BOAT_PROOF_PRIVATE_KEY` | None |
 | `boat-worker` | `CARBON_DISPATCH_SECRET`, `CARBON_WORKER_SECRET`, `CARBON_ENCRYPTION_SECRET` | `BOAT_CREDENTIAL` dedicated to this fleet |
 
 For approved activation only, add `CARBON_BOAT_HOSTED_APPROVE` equal to the deployment name inside the API, setup and billing objects. The worker instead requires `CARBON_BOAT_APPROVE` equal to the deployment name. That secret starts the background controller on the next cron even if the edge is closed. Leave all GitHub App and publishing settings absent. A catalog-management token is not a runtime billing token.
 
+## Invite-only stages
+
+Keep `BETA_EMAILS` on the API only: a comma-separated list of distinct email addresses, not domains or patterns. Do not copy staging settings or credentials. Set `BETA_MODE` separately on the edge and API. Requests to the API fail closed on a stage mismatch. A change to the API secrets replaces the process; verify readiness after the old instance drains.
+
+| Mode | Admitted traffic |
+| --- | --- |
+| `login` | Native signup and verification, sign-in, sign-out, free workspace creation, owner overview and a limited catalog. Leave all three other services without role secrets. |
+| `billing` | Same plus signed Polar webhook delivery. Does not allow checkout or redirects. Requires separately approved billing service and refresh. |
+| `full` | Full private route set. Still requires the IP and account lists. Requires separate approval for purchases, compute and downstream access. |
+
+Keep the edge closed during transitions unless the billing receiver must stay active. After billing starts, roll back to `billing` rather than `login` to preserve cancellation delivery. An exact, freshly signed retry of a committed webhook receives 204 without reapplying it. A changed body, stale signature or failed verification does not qualify. Stage changes do not stop cron, revoke already issued grants or cancel paid subscriptions.
+
+### Removing an invite
+
+Removing an address blocks new API use but does not delete old credentials. In the sign-in phase, close ingress, drain every role, disable cron and monitoring, fence database clients and verify the backup. Remove the address from the API secret. Stay closed if no invitees remain.
+
+If signup never finished, there is no user ID to revoke. Keep that address off the list for at least ten minutes after draining, so any pending code expires before a new invitation.
+
+1. In the clean offline `migrate` environment, supply `CARBON_BETA_REVOKE_ACCOUNT` as the verified user's UUID. From `apps/cloud`, run `node ops/revoke-beta.mjs check`. Confirm the account, deployment and grant counts privately.
+2. Only for the approved write, set `CARBON_BETA_REVOKE_CONFIRM` to `REVOKE <deployment> <account-uuid>` and run `node ops/revoke-beta.mjs apply`. Unset the confirmation and run `check` again. Require zero remaining grants. Verify the new backup and invite policy before reopening.
+
+This preserves the user, password, workspace and audit history. It refuses deployments with downstream activity, sharing or billing. Never delete history to bypass a refusal. Once those features are enabled, reconcile external access and payments, stop work, revoke outstanding grants and follow [account removal](../HOSTED-ACCOUNT-REMOVAL.md) where applicable before reopening.
+
 ## Ingress and verification
 
 1. Only the edge gets custom hostnames. In Cloudflare configure a proxied API hostname and a proxied wildcard route for the dedicated preview site, with valid certificates on both. Protect unmatched preview requests from falling back to an origin. Do not point either at the collaboration Worker. Do not change the marketing apex. Reject ambiguous raw paths before normalization, bypass caching and disable request-body, path, query, authorization and cookie logging. Check the three generated rate-limit namespace IDs are unused in this account.
 2. Set edge secret `BETA_IPS` to comma-separated individual Cloudflare client IPs, not CIDRs. Use a trusted fixed outbound IP for the native client and checkout browser. This is an additional restriction, not authentication. Do not chain untrusted same-zone Workers ahead of this Worker. Set `ACTIVATE` to the deployment name only after private services are ready. The native build uses `VITE_CARBON_CLOUD_URL` equal to the API origin. Public automation webhook routes stay closed; manual and interval schedules remain available.
-3. Verify `/plans`, native signup, sign-out and denial from outside the allowlist. `/health` reports 503 until the worker holds its lease. Keep Polar products unpublished. Register a raw `2026-10` webhook at `/polar` only after separately approving the receiver and secret handoff; select `customer.state_changed` and `customer.deleted` only. Test rejection of unsigned, stale and replayed events. Require separate approval for a purchase or any Boat allocation.
-4. Before inviting users, verify real Cloudflare placement, cron continuity, Neon TLS, sender delivery, isolated preview cookies, authenticated Boat forwarding in both directions, loss of a container mid-claim, and recovery without duplicate dispatch or use. Repeat [monitoring and recovery](../HOSTED-READINESS.md) against the deployed services. Local tests cannot prove these provider behaviors.
+3. Verify `/plans`, native signup, sign-out and denial from outside the allowlist. `/health` is hidden until `full`, then reports 503 until the worker holds its lease. Keep Polar products unpublished. Register a raw `2026-10` webhook at `/polar` only after separately approving the receiver and secret handoff; select `customer.state_changed` and `customer.deleted` only. Test rejection of unsigned and stale events, plus exact redelivery. Require separate approval for a purchase or any Boat allocation.
+4. Before the private sign-in test, verify Cloudflare placement, Neon TLS and sender configuration. Check actual mail delivery with the approved testers. Before opening full access, also verify cron continuity, isolated preview cookies, authenticated Boat forwarding in both directions, loss of a container mid-claim, and recovery without duplicate dispatch or use. Repeat [monitoring and recovery](../HOSTED-READINESS.md) against the deployed services. Local tests cannot prove these provider behaviors.
 
 **Stop:** remove edge activation to close admission. This alone does not stop cron, Boat usage or Polar subscriptions. Pause schedules and reconcile pending deliveries. Fence and drain the worker, revoke its approval, verify lease expiry and check provider inventory and usage before replacement. Revoke billing separately, protect retries, and retain the manifest and backups. Never change the deployment name to bypass a failed takeover.

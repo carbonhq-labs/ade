@@ -74,6 +74,12 @@ export function configurations(shared, { context, build }) {
   return configs;
 }
 
+export function betaConfigurations(shared, image) {
+  const configs = configurations(shared, image);
+  for (const config of Object.values(configs)) config.vars.INVITE_ONLY = true;
+  return configs;
+}
+
 export async function buildContext(dir) {
   const root = fileURLToPath(new URL("../../../", import.meta.url));
   const rules = await readFile(new URL("image/Dockerfile.dockerignore", import.meta.url), "utf8");
@@ -104,7 +110,7 @@ if (import.meta.main) {
     const shared = parseEnv(await readFile(process.argv[2], "utf8"));
     const dir = fileURLToPath(new URL("../.wrangler/hosted/", import.meta.url));
     await mkdir(dir, { recursive: true, mode: 0o700 });
-    const configs = configurations(shared, await buildContext(dir));
+    const configs = betaConfigurations(shared, await buildContext(dir));
     for (const [role, config] of Object.entries(configs)) {
       await writeFile(join(dir, `${role}.json`), JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
     }

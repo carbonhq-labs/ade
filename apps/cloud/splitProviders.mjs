@@ -1,6 +1,8 @@
+import { isUtf8 } from "node:buffer";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { isAbsolute } from "node:path";
+import { DuplicateDelivery } from "./splitBilling.mjs";
 import { deployment } from "./splitDeployment.mjs";
 import { read } from "./service.mjs";
 import { Refusal, requireThat } from "./plans.mjs";
@@ -36,11 +38,8 @@ export function verificationMail(binary) {
   });
 }
 
-export async function billingService(config) {
-  requireThat(config.role === "billing", "Use the dedicated billing login.", 503);
-  const app = await deployment(config);
-  const stop = app.billing.startRefresh();
-  const server = createServer(async (req, res) => {
+export function billingServer(config, app) {
+  return createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -54,13 +53,25 @@ export async function billingService(config) {
         return await config.polar.demo(req, res, app.billing.webhook);
       }
       requireThat(req.method === "POST" && req.url === "/polar", "Unknown route.", 404);
-      await app.billing.webhook((await read(req)).toString("utf8"), req.headers);
+      const body = await read(req);
+      requireThat(isUtf8(body), "Invalid Polar delivery.");
+      await app.billing.webhook(body.toString("utf8"), req.headers);
       res.writeHead(204).end();
     } catch (error) {
+      if (config.profile === "boat" && config.delivery === true && error instanceof DuplicateDelivery && error.committed) {
+        return res.writeHead(204).end();
+      }
       res.writeHead(error instanceof Refusal ? error.status : 503, { "Content-Type": "text/plain; charset=utf-8" });
       res.end(req.method === "GET" ? "This billing link is unavailable. Return to Carbon and open a new link." : "");
     }
   });
+}
+
+export async function billingService(config) {
+  requireThat(config.role === "billing", "Use the dedicated billing login.", 503);
+  const app = await deployment(config);
+  const stop = app.billing.startRefresh();
+  const server = billingServer(config, app);
   async function close() {
     if (server.listening) await new Promise(resolve => server.close(resolve));
     await stop();

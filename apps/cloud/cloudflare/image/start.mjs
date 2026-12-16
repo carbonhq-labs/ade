@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
 const ports = { "boat-api": "4719", "boat-billing": "4720", "boat-setup": "4721", "boat-worker": "4722" };
 
-export function settings(image, { ROLE, ROLE_ENV, INSTANCE, BOAT_CREDENTIAL, MAIL_TOKEN }) {
+export function settings(image, { ROLE, ROLE_ENV, INSTANCE, BOAT_CREDENTIAL, MAIL_TOKEN, BETA_MODE, BETA_EMAILS }) {
   const env = JSON.parse(ROLE_ENV);
   const worker = ROLE === "boat-worker";
   if (!Object.hasOwn(ports, ROLE) || image !== (worker ? "worker" : "service") ||
@@ -10,6 +10,8 @@ export function settings(image, { ROLE, ROLE_ENV, INSTANCE, BOAT_CREDENTIAL, MAI
       !env || typeof env !== "object" || Array.isArray(env) ||
       Object.entries(env).some(([k, v]) => !/^CARBON_[A-Z0-9_]+$/.test(k) || typeof v !== "string" || !v || v.includes("\0")) ||
       env.CARBON_SPLIT_PROFILE !== "boat" || env.CARBON_BOAT_DELIVERY !== "1" || env.CARBON_BOAT_SENDMAIL ||
+      ((BETA_MODE !== undefined || BETA_EMAILS !== undefined) && (ROLE !== "boat-api" ||
+        !["login", "billing", "full"].includes(BETA_MODE) || typeof BETA_EMAILS !== "string" || !BETA_EMAILS.trim())) ||
       env[worker ? "CARBON_BOAT_PREVIEW_PORT" : "CARBON_BOAT_LISTEN_PORT"] !== ports[ROLE] ||
       (worker ? !/^[!-~]{20,}$/.test(BOAT_CREDENTIAL) : BOAT_CREDENTIAL !== undefined) ||
       (ROLE === "boat-api" ? !/^re_[\w-]{20,}$/.test(MAIL_TOKEN) : MAIL_TOKEN !== undefined)) {
@@ -66,7 +68,7 @@ async function start() {
   const build = readFileSync("/opt/carbon/carbon-build", "utf8");
   if (!/^[0-9a-f]{64}$/.test(build) || process.env.BUILD !== build) throw new Error("Stale image.");
   const env = settings(process.argv[2], process.env);
-  const { INSTANCE, MAIL_TOKEN, BOAT_CREDENTIAL } = process.env;
+  const { INSTANCE, MAIL_TOKEN, BOAT_CREDENTIAL, BETA_MODE, BETA_EMAILS } = process.env;
   for (const key of Object.keys(process.env)) delete process.env[key];
   Object.assign(process.env, env, { PATH: "/usr/local/bin:/usr/bin:/bin" });
   if (BOAT_CREDENTIAL) {
@@ -77,6 +79,8 @@ async function start() {
   }
   const { run } = await import("../../split.mjs");
   await run({
+    betaMode: BETA_MODE,
+    betaEmails: BETA_EMAILS,
     mail: MAIL_TOKEN ? sendmail(MAIL_TOKEN) : undefined,
     automationEvents: false,
     listen(server) {

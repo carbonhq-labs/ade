@@ -80,7 +80,10 @@ function hostedEnvironment() {
   }
 }
 
-export async function run({ mail, automationEvents = true, listen = (server, port) => server.listen(port, "127.0.0.1") } = {}) {
+export async function run({ mail, betaMode, betaEmails, automationEvents = true, listen = (server, port) => server.listen(port, "127.0.0.1") } = {}) {
+  if ((betaMode !== undefined || betaEmails !== undefined) && (role !== "boat-api" || signIn)) {
+    throw new Error("Keep beta access on the hosted API.");
+  }
   if (signIn && env.CARBON_BOAT_DELIVERY !== "1") throw new Error("Use the hosted v7 schema for sign-in staging.");
   if (!signIn && (env.CARBON_SIGNIN_EMAILS || env.CARBON_SIGNIN_APPROVE || env.CARBON_SIGNIN_RESEND_KEY)) throw new Error("Keep staging separate.");
   if (signIn && (env.RESEND_API_KEY || (env.CARBON_SIGNIN_RESEND_KEY && env.CARBON_BOAT_SENDMAIL))) {
@@ -165,7 +168,7 @@ export async function run({ mail, automationEvents = true, listen = (server, por
     const port = Number(hosted ? env.CARBON_BOAT_LISTEN_PORT : role === "api" ? new URL(config.url).port : env.CARBON_SPLIT_BILLING_PORT);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Choose a loopback port.");
     if (config.role === "setup") app = await setupService(config);
-    else app = config.role === "api" ? await hostedApi({ ...config, automationEvents }) : await billingService(config);
+    else app = config.role === "api" ? await hostedApi({ ...config, betaMode, betaEmails, automationEvents }) : await billingService(config);
     try { listen(app.server, port); await once(app.server, "listening"); }
     catch (error) { await app.close(); throw error; }
   } else if (boat && role === "boat-worker") {
