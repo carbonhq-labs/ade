@@ -25,14 +25,22 @@ function sandbox(t, change = {}) {
         assert.equal(body.prices[0].price_amount, 2000);
         product = { ...body, id: randomUUID(), organization_id: org, prices: [{ ...body.prices[0], id: randomUUID() }] };
         product.prices[0].product_id = product.id;
+        if (change.lostCreate === "product") throw new Error("Lost product response");
         return Response.json(product);
+      case "GET /v1/products/":
+        assert.equal(searchParams.get("query"), product.name);
+        return Response.json({ items: [product] });
       case "POST /v1/discounts/":
         assert.deepEqual(body.products, [product.id]);
         assert.equal(body.max_redemptions, 1);
         assert.equal(body.basis_points, 10000);
         assert.equal(body.duration, "forever");
         discount = { ...body, id: randomUUID(), organization_id: org, products: [product], ...change.discount };
+        if (change.lostCreate === "discount") throw new Error("Lost discount response");
         return Response.json(discount);
+      case "GET /v1/discounts/":
+        assert.equal(searchParams.get("query"), discount.name);
+        return Response.json({ items: [discount], pagination: { total_count: change.duplicate ? 2 : 1 } });
       case "POST /v1/checkouts/": {
         assert.deepEqual(body.products, [product.id]);
         assert.equal(body.discount_id, discount.id);
@@ -48,11 +56,12 @@ function sandbox(t, change = {}) {
         return Response.json(checkout);
       }
       case `GET /v1/checkouts/${checkout?.id}`:
+        if (calls.filter(c => c === key).length === 3) return Response.json({ ...checkout, ...change.syncCheckout });
         return Response.json(checkout);
       case `POST /v1/checkouts/client/${checkout?.client_secret}/confirm`:
         assert.deepEqual(Object.keys(body).sort(), ["customer_billing_address", "customer_email", "customer_name"]);
         assert.equal(body.customer_email, `delivered+${checkout.external_customer_id}@resend.dev`);
-        Object.assign(checkout, { status: "succeeded", customer_id: customer });
+        Object.assign(checkout, { status: "succeeded", customer_id: customer, ...change.complete });
         sub = { id: subscription, checkout_id: checkout.id, customer_id: customer, product_id: product.id,
           customer: { id: customer, external_id: checkout.external_customer_id, organization_id: org },
           discount, discount_id: discount.id, amount: 0, prices: product.prices, currency: "usd", recurring_interval: "month",
@@ -72,6 +81,12 @@ function sandbox(t, change = {}) {
           product_id: product.id, customer_id: customer, discount_id: discount.id, subtotal_amount: 2000, discount_amount: 2000,
           net_amount: 0, tax_amount: 0, total_amount: 0, due_amount: 0, ...change.invoice }] });
       case `GET /v1/customers/external/${checkout?.external_customer_id}/state`:
+        if (sub.status === "canceled" && change.stale) {
+          return Response.json({ ...sub.customer, active_subscriptions: [{ ...sub, status: "active", currency: null }] });
+        }
+        if (change.lag && calls.filter(c => c === key).length === 2) {
+          return Response.json({ ...sub.customer, active_subscriptions: [{ ...sub, status: "active", current_period_end: sub.current_period_start }] });
+        }
         return Response.json({ ...sub.customer, active_subscriptions: sub.status === "active" ? [{ ...sub, ...change.state }] : [] });
       case `DELETE /v1/subscriptions/${subscription}`:
         if (change.refused) return Response.json({}, { status: 403 });
@@ -144,6 +159,7 @@ for (const [reason, change] of Object.entries({
   "nonzero recurring amount": { subscription: { amount: 2000 } },
   "customer state mismatch": { state: { discount_id: null } },
   "missing renewal discount": { subscription: { discount_id: null } },
+  "discount removed during confirmation": { complete: { discount_id: null } },
   "lost confirmation response": { lost: true },
 })) {
   test(`revokes the matched subscription: ${reason}`, async t => {
@@ -165,3 +181,55 @@ test("a foreign subscription cannot be revoked by the drill", async t => {
   await assert.rejects(f.run(), /unresolved resources: subscription/);
   assert(!f.calls.some(c => c.startsWith("DELETE /v1/subscriptions/")));
 });
+
+for (const field of ["customer_id", "subscription_id"]) {
+  test(`cleanup refuses a subscription that contradicts the completed checkout's ${field}`, async t => {
+    const f = sandbox(t, { complete: { [field]: randomUUID() } });
+    await assert.rejects(f.run(), /subscription/i);
+    assert(!f.calls.some(c => c.startsWith("DELETE /v1/subscriptions/")));
+  });
+}
+
+test("the checkout must still match when Carbon syncs it", async t => {
+  const f = sandbox(t, { syncCheckout: { discount_id: null } });
+  await assert.rejects(f.run(), /checkout/i);
+  assert.equal(f.sub.status, "canceled");
+  assert(!f.messages.some(m => m.includes("Verified a single")));
+});
+
+test("a conflicting subscription at sync stops cleanup from revoking either one", async t => {
+  const f = sandbox(t, { syncCheckout: { subscription_id: randomUUID() } });
+  await assert.rejects(f.run(), /unresolved resources: subscription/);
+  assert(!f.calls.some(c => c.startsWith("DELETE /v1/subscriptions/")));
+});
+
+test("a malformed active subscription does not prove cancellation", async t => {
+  const f = sandbox(t, { stale: true });
+  await assert.rejects(f.run(), /customer terms/i);
+  assert(!f.messages.includes("Immediate cancellation removed access."));
+});
+
+test("an expired local plan does not prove removal from Polar customer state", async t => {
+  const f = sandbox(t, { lag: true });
+  await f.run();
+  assert.equal(f.calls.filter(c => c.endsWith("/state")).length, 3);
+});
+
+for (const kind of ["product", "discount"]) {
+  test(`a lost ${kind} creation response only recovers the resource for cleanup`, async t => {
+    const f = sandbox(t, { lostCreate: kind });
+    await assert.rejects(f.run());
+    assert.equal(f.calls.filter(c => c === `POST /v1/${kind}s/`).length, 1);
+    assert(!f.calls.includes("POST /v1/checkouts/"));
+    assert(f.calls.some(c => c.startsWith("PATCH /v1/products/")));
+    if (kind === "discount") assert(f.calls.some(c => c.startsWith("DELETE /v1/discounts/")));
+  });
+}
+
+for (const [label, change] of Object.entries({ ambiguous: { duplicate: true }, unrelated: { discount: { metadata: {} } } })) {
+  test(`a lost reply never deletes an ${label} discount`, async t => {
+    const f = sandbox(t, { lostCreate: "discount", ...change });
+    await assert.rejects(f.run(), /discount/i);
+    assert(!f.calls.some(c => c.startsWith("DELETE /v1/discounts/")));
+  });
+}
