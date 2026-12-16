@@ -29,8 +29,8 @@ export function describeTrigger(trigger: Trigger | undefined, interval: number) 
     label && `Label: ${label}`, contains && `Contains “${contains}”`].filter(Boolean).join(" · ");
 }
 
-export function TriggerFields({ external, trigger, change }: {
-  external: boolean; trigger: Trigger; change: (trigger: Trigger) => void;
+export function TriggerFields({ external, webhookOnly, trigger, change }: {
+  external: boolean; webhookOnly?: boolean; trigger: Trigger; change: (trigger: Trigger) => void;
 }) {
   const { type } = trigger;
   const github = type === "github";
@@ -50,7 +50,7 @@ export function TriggerFields({ external, trigger, change }: {
   return <>
     <label className="grid min-w-0 gap-1">Trigger
       <SelectField<Source> label="Trigger" value={type}
-        options={(Object.keys(sources) as Source[]).filter(value => external || value === "manual" || value === "interval")
+        options={(Object.keys(sources) as Source[]).filter(value => (external && (!webhookOnly || value === "webhook")) || value === "manual" || value === "interval")
           .map(value => ({ value, label: sources[value] }))}
         onChange={type => change(type === "github" ? { type, event: "push" } : { type })} />
     </label>

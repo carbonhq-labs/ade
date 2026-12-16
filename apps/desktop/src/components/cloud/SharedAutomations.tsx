@@ -3,13 +3,14 @@ import { useEffect, useRef, useState } from "react";
 import { cloudProviders, type CloudProvider } from "@/lib/cloudAccounts";
 import { providers as connections } from "./Connections";
 import { useSetupReview } from "./SetupReview";
+import { readWorkflow, usePrivateWorkflow } from "./PrivateWorkflow";
 import { cadence, describeTrigger, Endpoint, SlackSecret, TriggerFields, type Delivery, type Trigger } from "./AutomationTrigger";
 import { Cloud, Plus, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select-field";
-import { request, useCloudAccount, type Overview, type Provider, type Workspace } from "@/lib/workspaceCloud";
+import { isCloudConversation, request, useCloudAccount, type Overview, type Project, type Provider, type Workspace } from "@/lib/workspaceCloud";
 
 type Copy = { name: string; prompt: string };
 type Target = { atom: string | null; size: string; harness: string; provider: Provider };
@@ -25,7 +26,7 @@ function agentLabel(agent: string, provider: string) {
 }
 const time = (stamp: number) => new Date(stamp * 1000).toLocaleString();
 const simulated = (overview: Overview) => overview.local || overview.demo;
-const supportsControls = (overview: Overview) => "automationEvents" in overview && typeof overview.automationEvents === "boolean";
+const supportsControls = (overview: Overview) => !!overview.hosted || typeof overview.automationEvents === "boolean";
 const external = (overview: Overview) => "automationEvents" in overview && overview.automationEvents === true && !overview.local && !overview.preview;
 const fromEvent = (trigger?: Trigger) => !!trigger && trigger.type !== "manual" && trigger.type !== "interval";
 
@@ -43,17 +44,26 @@ export function SharedAutomations({ copy }: { copy?: Copy }) {
   </>;
 }
 
-function Schedules({ w, overview, copy }: { w: Workspace; overview: Overview; copy?: Copy }) {
+export function Schedules({ w, overview, copy }: { w: Workspace; overview: Overview; copy?: Copy }) {
   const me = overview.user.id;
+  const hosted = !!overview.hosted;
   const [creating, setCreating] = useState(!!copy);
   const [jobs, setJobs] = useState<Job[]>();
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState("");
   const [delivery, setDelivery] = useState<Delivery>();
   const runRequests = useRef(new Map<string, string>());
   const generation = useRef(0);
+  type Result = { endpoint?: string; signingSecret?: string };
+  const workflow = usePrivateWorkflow<Result>(overview, w.id, "automations", result => {
+    if (result?.endpoint && result.signingSecret) setDelivery({ endpoint: result.endpoint, signingSecret: result.signingSecret, trigger: { type: "webhook" } });
+    setCreating(false);
+    setDeleting("");
+    setRevision(n => n + 1);
+  });
+  const busy = saving || workflow.pending;
   const person = (id: string) => w.members.find(m => m.id === id)?.name ?? "Former member";
   useEffect(() => {
     if (busy || creating || delivery) return;
@@ -61,56 +71,65 @@ function Schedules({ w, overview, copy }: { w: Workspace; overview: Overview; co
     let timer: number;
     async function refresh() {
       try {
-        const list = await request<Job[]>("scheduleList", { workspace: w.id });
+        const list = hosted ? await readWorkflow<Job[]>(w.id, "scheduleList", {}, () => generation.current === current)
+          : await request<Job[]>("scheduleList", { workspace: w.id });
         if (generation.current === current) setJobs(list);
       } catch (e) {
         if (generation.current === current) setError(String(e));
       }
-      if (generation.current === current) timer = window.setTimeout(refresh, 5000);
+      if (!hosted && generation.current === current) timer = window.setTimeout(refresh, 5000);
     }
     void refresh();
     return () => { generation.current++; clearTimeout(timer); };
-  }, [busy, creating, delivery, w.id, revision]);
+  }, [busy, creating, delivery, w.id, revision, hosted]);
   async function act(action: string, values: object, trigger?: Trigger) {
     if (busy) return;
-    setBusy(true);
     setError("");
+    if (hosted) return workflow.send("schedule" + action, values);
+    setSaving(true);
     try {
-      const result = await request<{ endpoint?: string; signingSecret?: string }>("schedule" + action, { workspace: w.id, ...values });
+      const result = await request<Result>("schedule" + action, { workspace: w.id, ...values });
       if (result?.endpoint && trigger && fromEvent(trigger)) setDelivery({ endpoint: result.endpoint, signingSecret: result.signingSecret, trigger });
       if ("id" in values && typeof values.id === "string") runRequests.current.delete(values.id);
       setRevision(n => n + 1);
       setCreating(false);
       setDeleting("");
     } catch (e) { setError(String(e)); }
-    finally { setBusy(false); }
+    finally { setSaving(false); }
   }
   function run(id: string) {
+    if (hosted) return void act("Run", { id });
     const requestId = runRequests.current.get(id) ?? crypto.randomUUID();
     runRequests.current.set(id, requestId);
     void act("Run", { id, requestId });
   }
-  const locked = busy || !!delivery;
+  const locked = saving || !!delivery;
   return <DialogContent aria-describedby={undefined} dismissible={!locked} showClose={!locked}
-    className="max-h-[90dvh] w-[92vw] max-w-xl grid-cols-[minmax(0,1fr)] gap-3 overflow-auto text-ui">
+    className="max-h-[90dvh] w-[92vw] max-w-xl grid-cols-[minmax(0,1fr)] gap-3 overflow-auto text-ui motion-reduce:animate-none">
     {delivery ? <>
       <DialogTitle>Connect {delivery.trigger.type === "github" ? "GitHub" : delivery.trigger.type === "slack" ? "Slack" : "your webhook"}</DialogTitle>
       <Endpoint {...delivery} />
       <Button className="justify-self-end" onClick={() => setDelivery(undefined)}>Done</Button>
     </> : <>
     <div className="grid gap-1 pe-6">
-      <DialogTitle>{creating ? "New workspace automation" : "Workspace automations"}</DialogTitle>
-      <p className="text-muted-foreground">Everyone in {w.name} can see the instructions, trigger and run history.
-        {!supportsControls(overview) && !simulated(overview) && " Runs use the runner’s connection and workspace minutes."}</p>
+      <DialogTitle>{hosted ? creating ? "New automation" : "Automations" : creating ? "New workspace automation" : "Workspace automations"}</DialogTitle>
+      {hosted ? <p className="text-muted-foreground">Run on a private Boat machine in {w.name}. Anthropic bills your API key separately.</p> :
+        <p className="text-muted-foreground">Everyone in {w.name} can see the instructions, trigger and run history.
+          {!supportsControls(overview) && !simulated(overview) && " Runs use the runner’s connection and workspace minutes."}</p>}
     </div>
     <fieldset disabled={busy} aria-busy={busy} className="min-w-0">
       {creating ? <Editor w={w} overview={overview} copy={copy} cancel={() => { setError(""); setCreating(false); }}
         create={(values, trigger) => void act("Create", values, trigger)} /> : <>
-        <Button size="sm" onClick={() => { setError(""); setDeleting(""); setCreating(true); }}><Plus />New automation</Button>
-        {!jobs?.length && <p className="py-6 text-center text-muted-foreground">{jobs ? "No workspace automations yet." : "Loading…"}</p>}
+        <div className="flex items-center justify-between gap-2">
+          <Button size="sm" onClick={() => { setError(""); setDeleting(""); setCreating(true); }}><Plus />New automation</Button>
+          {hosted && <Button size="sm" variant="ghost" onClick={() => { setError(""); setRevision(n => n + 1); }}>Refresh</Button>}
+        </div>
+        {!jobs?.length && !error && <p className="py-6 text-center text-muted-foreground">{jobs ? "No workspace automations yet." : "Loading…"}</p>}
         {jobs?.map(job => {
           const runner = job.runner === me;
           const project = w.projects.find(p => p.id === job.project);
+          const atom = job.atom ? w.machines.find(m => m.id === job.atom) : undefined;
+          const size = overview.sizes.find(s => s.id === (atom ? atom.size : job.size));
           const manage = w.owner || runner || job.creator === me;
           const action = (name: string) => void act(name, { id: job.id });
           return <section key={job.id} className="mt-4 grid grid-cols-[minmax(0,1fr)] gap-2 border-t border-border pt-4 wrap-anywhere">
@@ -123,9 +142,10 @@ function Schedules({ w, overview, copy }: { w: Workspace; overview: Overview; co
             </div>
             <p className="max-h-32 select-text overflow-auto whitespace-pre-wrap">{job.prompt}</p>
             <div className="text-xs leading-5 text-muted-foreground">
-              <p>Created by {person(job.creator)} · Runs as {person(job.runner)}</p>
-              <p>{job.atom ? w.machines.find(m => m.id === job.atom)?.name ?? "Cloud Atom" : `New ${job.size} task · ${agentLabel(job.harness, job.provider)}`}</p>
-              {overview.projectSetup && !job.atom && job.project && <p>Project: {project?.name || project?.repo || "Unavailable"}
+              {hosted ? <p>Runs as {overview.user.name} · {size ? `${size.weight}× workspace minutes` : "Machine unavailable"}</p>
+                : <p>Created by {person(job.creator)} · Runs as {person(job.runner)}</p>}
+              <p>{job.atom ? atom?.name ?? "Cloud Atom" : `New ${job.size} task · ${agentLabel(job.harness, job.provider)}`}</p>
+              {(hosted || overview.projectSetup) && !job.atom && job.project && <p>Project: {project?.name || project?.repo || "Unavailable"}
                 {job.setupVersion != null && ` · Scheduled setup v${job.setupVersion}`}</p>}
               <p>Up to {job.cap} per day (UTC){job.concurrency && ` · ${job.concurrency === "skip" ? "Skip" : "Queue"} overlaps`}
                 {job.retries != null && ` · ${job.retries} ${job.retries === 1 ? "retry" : "retries"} before dispatch`}</p>
@@ -150,7 +170,8 @@ function Schedules({ w, overview, copy }: { w: Workspace; overview: Overview; co
         })}
       </>}
     </fieldset>
-    {busy && <p role="status" className="text-muted-foreground">Working…</p>}
+    {saving && <p role="status" className="text-muted-foreground">Working…</p>}
+    {workflow.notice}
     {error && <p role="alert" className="sticky bottom-0 rounded-lg bg-background p-2 text-destructive">{error}</p>}
     </>}
   </DialogContent>;
@@ -179,11 +200,12 @@ function useApproval(w: Workspace, overview: Overview, target: Target, trigger: 
   const provider = target.atom ? atom?.modelProvider : target.provider;
   const model = provider && overview.versions?.[provider];
   const github = overview.versions?.github;
-  const consent = size && model && provider ? { size: size.id, weight: size.weight, model, ...(github && { github }) } : undefined;
+  const consent = size && model && provider && (!overview.hosted || github) ? { size: size.id, weight: size.weight, model, ...(github && { github }) } : undefined;
   const permission = JSON.stringify([consent, target.atom, provider, atom?.harness ?? target.harness, trigger, scope]);
   if (!supportsControls(overview)) return { blocked: false, review: null, consent: undefined };
-  const unavailable = fromEvent(trigger) && !external(overview);
-  const review = unavailable ? <p role="alert">Event triggers require a private server.</p>
+  const unavailable = fromEvent(trigger) && (!external(overview) || (!!overview.hosted && trigger?.type !== "webhook"));
+  const review = unavailable ? <p role="alert">This event trigger is unavailable.</p>
+    : overview.hosted && !github ? <p role="alert">Connect GitHub in My account first.</p>
     : !size ? <p role="alert">This machine or size is unavailable.</p>
     : !consent || !provider ? <p role="alert">Connect {provider ? connections[provider]?.label ?? provider : "a model provider"} in Settings first.</p>
     : <div className="grid gap-2">
@@ -195,19 +217,30 @@ function useApproval(w: Workspace, overview: Overview, target: Target, trigger: 
           {github && " and GitHub"} {github ? "connections" : "connection"}.
           {!simulated(overview) && ` Runs use ${w.name}’s minutes at ${size.weight}×.`}
           {fromEvent(trigger) && " Event text may be untrusted."}
-          {fromEvent(trigger) && atom && " Anyone with access to this Atom, now or later, can read the event text."}</span>
+          {!overview.hosted && fromEvent(trigger) && atom && " Anyone with access to this Atom, now or later, can read the event text."}</span>
       </label>
     </div>;
   return { consent, review, blocked: unavailable || !consent || accepted !== permission };
 }
 
+function useScheduleSetup(w: Workspace, overview: Overview, project: Project | undefined, scope: string) {
+  const setup = useSetupReview(w, overview.hosted ? undefined : project, overview.user.id, scope);
+  if (!overview.hosted) return { ...setup, expectedBranch: setup.expectedSetup === 0 ? setup.repositories?.[0]?.branch : undefined };
+  if (!project || project.creator !== overview.user.id || project.audience !== "private") return {};
+  const expectedSetup = project.setupVersion ?? 0;
+  const expectedBranch = project.branch ?? "";
+  return { expectedSetup, expectedBranch, review: <p className="text-xs text-muted-foreground wrap-anywhere">
+    {project.repo} · {expectedBranch || "Default branch"} · Setup v{expectedSetup}. Uses this project’s setup and environment.
+  </p> };
+}
+
 function EnableSchedule({ w, job, overview, enable }: {
   w: Workspace; job: Job; overview: Overview; enable: (values: object) => void;
 }) {
-  const needsSetup = !job.atom && overview.projectSetup && job.project;
-  const project = needsSetup ? w.projects.find(p => !p.archived && p.id === job.project) : undefined;
-  const { review, expectedSetup, repositories } = useSetupReview(w, project, overview.user.id, job.id);
-  const expectedBranch = expectedSetup === 0 ? repositories?.[0]?.branch : undefined;
+  const needsSetup = !!overview.hosted || (!job.atom && overview.projectSetup && job.project);
+  const projectId = job.atom ? w.machines.find(m => m.id === job.atom)?.project : job.project;
+  const project = needsSetup ? w.projects.find(p => !p.archived && p.id === projectId) : undefined;
+  const { review, expectedSetup, expectedBranch } = useScheduleSetup(w, overview, project, job.id);
   const approval = useApproval(w, overview, job, job.trigger, { expectedSetup, expectedBranch, state: job.state, cap: job.cap });
   const blocked = (!!needsSetup && expectedSetup === undefined) || approval.blocked;
   return <form className="grid min-w-0 gap-2" onSubmit={event => {
@@ -228,10 +261,13 @@ function Editor({ w, overview, copy, create, cancel }: {
   w: Workspace; overview: Overview; copy?: Copy; create: (values: object, trigger?: Trigger) => void; cancel: () => void;
 }) {
   const [runner, setRunner] = useState(overview.user.id);
+  const hosted = !!overview.hosted;
+  const projects = w.projects.filter(p => !p.archived && (hosted ? p.creator === runner && p.audience === "private" :
+    p.creator !== overview.user.id || p.creator === runner || p.audience === "workspace" || (p.audience === "specific" && p.users.includes(runner))));
   const [atom, setAtom] = useState("");
-  const [project, setProject] = useState("");
+  const [project, setProject] = useState(hosted ? projects[0]?.id ?? "" : "");
   const [interval, setIntervalSeconds] = useState(86400);
-  const [trigger, setTrigger] = useState<Trigger>({ type: "interval" });
+  const [trigger, setTrigger] = useState<Trigger>({ type: hosted ? "manual" : "interval" });
   const [concurrency, setConcurrency] = useState<"queue" | "skip">("skip");
   const [retries, setRetries] = useState(0);
   const [cap, setCap] = useState("1");
@@ -241,17 +277,15 @@ function Editor({ w, overview, copy, create, cancel }: {
   const [size, setSize] = useState(overview.sizes.find(s => sizeAllowed(w, s))?.id ?? "");
   const agents = Object.entries(overview.agents).flatMap(([agent, providers]) =>
     providers.map(provider => ({ value: agent + "/" + provider, label: agentLabel(agent, provider) })));
-  const [agent, setAgent] = useState(agents.find(a => overview.connections.includes(a.value.split("/")[1] as Provider))?.value ?? agents[0]?.value);
-  const atoms = w.machines.filter(m => m.kind === "atom" && m.creator === runner);
+  const [agent, setAgent] = useState(hosted ? "claude_code/anthropic" : agents.find(a => overview.connections.includes(a.value.split("/")[1] as Provider))?.value ?? agents[0]?.value);
+  const atoms = w.machines.filter(m => m.kind === "atom" && m.creator === runner && (!hosted || isCloudConversation(m, overview)));
   const machine = atoms.find(m => m.id === atom);
   const [harness, provider] = agent.split("/");
   const target = { atom: atom || null, size: machine?.size ?? size, harness: machine?.harness ?? harness,
     provider: machine?.modelProvider ?? provider as Provider };
-  const projects = w.projects.filter(p => !p.archived && (p.creator !== overview.user.id || p.creator === runner ||
-    p.audience === "workspace" || (p.audience === "specific" && p.users.includes(runner))));
-  const needsSetup = !atom && overview.projectSetup && project;
-  const { review, expectedSetup, repositories } = useSetupReview(w, needsSetup ? projects.find(p => p.id === project) : undefined, overview.user.id, runner);
-  const expectedBranch = expectedSetup === 0 ? repositories?.[0]?.branch : undefined;
+  const needsSetup = hosted || (!atom && overview.projectSetup && project);
+  const projectId = atom ? machine?.project : project;
+  const { review, expectedSetup, expectedBranch } = useScheduleSetup(w, overview, needsSetup ? projects.find(p => p.id === projectId) : undefined, runner);
   const approval = useApproval(w, overview, target, trigger, { runner, project, expectedSetup, expectedBranch, cap, interval, concurrency, retries });
   const blocked = (!!needsSetup && expectedSetup === undefined) || (self && approval.blocked) || (!!atom && !machine)
     || (fromEvent(trigger) && !external(overview)) || (!modern && trigger.type !== "interval");
@@ -260,8 +294,9 @@ function Editor({ w, overview, copy, create, cancel }: {
     if (blocked) return;
     const { name, prompt, slackSecret } = Object.fromEntries(new FormData(event.currentTarget));
     const values = { name, prompt, runner, ...target, interval, cap: Number(cap),
-      ...(needsSetup && { project, expectedSetup, expectedBranch }), ...(modern && { trigger, concurrency, retries }),
+      ...(needsSetup && { ...(!atom && { project }), expectedSetup, expectedBranch }), ...(modern && { trigger, concurrency, retries }),
       ...(self && approval.consent && { consent: approval.consent }) };
+    if (hosted) return create(values, trigger);
     const key = JSON.stringify(values);
     if (last.current?.key !== key) last.current = { key, id: crypto.randomUUID() };
     create({ ...values, requestId: last.current.id, ...(self && slackSecret && { slackSecret }) }, self ? trigger : undefined);
@@ -274,7 +309,7 @@ function Editor({ w, overview, copy, create, cancel }: {
     </div>
     <div className="grid gap-2 border-y border-border py-3">
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-        {modern && <TriggerFields external={external(overview)} trigger={trigger} change={setTrigger} />}
+        {modern && <TriggerFields external={external(overview)} webhookOnly={hosted} trigger={trigger} change={setTrigger} />}
         {trigger.type === "interval" && <label className="grid min-w-0 gap-1 sm:col-span-2">Frequency
           <SelectField label="Frequency" options={cadence} onChange={setIntervalSeconds} value={interval} /></label>}
         {trigger.type === "manual" && <p className="self-end pb-2 text-muted-foreground sm:col-span-2">Only the runner can start a run.</p>}
@@ -299,32 +334,32 @@ function Editor({ w, overview, copy, create, cancel }: {
         {concurrency === "queue" && "Queue up to 32 runs and start them one at a time. "}
         {retries > 0 && "Retry only if a machine is unavailable before dispatch."}
       </p>}
-      {modern && !external(overview) && <p className="text-xs text-muted-foreground">GitHub, Slack and webhook triggers require a private server.</p>}
+      {modern && !hosted && !external(overview) && <p className="text-xs text-muted-foreground">GitHub, Slack and webhook triggers require a private server.</p>}
     </div>
     <div className="grid grid-cols-2 gap-2">
-      <label className="grid min-w-0 gap-1">Runner
+      {!hosted && <label className="grid min-w-0 gap-1">Runner
         <SelectField label="Runner" value={runner} onChange={id => { setRunner(id); setAtom(""); setProject(""); }}
           options={w.members.map(m => ({ value: m.id, label: m.name + " · " + m.email }))} />
-      </label>
+      </label>}
       <label className="grid min-w-0 gap-1">Run destination
-        <SelectField label="Run destination" value={atom} onChange={id => { setAtom(id); setProject(""); }} options={[
+        <SelectField label="Run destination" value={atom} onChange={id => { setAtom(id); setProject(hosted && !id ? projects[0]?.id ?? "" : ""); }} options={[
           { value: "", label: "New Cloud task per run" }, ...atoms.map(m => ({ value: m.id, label: m.name })),
         ]} />
       </label>
       {!atom && <>
-        <label className="grid min-w-0 gap-1">Agent and connection
+        {!hosted && <label className="grid min-w-0 gap-1">Agent and connection
           <SelectField label="Agent and connection" value={agent} options={agents} onChange={setAgent} />
-        </label>
+        </label>}
         <label className="grid min-w-0 gap-1">Machine size
           <SelectField label="Machine size" value={size} onChange={setSize}
             options={overview.sizes.filter(s => sizeAllowed(w, s)).map(s => ({ value: s.id, label: `${s.cpu} CPU · ${s.ram} GB${simulated(overview) ? "" : ` · ${s.weight}× minutes`}` }))} />
         </label>
       </>}
     </div>
-    {!atom && overview.projectSetup && <label className="grid gap-1">Project
+    {!atom && (hosted || overview.projectSetup) && <label className="grid gap-1">Project
       <SelectField label="Project" value={project} onChange={setProject}
-        options={[{ value: "", label: "No project" }, ...projects.map(p => ({ value: p.id, label: p.name || p.repo }))]} />
-      {project && <span className="text-xs text-muted-foreground">Each task uses this project’s setup and the runner’s environment.</span>}
+        options={[...(hosted ? [] : [{ value: "", label: "No project" }]), ...projects.map(p => ({ value: p.id, label: p.name || p.repo }))]} />
+      {!hosted && project && <span className="text-xs text-muted-foreground">Each task uses this project’s setup and the runner’s environment.</span>}
     </label>}
     {needsSetup && (review ?? <p role="alert">This project is unavailable.</p>)}
     {self ? approval.review : <p>The runner must review and accept before this automation starts.</p>}

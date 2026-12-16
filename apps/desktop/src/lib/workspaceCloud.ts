@@ -43,6 +43,7 @@ export type Catalog = {
   sandbox?: { enrollment: boolean; checkout: boolean };
   hosted?: { enrollment: boolean; checkout: boolean; setup: boolean };
   privateTasks?: boolean;
+  workflows?: boolean;
   apiAccess?: boolean;
   taskActivity?: boolean;
   artifacts?: boolean; artifactCapture?: boolean;
@@ -66,6 +67,14 @@ export type Workspace = {
   expires: number | null; used: number; reserved: number; members: (Person & { role?: string; joined?: number; email: string; owner: boolean })[]; projects: Project[]; machines: Machine[];
 };
 export type Overview = Catalog & { versions: Partial<Record<Provider, string>>; mac?: Provider[]; connections: Provider[]; user: Person; workspaces: Workspace[] };
+export function hasPrivateWorkflows(overview?: Overview) {
+  return !!overview?.hosted && overview.privateTasks === true && overview.workflows === true;
+}
+export function isCloudConversation(m: Machine, overview?: Overview) {
+  if (!overview?.privateTasks) return m.kind === "task";
+  return (m.kind === "task" || (hasPrivateWorkflows(overview) && m.kind === "atom")) &&
+    m.creator === overview.user.id && m.audience === "private" && !!m.project;
+}
 export function canPublish(catalog: Catalog) {
   return catalog.publishing === true && !catalog.preview && !catalog.local && !catalog.demo && catalog.compute !== false;
 }

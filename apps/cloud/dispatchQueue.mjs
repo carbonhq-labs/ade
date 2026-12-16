@@ -29,8 +29,15 @@ function receipt({ id, action, state, task, status, request }) {
   return { id, action, state, taskId: task, status, requestId: request };
 }
 
-function encode({ workspace, member, keyId, requestId, action, machine, prompt, delivery, expires, desktop, ...extra }) {
+function encode({ workspace, member, keyId, requestId, action, machine, prompt, delivery, expires, desktop, workflow, ...extra }) {
   for (const value of [workspace, member, keyId, requestId]) field(value, "dispatch identity");
+  if (["workflow","automation","review"].includes(action)) {
+    requireThat(workflow && typeof workflow === "object" && !Array.isArray(workflow) && !Object.keys(extra).length &&
+      [prompt, machine, delivery, desktop].every(v => v === undefined) && Number.isSafeInteger(expires),
+    "Invalid workflow request.");
+    return { workspace, member, keyId, requestId, action, workflow, expires };
+  }
+  requireThat(workflow === undefined, "Invalid dispatch request.");
   field(prompt, "prompt", 16000);
   requireThat(!Object.keys(extra).length && Number.isSafeInteger(expires) &&
     (action === "create" ? machine === null && delivery === undefined :
@@ -130,7 +137,7 @@ export function dispatchQueue(store, dispatchSecret, clock = now, accepted, admi
         position: position + 1, created: at, deadline: Math.min(at + waitLimit, expires) };
       await run("UPDATE dispatch_lock SET position=? WHERE id=1", row.position);
       const saved = await one(`INSERT INTO dispatch_jobs(id,workspace,member,issuer,request,action,digest,
-        position,created,deadline,payload${admissionOnly ? "" : ",state"}) VALUES(?,?,?,?,?,?,?,?,?,?,?${admissionOnly ? "" : ",'queued'"}) RETURNING *`,
+        position,created,deadline,payload) VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING *`,
         row.id, workspace, member, keyId, requestId, action, row.digest, row.position, at, row.deadline, seal(row, text));
       await audit(saved, at);
       return receipt(saved);
@@ -156,18 +163,20 @@ export function dispatchQueue(store, dispatchSecret, clock = now, accepted, admi
     return true;
   }
 
-  function claim(worker) {
+  function claim(worker, ready) {
     return transaction(async at => {
       field(worker, "worker", 256);
       const { count } = await one("SELECT COUNT(*) count FROM dispatch_jobs WHERE state='claimed'");
       if (Number(count) >= 4) return null;
+      let position = 0;
       for (;;) {
-        const row = await one(`SELECT * FROM dispatch_jobs j WHERE j.finished IS NULL AND j.state='queued' AND NOT EXISTS
+        const row = await one(`SELECT * FROM dispatch_jobs j WHERE j.position>? AND j.finished IS NULL AND j.state='queued' AND NOT EXISTS
           (SELECT 1 FROM dispatch_jobs active WHERE active.workspace=j.workspace AND active.state='claimed')
-          ORDER BY position LIMIT 1` + lock);
+          ORDER BY position LIMIT 1` + lock, position);
         if (!row) return null;
+        position = row.position;
         const job = await open(row, at);
-        if (!job) continue;
+        if (!job || (ready && !await ready(job))) continue;
         const lease = randomBytes(32).toString("base64url");
         row.attempts++;
         row.state = "claimed";

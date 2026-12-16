@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { deployment, acquireWorker } from "./splitDeployment.mjs";
 import { agents, connections } from "./connections.mjs";
 import { projectConfig } from "./projectConfig.mjs";
@@ -9,6 +10,7 @@ import { taskActivity } from "./taskActivity.mjs";
 import { taskApi } from "./taskApi.mjs";
 import { now, Refusal, requireThat, sizes } from "./plans.mjs";
 import { privateTaskDriver } from "./boat.mjs";
+import { workerWorkflows } from "./splitWorkflows.mjs";
 
 export async function privateWorker(config, driver) {
   requireThat(config.profile !== "boat" && driver?.simulated === true && driver.requiresModel && !driver.disabled,
@@ -34,12 +36,15 @@ async function runWorker(config, connect) {
     owner = await acquireWorker(store, hosted);
     driver = await connect(owner.guard);
     await owner.guard();
+    const dispatch = new AsyncLocalStorage();
     const guarded = {
       ...store,
       async access(workspace, member, ...options) {
         await owner.guard();
         const w = await store.access(workspace, member, ...options);
         const { verifiedUntil } = await app.verify(w, member);
+        const current = dispatch.getStore();
+        if (current?.claim) await queue.validate(current.claim);
         if (config.profile === "boat") w.verifiedUntil = verifiedUntil;
         return w;
       },
@@ -49,10 +54,16 @@ async function runWorker(config, connect) {
     const builds = setupBuilds(guarded, driver, recipe, false);
     const environment = environments(guarded, projectConfig(guarded, authSecret), recipe, builds, driver);
     const activity = taskActivity(guarded, driver, true);
-    const fleet = machines(guarded, driver, models, environment, { activity, authSecret, builds, workerGuard: owner.guard });
+    const pendingCompletion = config.workflows ? id => store.one(`SELECT 1 FROM schedule_runs WHERE machine=? AND finished IS NULL
+      UNION ALL SELECT 1 FROM review_rounds WHERE machine=? AND state IN ('Reviewing','Sending','Publishing')`, id, id) : undefined;
+    const fleet = machines(guarded, driver, models, environment, { activity, authSecret, builds, workerGuard: owner.guard,
+      pendingCompletion, workerCapacity: config.workflows ? owner.capacity : undefined });
     const catalog = { apiAccess: true, agents: driver.simulated ? { claude_code: agents.claude_code } : agents,
       sizes: driver.sizes ?? sizes, local: !!driver.simulated };
+    const workflows = config.workflows && await workerWorkflows(app, guarded, fleet, models,
+      { ...catalog, agents: { claude_code: agents.claude_code } }, config, driver.github, owner);
     const api = taskApi(store, fleet, models, catalog, authSecret, {
+      workflows: !!workflows,
       verify: app.verify, capacity: owner.capacity, chats: app.chats,
       async validate(claim) {
         await owner.guard();
@@ -65,16 +76,22 @@ async function runWorker(config, connect) {
     function refreshChat(workspace, creator, id) {
       return fleet.exclusive(id, async () => {
         const m = await fleet.access(workspace, creator, id, true);
-        if (m.state !== "running" || m.deadline <= Date.now() / 1000 || m.kind !== "task" ||
+        if (m.state !== "running" || m.deadline <= Date.now() / 1000 || !(m.kind === "task" || (workflows && m.kind === "atom")) ||
           m.audience !== "private" || !m.project) return;
         const chat = await driver.chat(m);
         await owner.guard();
         await app.chats.save(m, chat);
+        return chat;
       });
     }
     async function processClaim(claim) {
       let outcome;
       try {
+        if (workflows && claim.job.workflow) {
+          const current = { claim: claim.job.action === "workflow" ? null : claim };
+          try { return await dispatch.run(current, () => workflows.execute(claim)); }
+          finally { current.claim = null; }
+        }
         const result = await api.execute(claim);
         outcome = { status: result.deduped ? 200 : claim.job.action === "create" ? 201 : 202, taskId: result.taskId };
       } catch (error) {
@@ -90,7 +107,7 @@ async function runWorker(config, connect) {
     async function poll() {
       while (!closing && running.size < 4) {
         await owner.guard();
-        const claim = await queue.claim(owner.id);
+        const claim = await queue.claim(owner.id, workflows?.ready);
         if (!claim) break;
         const work = processClaim(claim).catch(() => console.error("Dispatch result unconfirmed", claim.id))
           .finally(() => running.delete(claim));
@@ -109,12 +126,17 @@ async function runWorker(config, connect) {
       await fleet.sweep(false, true);
       await owner.guard();
       await activity.tick();
+      const saved = new Map();
       if (app.chats) {
         const tasks = await store.all(`SELECT id,workspace,creator FROM machines WHERE state='running'
-          AND kind='task' AND audience='private' AND project IS NOT NULL`);
-        const updates = await Promise.allSettled(tasks.map(row => refreshChat(row.workspace, row.creator, row.id)));
+          AND kind IN ('task','atom') AND audience='private' AND project IS NOT NULL`);
+        const updates = await Promise.allSettled(tasks.map(async row => {
+          const chat = await refreshChat(row.workspace, row.creator, row.id);
+          if (chat) saved.set(row.id, chat);
+        }));
         if (updates.some(result => result.status === "rejected")) console.error("Could not refresh a desktop conversation");
       }
+      if (workflows) await workflows.maintain(saved);
     }
     const heartbeat = setInterval(() => {
       renewing ??= renew().catch(() => {
@@ -145,6 +167,7 @@ async function runWorker(config, connect) {
       await owner.guard();
       await fleet.sweep(!driver.reconnect);
       await owner.guard();
+      if (workflows) await workflows.recover();
       await activity.tick();
       if (hosted) {
         const ids = driver.sizes.filter(s => s.available).map(s => s.id);

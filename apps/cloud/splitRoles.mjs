@@ -70,11 +70,38 @@ const setup = {
   },
 };
 
-function runtimePolicies(hosted) {
+function runtimePolicies(hosted, workflows) {
   if (!hosted) return policies;
-  const api = { ...policies.api };
+  const { api, worker } = structuredClone(policies);
   for (const op of ["select","insert","delete"]) api[op] += " split_setup_tickets";
-  return { ...policies, api, setup };
+  if (workflows) {
+    api.select += " workflow_results schedule_projects schedule_approvals";
+    Object.assign(api.columns.select, {
+      schedules: "id workspace creator runner atom size harness provider cap state",
+      schedule_policies: "schedule config approval signing generation",
+      schedule_runs: "id schedule started finished state machine",
+      schedule_events: "id schedule delivery",
+    });
+    Object.assign(api.columns.insert, {
+      schedule_runs: "id schedule started finished state",
+      schedule_events: "id schedule delivery source context received ready attempt reason",
+    });
+    api.columns.update.schedules = "split_guard";
+    api.sequences += " schedule_runs_rowid_seq";
+    const runs = " schedules schedule_runs schedule_events schedule_approvals schedule_policies review_settings review_rounds review_findings";
+    worker.select += runs + " schedule_projects workflow_results";
+    worker.insert += runs + " schedule_projects workflow_results";
+    worker.update += " review_settings review_rounds review_findings";
+    Object.assign(worker.columns.update, {
+      schedules: "state due", schedule_policies: "approval signing generation", schedule_approvals: "version",
+      schedule_runs: "machine state started finished", schedule_events: "context approval reason attempt deferrals ready",
+    });
+    worker.delete += " workflow_results";
+    worker.columns.insert = { dispatch_jobs: api.columns.insert.dispatch_jobs };
+    worker.columns.update.dispatch_lock += " position";
+    worker.sequences += " schedules_rowid_seq schedule_runs_rowid_seq";
+  }
+  return { ...policies, api, worker, setup };
 }
 
 export async function grantMonitor(store, deployment) {
@@ -113,7 +140,7 @@ async function grantRole(store, db, name, policy) {
   if (policy.sequences) await store.run(`GRANT USAGE ON SEQUENCE ${words(policy.sequences).join(",")} TO ${to}`);
 }
 
-export async function installRoles(store, deployment, hosted = false) {
+export async function installRoles(store, deployment, hosted = false, workflows = false) {
   const { db } = await store.one("SELECT current_database() AS db");
   await store.atomic(async () => {
     await store.run(`REVOKE ALL ON DATABASE ${quote(db)} FROM PUBLIC`);
@@ -121,7 +148,7 @@ export async function installRoles(store, deployment, hosted = false) {
     for (const table of ["workspaces", "members", "dispatch_lock"]) {
       await store.run(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS split_guard BOOLEAN CHECK (split_guard IS NULL)`);
     }
-    for (const [role, policy] of Object.entries(runtimePolicies(hosted))) {
+    for (const [role, policy] of Object.entries(runtimePolicies(hosted, workflows))) {
       await grantRole(store, db, login(deployment, role), policy);
     }
     const worker = quote(login(deployment, "worker"));
@@ -153,8 +180,8 @@ export async function installRoles(store, deployment, hosted = false) {
   });
 }
 
-export async function verifyRole(store, { deployment, role, profile, organizationId }) {
-  const policy = role === "monitor" ? monitor : runtimePolicies(profile === "boat" && !!organizationId)[role];
+export async function verifyRole(store, { deployment, role, profile, organizationId, workflows }) {
+  const policy = role === "monitor" ? monitor : runtimePolicies(profile === "boat" && !!organizationId, workflows)[role];
   const name = login(deployment, role);
   if (["migrate","status","erase"].includes(role)) {
     const db = await store.one(`SELECT 1 FROM pg_database WHERE datname=current_database() AND NOT datistemplate

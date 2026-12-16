@@ -8,10 +8,11 @@ import { normalizeTrigger, parseDelivery } from "./automationTriggers.mjs";
 const external = trigger => ["github", "slack", "webhook"].includes(trigger.type);
 const defaults = { trigger: { type: "interval" }, concurrency: "skip", retries: 0 };
 
-export async function automations(store, fleet, catalog, { authSecret, models, url } = {}) {
+export async function automations(store, fleet, catalog, { authSecret, models, url, enqueue, ingressOnly = false } = {}) {
   const { exec, all, one, run, atomic } = store;
-  const queue = automationQueue(store, authSecret);
-  if (store.initializeSchema) await exec(`CREATE TABLE IF NOT EXISTS schedules(
+  const { privateWorkflows } = catalog;
+  const queue = automationQueue(store, authSecret, { privateWorkflows, ingressOnly });
+  if (store.initializeSchema && !ingressOnly) await exec(`CREATE TABLE IF NOT EXISTS schedules(
     id TEXT PRIMARY KEY, workspace TEXT REFERENCES workspaces ON DELETE CASCADE,
     creator TEXT NOT NULL, runner TEXT NOT NULL, name TEXT NOT NULL, prompt TEXT NOT NULL,
     atom TEXT, size TEXT, harness TEXT, provider TEXT, interval INTEGER NOT NULL,
@@ -30,7 +31,7 @@ export async function automations(store, fleet, catalog, { authSecret, models, u
     schedule TEXT PRIMARY KEY REFERENCES schedule_projects ON DELETE CASCADE, version INTEGER NOT NULL
   );
   ${queueSchema}`);
-  if (store.initializeSchema) {
+  if (store.initializeSchema && !ingressOnly) {
     if (catalog.automationEvents) await run(`UPDATE schedules SET state='Paused' WHERE state='Active' AND NOT EXISTS
       (SELECT 1 FROM schedule_policies p WHERE p.schedule=schedules.id AND p.approval IS NOT NULL)`);
     await queue.recover();
@@ -55,33 +56,38 @@ export async function automations(store, fleet, catalog, { authSecret, models, u
     }
   }
   async function participants(job) {
-    const w = await store.access(job.workspace, job.creator);
+    const w = await store.access(job.workspace, job.creator, privateWorkflows);
     store.paid(w);
-    await store.access(w.id, job.runner);
+    if (privateWorkflows) requireThat(catalog.automationEvents && job.runner === job.creator, "Run private automations as yourself.", 403);
+    else await store.access(w.id, job.runner);
     const user = await one(`SELECT id,name FROM "user" WHERE id=?`, job.runner);
-    const projectId = job.project ?? (job.id && (await one("SELECT project FROM schedule_projects WHERE schedule=?", job.id))?.project);
-    let branch;
-    if (projectId) {
-      const p = await one(`SELECT p.*,d.branch FROM projects p LEFT JOIN project_details d ON d.project=p.id
-        WHERE p.workspace=? AND p.id=? AND COALESCE(d.archived,0)=0`, w.id, projectId);
-      requireThat(p && !job.atom && await store.allowed(p, job.creator) && await store.allowed(p, job.runner), "Project access changed.", 403);
-      branch = p.branch ?? "";
-    }
     const atom = job.atom && await one("SELECT * FROM machines WHERE workspace=? AND id=? AND kind='atom' AND state!='deleted'", w.id, job.atom);
     if (job.atom) {
       requireThat(atom && atom.creator === job.runner && await store.allowed(atom, job.creator), "Choose an Atom owned by the runner and shared with you.", 403);
-      if (atom.project) {
-        const project = await one(`SELECT p.* FROM projects p LEFT JOIN project_details d ON d.project=p.id
-          WHERE p.workspace=? AND p.id=? AND COALESCE(d.archived,0)=0`, w.id, atom.project);
-        requireThat(project && await store.allowed(project, job.creator) && await store.allowed(project, job.runner), "Project access changed.", 403);
-      }
+    }
+    const projectId = job.id ? (await one("SELECT project FROM schedule_projects WHERE schedule=?", job.id))?.project :
+      privateWorkflows && atom ? atom.project : job.project;
+    if (privateWorkflows) {
+      requireThat(projectId && (!atom || (atom.project === projectId && atom.audience === "private")),
+        "Choose a private project or a private project Atom.", 403);
+      const harness = atom?.harness ?? job.harness;
+      requireThat(Object.hasOwn(catalog.agents, harness) && catalog.agents[harness].includes(atom?.modelProvider ?? job.provider),
+        "Choose a supported connection.", 409);
+    }
+    let branch;
+    if (projectId || atom?.project) {
+      const p = await one(`SELECT p.*,d.branch FROM projects p LEFT JOIN project_details d ON d.project=p.id
+        WHERE p.workspace=? AND p.id=? AND COALESCE(d.archived,0)=0`, w.id, projectId ?? atom.project);
+      requireThat(p && (privateWorkflows ? p.creator === job.runner && p.audience === "private" :
+        !(atom && projectId) && await store.allowed(p, job.creator) && await store.allowed(p, job.runner)), "Project access changed.", 403);
+      branch = p.branch ?? "";
     }
     return { w, user, atom, projectId, branch };
   }
   const endpoint = id => new URL("/automation-events/" + id, url).href;
   const getJob = id => one("SELECT * FROM schedules WHERE id=?" + store.lock, id);
   async function policyFor(id) {
-    const row = await one("SELECT * FROM schedule_policies WHERE schedule=?", id);
+    const row = await one("SELECT config,generation,signing,approval FROM schedule_policies WHERE schedule=?", id);
     if (!row) return defaults;
     return { ...JSON.parse(row.config), generation: row.generation, signing: row.signing,
       approval: row.approval && JSON.parse(row.approval) };
@@ -131,6 +137,7 @@ export async function automations(store, fleet, catalog, { authSecret, models, u
     const versions = await models.versions(job.runner);
     const model = versions[atom?.modelProvider ?? job.provider];
     requireThat(model, "The runner needs to connect the selected model.", 409);
+    if (privateWorkflows) requireThat(versions.github, "Connect GitHub before enabling this automation.", 409);
     return { size: size.id, weight: size.weight, model, github: versions.github };
   }
   function checkConsent(expected, supplied) {
@@ -142,9 +149,9 @@ export async function automations(store, fleet, catalog, { authSecret, models, u
     if (people.projectId) await approve(job.id, people.projectId, data.expectedSetup);
     const approval = await consentFor(job, people);
     if (catalog.automationEvents) {
-      checkConsent(approval, data.consent ?? (data.expectedSetup > 0 && policy.legacyPin));
-      if (people.projectId && data.expectedSetup === 0) {
-        requireThat((data.expectedBranch ?? "") === people.branch, "Review the changed project branch.", 409);
+      checkConsent(approval, data.consent ?? (!privateWorkflows && data.expectedSetup > 0 && policy.legacyPin));
+      if (people.projectId && (privateWorkflows || data.expectedSetup === 0)) {
+        requireThat((privateWorkflows ? data.expectedBranch : data.expectedBranch ?? "") === people.branch, "Review the changed project branch.", 409);
         approval.branch = people.branch;
       }
     }
@@ -179,7 +186,7 @@ export async function automations(store, fleet, catalog, { authSecret, models, u
     if (people.projectId) {
       people.expectedSetup = (await one("SELECT version FROM schedule_approvals WHERE schedule=?", job.id))?.version;
       requireThat(people.expectedSetup === await version(people.projectId), "Review the changed setup first.", 409);
-      if (catalog.automationEvents && people.expectedSetup === 0) {
+      if (catalog.automationEvents && (privateWorkflows || people.expectedSetup === 0)) {
         requireThat(policy.approval.branch === people.branch, "Review the changed project branch.", 409);
       }
     }
@@ -188,7 +195,8 @@ export async function automations(store, fleet, catalog, { authSecret, models, u
   async function receive(id, headers, body) {
     requireThat(catalog.automationEvents, "Automation unavailable.", 404);
     return atomic(async () => {
-      const job = await getJob(id);
+      const job = await one(`SELECT id,workspace,creator,runner,atom,size,harness,provider,cap,state
+        FROM schedules WHERE id=?` + store.lock, id);
       requireThat(job?.state === "Active", "Automation unavailable.", 404);
       const policy = await policyFor(id);
       requireThat(policy.signing && external(policy.trigger), "Automation unavailable.", 404);
@@ -198,7 +206,7 @@ export async function automations(store, fleet, catalog, { authSecret, models, u
       try { await authorized(job, policy, true); }
       catch (error) {
         if (!(error instanceof Refusal)) throw error;
-        await pause(id, policy.generation);
+        if (!ingressOnly) await pause(id, policy.generation);
         return null;
       }
       const scope = policy.trigger.type === "slack" ? "slack" : policy.generation;
@@ -209,13 +217,24 @@ export async function automations(store, fleet, catalog, { authSecret, models, u
       return result;
     });
   }
-  async function launch(schedule, id) {
+  if (ingressOnly) return { receive };
+  function matches(job, entry) {
+    return job?.state === "Active" && job.workspace === entry.workspace && job.runner === entry.member &&
+      Number.isSafeInteger(entry.attempt) && entry.attempt >= 0;
+  }
+  async function expireQueued(entry) {
+    await atomic(async () => {
+      if (matches(await getJob(entry.schedule), entry)) await queue.expire(entry);
+    });
+  }
+  async function launch(schedule, id, entry) {
     let policy;
     const claimed = await atomic(async () => {
       const job = await getJob(schedule);
+      if (entry && !matches(job, entry)) return;
       if (job?.state !== "Active") return finish(id, "Cancelled", "Automation paused.");
       policy = await policyFor(schedule);
-      const event = await queue.claim(job, policy, id);
+      const event = await queue.claim(job, policy, id, entry?.attempt);
       if (!event) return;
       try { return { job, event, ...await authorized(job, policy, true) }; }
       catch (error) {
@@ -266,6 +285,7 @@ export async function automations(store, fleet, catalog, { authSecret, models, u
       } else {
         const result = await fleet.backgroundTask(w, user, {
           name: prompt, kind: "task", project: projectId, expectedSetup, size: job.size,
+          ...(privateWorkflows && { scheduleName: job.name }),
           harness: job.harness, modelProvider: job.provider,
         }, dispatching);
         machine = result.id;
@@ -275,8 +295,15 @@ export async function automations(store, fleet, catalog, { authSecret, models, u
         await run("UPDATE schedule_events SET context=NULL WHERE id=?", id);
       });
     } catch (error) {
-      if (admitted && error.beforeDispatch) return queue.retry(event, policy, atom ? "Atom busy." : "Machine allocation unavailable.");
-      if (!admitted && [502,503,504].includes(error.status)) return queue.retry(event, policy, "Waiting for the Atom connection.");
+      const transient = [502,503,504].includes(error.status);
+      if (privateWorkflows && admitted && atom && transient) {
+        const safe = await one(`SELECT 1 FROM schedule_runs r JOIN machines m ON m.id=r.machine
+          WHERE r.id=? AND r.state='Starting' AND r.finished IS NULL AND m.state IN ('stopped','running')`, id);
+        if (safe) return queue.retry(event, policy, "Waiting for the Atom connection.");
+      } else if (admitted && error.beforeDispatch) {
+        return queue.retry(event, policy, atom ? "Atom busy." : "Machine allocation unavailable.");
+      }
+      if (!admitted && transient) return queue.retry(event, policy, "Waiting for the Atom connection.");
       if (admitted && (await run("UPDATE schedule_runs SET state='Failed' WHERE id=? AND state='Sending' AND finished IS NULL", id)).changes) {
         await run("UPDATE schedule_events SET reason=? WHERE id=?", "Dispatch unconfirmed. Checking the destination without resending.", id);
         return;
@@ -286,13 +313,14 @@ export async function automations(store, fleet, catalog, { authSecret, models, u
       if (!admitted && error instanceof Refusal) await pause(schedule, policy.generation);
     }
   }
-  async function complete() {
+  async function complete(saved) {
     const running = await all(`SELECT s.*,r.machine,r.started,r.id AS "runId" FROM schedules s JOIN schedule_runs r ON r.schedule=s.id
       WHERE r.finished IS NULL AND r.state IN ('Running','Failed')`);
     await Promise.all(running.map(async job => {
       try {
         const w = await store.access(job.workspace, job.runner);
-        const chat = await fleet.act(w, { id: job.runner }, "read", { id: job.machine });
+        const chat = privateWorkflows ? saved?.get(job.machine) : await fleet.act(w, { id: job.runner }, "read", { id: job.machine });
+        requireThat(chat, "Waiting for the saved conversation.", 503);
         const outcome = chat.outcomes?.[job.runId];
         if (!outcome) {
           if (!chat.working && !chat.asks?.length && now() - job.started >= 300) {
@@ -311,6 +339,7 @@ export async function automations(store, fleet, catalog, { authSecret, models, u
   }
   async function provision() {
     if (catalog.compute === false) return;
+    requireThat(!privateWorkflows || enqueue, "Automation dispatch is unavailable.", 503);
     await pauseChanged();
     for (const row of await all("SELECT id,due FROM schedules WHERE state='Active' AND interval>0 AND due<=?", now())) {
       await atomic(async () => {
@@ -322,15 +351,18 @@ export async function automations(store, fleet, catalog, { authSecret, models, u
         await run("UPDATE schedules SET due=? WHERE id=?", now() + job.interval, job.id);
       });
     }
-    for (const { schedule, id } of await queue.ready()) {
-      try { await launch(schedule, id); }
-      catch { console.error("Could not dispatch automation run", id); }
+    for (const entry of await queue.ready()) {
+      try {
+        if (enqueue) await enqueue({ ...entry });
+        else await launch(entry.schedule, entry.id);
+      } catch { console.error("Could not dispatch automation run", entry.id); }
     }
   }
   async function list(workspace, uid) {
     const jobs = await all(`SELECT s.*,p.project,a.version AS "setupVersion" FROM schedules s
       LEFT JOIN schedule_projects p ON p.schedule=s.id LEFT JOIN schedule_approvals a ON a.schedule=s.id
-      WHERE s.workspace=? AND s.state!='Deleted' ORDER BY s.rowid DESC`, workspace);
+      WHERE s.workspace=? AND s.state!='Deleted' ${privateWorkflows ? "AND s.creator=? AND s.runner=?" : ""}
+      ORDER BY s.rowid DESC`, workspace, ...privateWorkflows ? [uid, uid] : []);
     return Promise.all(jobs.map(async job => {
       const { trigger, concurrency, retries, signing } = await policyFor(job.id);
       return { ...job, trigger, concurrency, retries, queued: await queue.queued(job.id), history: await queue.history(job.id),
@@ -342,6 +374,11 @@ export async function automations(store, fleet, catalog, { authSecret, models, u
     const runner = field(data.runner ?? uid, "runner");
     const atom = data.atom ? field(data.atom, "Atom") : null;
     const project = data.project ? field(data.project, "project") : null;
+    if (privateWorkflows) {
+      requireThat(runner === uid, "Run private automations as yourself.", 403);
+      requireThat(!!project !== !!atom, "Choose one private project or Atom.");
+      requireThat(data.trigger, "Choose an automation trigger.");
+    }
     const trigger = normalizeTrigger(data.trigger);
     const concurrency = data.concurrency ?? "skip";
     const retries = data.retries ?? 0;
@@ -366,7 +403,7 @@ export async function automations(store, fleet, catalog, { authSecret, models, u
         const prior = await one("SELECT schedule FROM schedule_policies WHERE creation=?", creation);
         if (prior) return { id: prior.schedule };
       }
-      const target = { workspace: w.id, creator: uid, runner, atom, project, size: data.size, provider: data.provider };
+      const target = { workspace: w.id, creator: uid, runner, atom, project, size: data.size, harness: data.harness, provider: data.provider };
       const people = await participants(target);
       if (catalog.automationEvents && !data.trigger && project && data.expectedSetup > 0 && !data.consent) {
         policy.legacyPin = await consentFor(target, people);
@@ -377,20 +414,22 @@ export async function automations(store, fleet, catalog, { authSecret, models, u
         atom ? null : data.size, atom ? null : data.harness, atom ? null : data.provider, interval, cap, now() + interval);
       await run("INSERT INTO schedule_policies(schedule,creation,config,generation) VALUES(?,?,?,?)",
         id, creation, JSON.stringify(policy), randomUUID());
-      if (project) await run("INSERT INTO schedule_projects VALUES(?,?)", id, project);
+      if (people.projectId) await run("INSERT INTO schedule_projects VALUES(?,?)", id, people.projectId);
       if (runner !== uid) return { id };
       return enable(await getJob(id), policy, data);
     });
   }
   async function dispatch(action, w, user, data) {
     const uid = user.id;
+    if (privateWorkflows) requireThat(w.owner === uid, "Only the workspace owner can manage private automations.", 403);
     if (action === "scheduleList" || action === "scheduleRun") await pauseChanged(w.id);
     if (action === "scheduleList") return list(w.id, uid);
     if (action === "scheduleCreate") return create(w, uid, data);
     const result = await atomic(async () => {
       if (action === "scheduleEnable") store.paid(await store.access(w.id, uid, false, true));
       const job = await getJob(field(data.id, "automation"));
-      requireThat(job && job.workspace === w.id && job.state !== "Deleted", "Automation unavailable.", 404);
+      requireThat(job && job.workspace === w.id && job.state !== "Deleted" &&
+        (!privateWorkflows || (job.creator === uid && job.runner === uid)), "Automation unavailable.", 404);
       const policy = await policyFor(job.id);
       if (action === "scheduleRun") {
         requireThat(job.runner === uid, "Only the runner can spend their connection.", 403);
@@ -410,8 +449,13 @@ export async function automations(store, fleet, catalog, { authSecret, models, u
       await revoke(job.id);
     });
     if (action !== "scheduleRun") return result;
-    if (result.status === "accepted" && !data.requestId) await launch(data.id, result.id);
+    if (!privateWorkflows && !enqueue && result.status === "accepted" && !data.requestId) await launch(data.id, result.id);
     return { id: result.id };
   }
-  return { complete, provision, receive, connectionChanged, resourceChanged, tick: async () => { await complete(); await provision(); }, dispatch };
+  async function runQueued(entry) {
+    requireThat(enqueue && catalog.compute !== false, "Automation dispatch is unavailable.", 503);
+    await launch(entry.schedule, entry.id, entry);
+  }
+  return { complete, provision, receive, connectionChanged, resourceChanged, runQueued, expireQueued, recover: queue.recover,
+    tick: async () => { await complete(); await provision(); }, dispatch };
 }

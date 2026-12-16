@@ -1,7 +1,7 @@
 import TaskControls from "@/components/composer/TaskControls";
 import { MachineSetupLaunch } from "@/components/cloud/MachineSetupLaunch";
 import { useComposerTask } from "@/hooks/useComposerTask";
-import { openCloudSettings, openCloudTask, useCloudAccount, type ProjectSetup } from "@/lib/workspaceCloud";
+import { isCloudConversation, openCloudSettings, openCloudTask, useCloudAccount, type ProjectSetup } from "@/lib/workspaceCloud";
 import { CloudTaskChat, CloudTaskRows } from "@/components/cloud/CloudTaskChat";
 import { useConversationMove } from "@/components/composer/useConversationMove";
 import CloudSetup from "@/components/composer/CloudSetup";
@@ -440,7 +440,7 @@ function App() {
 
   const { w: cloudTeam, overview: cloudOverview } = useCloudAccount("tasks");
   const [cloudTaskId, selectCloudTask] = useState("");
-  const cloudTask = !selectedSessionId && cloudTeam?.plan && cloudTeam.machines.find(m => m.id === cloudTaskId && m.kind === "task");
+  const cloudTask = !selectedSessionId && cloudTeam?.plan && cloudTeam.machines.find(m => m.id === cloudTaskId && isCloudConversation(m, cloudOverview));
   useEffect(() => {
     if (selectedSessionId || openDraftId || !cloudTeam?.plan || !cloudTeam.machines.some(m => m.id === cloudTaskId)) selectCloudTask("");
   }, [selectedSessionId, openDraftId, cloudTeam, cloudTaskId]);

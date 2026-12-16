@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { canProvision, loadOverview, request, type Overview } from "@/lib/workspaceCloud";
+import { canProvision, hasPrivateWorkflows, loadOverview, request, type Overview } from "@/lib/workspaceCloud";
 
 export function PrivateProjectSetup({ overview, workspace }: { overview: Overview; workspace: string }) {
   const [rows, setRows] = useState<number[]>([]);
@@ -73,7 +73,7 @@ export function PrivateProjectSetup({ overview, workspace }: { overview: Overvie
       {versions.github ? <p>Using your saved GitHub token.</p> :
         <label className="grid gap-1">GitHub read-only token
           <Input type="password" required name="github" autoComplete="off" />
-          <span className="text-xs text-muted-foreground">Grant read-only access to this repository’s contents.</span>
+          <span className="text-xs text-muted-foreground">Grant read-only access to this repository’s contents.{hasPrivateWorkflows(overview) && " For private reviews, also grant read-only access to pull requests."}</span>
         </label>}
       <label className="grid gap-1">Initialize command (optional)
         <Input name="initialize" placeholder="pnpm install" spellCheck={false} />

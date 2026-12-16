@@ -10,7 +10,7 @@ import { ProviderSettings } from "@/components/cloud/Connections";
 import WorkspaceSettings from "@/components/settings/WorkspaceSettings";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
-import { cloudDialog, useCloudAccount, openCloudSettings, openCloudTask } from "@/lib/workspaceCloud";
+import { cloudDialog, isCloudConversation, useCloudAccount, openCloudSettings, openCloudTask } from "@/lib/workspaceCloud";
 import { CloudTaskRows, CloudTaskChat } from "@/components/cloud/CloudTaskChat";
 import "../App.css";
 import "@/components/settings/settings.css";
@@ -22,7 +22,7 @@ function Demo() {
   const { w: team } = useCloudAccount("tasks");
   const [selected, select] = useState("");
   useEffect(() => openCloudTask.subscribe(select), []);
-  const task = team?.machines.find(m => m.id === selected);
+  const task = team?.machines.find(m => m.id === selected && isCloudConversation(m, overview));
   useEffect(() => openCloudSettings.subscribe(tab => setSection(tab === "accounts" ? "Accounts" : tab === "cloudAccount" ? "My account" : "Projects")), []);
   return <TooltipProvider><main className="h-dvh overflow-y-auto bg-background text-foreground">
     <div className="settings-page">

@@ -1,8 +1,10 @@
 import { useState } from "react";
-import { Cloud, Pin, Users } from "lucide-react";
+import { Atom, CalendarClock, Cloud, GitPullRequest, Pin, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Reviews } from "@/components/settings/Reviews";
 import { organization } from "@/lib/taskOptions";
-import { canPublish, loadOverview, openCloudTask, request, useCloudAccount, type Workspace, type Machine, type Overview } from "@/lib/workspaceCloud";
+import { canPublish, hasPrivateWorkflows, isCloudConversation, loadOverview, openCloudTask, request, useCloudAccount, type Workspace, type Machine, type Overview } from "@/lib/workspaceCloud";
 import { MachineControls, machineActivity } from "./MachineControls";
 import { CloudCrew } from "./CloudCrew";
 import { CloudArtifacts } from "./CloudArtifacts";
@@ -10,12 +12,36 @@ import { CloudActivity } from "./CloudActivity";
 import { TaskDelivery } from "./TaskDelivery";
 import { Access, Conversation } from "./Workspace";
 import { NewWorkerTask } from "./WorkerComposer";
+import { Schedules } from "./SharedAutomations";
+
+function PrivateWorkflows({ w, overview }: { w: Workspace; overview: Overview }) {
+  const [view, setView] = useState<"automations" | "reviews">();
+  return <>
+    <NewWorkerTask w={w} overview={overview} atom />
+    <Button variant="ghost" size="sm" className="justify-start rounded-full" onClick={() => setView("automations")}>
+      <CalendarClock />Automations
+    </Button>
+    <Button variant="ghost" size="sm" className="justify-start rounded-full" onClick={() => setView("reviews")}>
+      <GitPullRequest />Private reviews
+    </Button>
+    <Dialog open={!!view} onOpenChange={show => { if (!show) setView(undefined); }}>
+      {view === "automations" && <Schedules w={w} overview={overview} />}
+      {view === "reviews" && <DialogContent className="max-h-[90dvh] w-[92vw] max-w-xl grid-cols-[minmax(0,1fr)] gap-3 overflow-auto text-ui motion-reduce:animate-none">
+        <div className="grid gap-1 pe-6">
+          <DialogTitle>Private reviews</DialogTitle>
+          <DialogDescription>Read pull requests with your GitHub connection. Findings stay in Carbon.</DialogDescription>
+        </div>
+        <Reviews w={w} overview={overview} />
+      </DialogContent>}
+    </Dialog>
+  </>;
+}
 
 export function CloudTaskRows({ w, search, selected }: { w: Workspace; search: string; selected: string }) {
   const { overview } = useCloudAccount();
   const info = organization();
   const isolated = overview?.privateTasks;
-  const tasks = w.machines.filter(m => m.kind === "task" && (!isolated || (m.creator === overview.user.id && m.audience === "private" && m.project)) &&
+  const tasks = w.machines.filter(m => isCloudConversation(m, overview) &&
     [m.name, ...m.labels?.folders ?? [], ...m.labels?.tags ?? []]
     .join(" ").toLowerCase().includes(search.trim().toLowerCase())).sort((a, b) => Number(!!info[b.id]?.pinned) - Number(!!info[a.id]?.pinned));
   if (!tasks.length && !isolated && (!overview?.taskActivity || search)) return null;
@@ -25,9 +51,11 @@ export function CloudTaskRows({ w, search, selected }: { w: Workspace; search: s
       {overview && <CloudActivity w={w} overview={overview} compact />}
     </div>
     {isolated && <NewWorkerTask key={`${overview.user.id}:${w.id}`} w={w} overview={overview} />}
+    {overview && hasPrivateWorkflows(overview) && w.plan && <PrivateWorkflows key={`workflows:${overview.user.id}:${w.id}`} w={w} overview={overview} />}
     {tasks.map(m => <button key={m.id} type="button" className="flex min-w-0 items-center gap-2 rounded-full px-2 py-1.5 text-left hover:bg-sidebar-accent/50 aria-pressed:bg-sidebar-accent"
       aria-pressed={m.id === selected} onClick={() => openCloudTask.emit(m.id)}>
-      {info[m.id]?.pinned ? <Pin className="size-3.5 shrink-0" /> : <Cloud className="size-3.5 shrink-0" />}
+      {m.kind === "atom" ? <Atom aria-label="Private Atom" className="size-3.5 shrink-0" /> :
+        info[m.id]?.pinned ? <Pin className="size-3.5 shrink-0" /> : <Cloud className="size-3.5 shrink-0" />}
       <span className={`mr-auto truncate ${m.unread ? "font-semibold" : ""}`}>{m.name}</span>
       {!!m.unread && <span aria-label={`${m.unread} unread updates`} className="rounded-full bg-muted px-1.5 text-xs tabular-nums">{m.unread}</span>}
       {m.pull && <span className="shrink-0 text-xs text-muted-foreground">#{m.pull.number} · {m.pull.status}</span>}
@@ -48,7 +76,7 @@ export function CloudTaskChat({ w, m, overview, close }: { w: Workspace; m: Mach
   const [sharing, setSharing] = useState(false);
   if (overview.privateTasks) return <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col px-5 py-4 text-ui">
     <Conversation key={m.id} full workspace={w.id} m={m} overview={overview} close={close}
-      access={<span className="text-xs text-muted-foreground">{overview.hosted ? "Private · Boat" : "Private · Sandbox"}</span>} />
+      access={<span className="text-xs text-muted-foreground">{overview.hosted ? m.kind === "atom" ? "Private Atom · Boat" : "Private · Boat" : "Private · Sandbox"}</span>} />
   </div>;
   async function run(action: () => Promise<void>) {
     if (busy) return;
