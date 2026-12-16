@@ -137,9 +137,12 @@ export function parseChangelog(md: string, mediaBase = MEDIA_BASE): Release[] {
   return releases.filter((release) => release.version !== "Unreleased");
 }
 
-/// Installed 1.0.0 clients use only the beta flag to filter the shared feed.
+/// Installed apps filter the shared feed by the beta flag alone. Everything below
+/// 0.1.0 is the 0.30–0.33 beta line from before the renumbering (#91), so stable
+/// readers never see it.
 export function appChangelog(releases: Release[]): Release[] {
-  return releases.map((release) =>
-    release.version.startsWith("0.") ? { ...release, beta: true } : release,
+  const start = releases.findIndex((release) => release.version === "0.1.0");
+  return releases.map((release, i) =>
+    start >= 0 && i > start ? { ...release, beta: true } : release,
   );
 }

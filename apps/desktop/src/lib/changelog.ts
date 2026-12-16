@@ -105,7 +105,10 @@ export function announcement(
     .filter((r) => compareVersions(r.version, running) <= 0)
     .sort((a, b) => compareVersions(b.version, a.version))[0];
   if (!newest) return { release: null, seen };
-  const unseen = !seen || compareVersions(seen, newest.version) < 0;
+  // A seen version ahead of the build was recorded under 1.0.x, before the
+  // releases were renumbered as 0.1.x (#91), and says nothing about this line.
+  const unseen =
+    !seen || compareVersions(seen, newest.version) < 0 || compareVersions(seen, running) > 0;
   const release =
     unseen && newest.notify && compareVersions(newest.version, running) === 0 ? newest : null;
   return { release, seen: unseen ? newest.version : seen };

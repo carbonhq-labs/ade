@@ -64,16 +64,16 @@ test("parses the real changelog", () => {
   for (const release of releases) assert.ok(Array.isArray(release.contributors));
 });
 
-test("stable app history starts at 1.0.0 without changing the site or dropping beta history", () => {
-  const site = parseChangelog(`## 2.0.0
-## 1.2.0 · beta
-## 1.1.0-beta.1
-## 1.0.0
+test("stable app history starts at 0.1.0 without changing the site or dropping beta history", () => {
+  const site = parseChangelog(`## 0.3.0
+## 0.2.1 · beta
+## 0.2.0-beta.1
+## 0.1.0
 ## 0.33.7 · beta
 ## 0.29.17 · 2026-10-01
 `);
   const app = appChangelog(site);
-  assert.deepEqual(app.filter((r) => !r.beta).map((r) => r.version), ["2.0.0", "1.0.0"]);
+  assert.deepEqual(app.filter((r) => !r.beta).map((r) => r.version), ["0.3.0", "0.1.0"]);
   assert.deepEqual(app.map((r) => r.version), site.map((r) => r.version));
   assert.equal(site.at(-1).beta, false);
 });

@@ -1,7 +1,7 @@
 import { REPO } from "@/lib/links";
 
 const STABLE_MANIFEST = "https://carbonhq-labs.github.io/ade/stable.json";
-const MACOS_FALLBACK = `${REPO}/releases/download/v1.0.0/Carbon_1.0.0_universal.dmg`;
+const MACOS_FALLBACK = `${REPO}/releases/download/v0.1.1/Carbon_0.1.1_universal.dmg`;
 
 /// Keep a known stable installer available if Pages or GitHub is unreachable.
 export async function macosDownload(): Promise<string> {

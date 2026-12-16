@@ -53,6 +53,12 @@ describe("announcement", () => {
     expect(next.seen).toBe("0.27.0");
   });
 
+  it("ignores a seen version recorded under the old 1.0.x numbering", () => {
+    const next = announcement([rel("0.1.1", true), rel("0.1.0", true)], "0.1.1", "1.0.1");
+    expect(next.release?.version).toBe("0.1.1");
+    expect(next.seen).toBe("0.1.1");
+  });
+
   it("never falls back to an older flagged release", () => {
     const next = announcement(feed, "0.27.0", "0.25.0");
     expect(next.release).toBeNull();
