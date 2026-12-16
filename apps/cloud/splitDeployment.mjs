@@ -2,12 +2,13 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { open, hash, now } from "./store.mjs";
 import { requireThat } from "./plans.mjs";
 import { connections } from "./connections.mjs";
+import { polarId } from "./billing.mjs";
 import { deleteWorkspaceData, migrateCore } from "./service.mjs";
 import { setupBuilds } from "./setupBuilds.mjs";
 import { splitBillingSchema, splitBilling } from "./splitBilling.mjs";
 import { dispatchSchema, dispatchQueue } from "./dispatchQueue.mjs";
 import { installRoles, verifyRole } from "./splitRoles.mjs";
-import { onboardingSchema } from "./splitOnboarding.mjs";
+import { onboardingSchema, setupTicketSchema } from "./splitOnboarding.mjs";
 import { checkoutSchema, splitCheckout } from "./splitCheckout.mjs";
 import { chatSchema, splitChats } from "./splitChats.mjs";
 import { fleetReport } from "./splitMonitor.mjs";
@@ -26,33 +27,46 @@ function binding(config, mode) {
   const { profile, deployment, url, polar, dispatchSecret, proofSecret, role, workerSecret, identitySecret, encryptionSecret } = config;
   const boat = profile === "boat";
   const isolated = profile === "isolated" || boat;
+  const hosted = boat && !!config.organizationId;
+  const productId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
   requireThat(profile === "rehearsal" || isolated, "Production activation is disabled.", 503);
   if (boat) {
     requireThat(role !== "erase", "Boat workspace deletion requires confirmed disk cleanup.", 409);
-    requireThat(!["api","billing"].includes(role) && !config.billingUrl, "Hosted Boat admission is disabled.", 503);
+    if (hosted) requireThat(polarId(config.organizationId), "Pin the live Polar organization.", 503);
+    requireThat(role === "api" || !config.mail, "Keep verified email on the API.", 503);
+    if (["api","billing","setup"].includes(role)) {
+      requireThat(hosted && config.approveHosted === deployment, "Hosted Boat admission is disabled.", 503);
+      if (role !== "setup") requireThat(config.billingUrl === url, "Pin the public billing origin.", 503);
+      if (role === "api") requireThat(typeof config.mail === "function" && !encryptionSecret && !workerSecret,
+        "Configure verified email without worker secrets.", 503);
+      if (role === "billing") requireThat(polar.live === true && !polar.demo && polar.organizationId === config.organizationId,
+        "Use the pinned live Polar organization.", 503);
+      if (role === "setup") requireThat(!workerSecret && !dispatchSecret && !identitySecret && !config.billingUrl,
+        "Isolate project setup.", 503);
+    } else requireThat(!config.billingUrl, "Keep billing off this role.", 503);
     requireThat(role !== "worker" || !identitySecret, "Keep sign-in credentials off workers.", 503);
     requireThat(typeof url === "string" && url.startsWith("https://") && new URL(url).origin === url,
       "Pin the HTTPS origin of the private deployment.");
   }
   requireThat(["migrate","api","worker","status","erase"].includes(role) ||
-    (isolated && ["billing","monitor"].includes(role)), "Unknown split role.");
+    (isolated && ["billing","monitor"].includes(role)) || (hosted && role === "setup"), "Unknown split role.");
   requireThat(/^[a-z0-9][a-z0-9-]{2,62}$/.test(deployment ?? "") &&
     (boat || /^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/.test(url) && new URL(url).origin === url), "Use a named loopback rehearsal.");
-  const productId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
   requireThat(polar?.products?.length === 3 && new Set(polar.products).size === 3 &&
     ((!boat && polar.products.every(id => /^test-[a-z]+$/.test(id))) || (isolated && polar.products.every(id => productId.test(id)))),
     "Check the deployment's product IDs.");
   if (role === "monitor") {
     requireThat(!dispatchSecret && !identitySecret && !workerSecret && !encryptionSecret, "Use a separate monitor login.");
   }
-  const secrets = isolated ? (["billing","monitor"].includes(role) ? [] : [dispatchSecret]) : [dispatchSecret, proofSecret];
+  const secrets = isolated ? (["billing","monitor","setup"].includes(role) ? [] : [dispatchSecret]) : [dispatchSecret, proofSecret];
+  if (role === "setup") secrets.push(encryptionSecret);
   if (["migrate","erase","api"].includes(role)) secrets.push(identitySecret);
   if (["migrate","erase","worker"].includes(role)) secrets.push(workerSecret, encryptionSecret);
   requireThat(secrets.every(v => typeof v === "string" && v.trim().length >= 32) &&
     new Set(secrets).size === secrets.length, "Use distinct deployment secrets.");
   if (isolated) {
     requireThat(config.databaseUrl && deployment.length <= 45 && !proofSecret, "Use a dedicated Postgres deployment.", 503);
-    if (config.billingUrl) {
+    if (config.billingUrl && !boat) {
       requireThat(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(config.billingUrl) &&
         new URL(config.billingUrl).origin === config.billingUrl && config.billingUrl !== url, "Use a separate billing origin.", 503);
     }
@@ -64,7 +78,9 @@ function binding(config, mode) {
     } else {
       requireThat(!privateKey && !polar.api && !polar.secret, "Keep signing credentials on billing only.", 503);
     }
-    return hash(JSON.stringify([mode, deployment, url, polar.products, publicKey]));
+    const fields = [mode, deployment, url, polar.products, publicKey];
+    if (hosted) fields.push(config.organizationId);
+    return hash(JSON.stringify(fields));
   }
   return createHmac("sha256", dispatchSecret)
     .update(JSON.stringify([mode, deployment, url, polar.products, hash(proofSecret)])).digest("hex");
@@ -107,17 +123,19 @@ async function verifyManifest(store, config, fingerprint, version) {
     (manifest.version === version || (role === "migrate" && manifest.version >= 0 && manifest.version < version)) &&
     (config.profile !== "isolated" || manifest.version < 3 || !["api","billing","migrate"].includes(role) ||
       manifest.billing === (config.billingUrl ?? null)) &&
-    (config.profile === "rehearsal" || role === "billing" || matches(manifest.dispatch, hash(config.dispatchSecret))) &&
-    (["status","worker","billing"].includes(role) || matches(manifest.identity, hash(config.identitySecret))) &&
-    (["status","api","billing"].includes(role) || (matches(manifest.worker, hash(config.workerSecret)) &&
-      matches(manifest.encryption, hash(config.encryptionSecret)))), "Deployment configuration mismatch.", 503);
+    (config.profile === "rehearsal" || ["billing","setup"].includes(role) || matches(manifest.dispatch, hash(config.dispatchSecret))) &&
+    (["status","worker","billing","setup"].includes(role) || matches(manifest.identity, hash(config.identitySecret))) &&
+    (["status","api","billing","setup"].includes(role) || matches(manifest.worker, hash(config.workerSecret))) &&
+    (["status","api","billing"].includes(role) || matches(manifest.encryption, hash(config.encryptionSecret))),
+  "Deployment configuration mismatch.", 503);
   return manifest.version;
 }
 
 export async function deployment(config) {
   const boat = config.profile === "boat";
   const isolated = config.profile === "isolated" || boat;
-  const version = isolated ? 4 : 2;
+  const hosted = boat && !!config.organizationId;
+  const version = hosted ? 5 : isolated ? 4 : 2;
   const mode = `split-${config.profile}`;
   const fingerprint = binding(config, mode);
   requireThat(!!config.databaseUrl !== !!config.file, "Choose a dedicated database.");
@@ -145,7 +163,11 @@ export async function deployment(config) {
       if (isolated) {
         await store.exec(checkoutSchema);
         await store.exec(chatSchema);
-        await installRoles(store, config.deployment);
+        if (hosted) {
+          await store.exec(setupTicketSchema);
+          await store.exec("ALTER TABLE split_runtime ADD COLUMN IF NOT EXISTS available_sizes TEXT[]");
+        }
+        await installRoles(store, config.deployment, hosted);
         await store.run("UPDATE split_manifest SET billing=? WHERE id=1", config.billingUrl ?? null);
       }
       await store.run("UPDATE split_manifest SET version=? WHERE id=1", version);
@@ -153,6 +175,7 @@ export async function deployment(config) {
     const checkout = isolated && config.billingUrl && ["billing","api"].includes(config.role)
       ? splitCheckout(store, config) : null;
     if (config.role === "billing") return { billing, checkout, close: store.close };
+    if (config.role === "setup") return { store, verify, close: store.close };
     const dispatchSecret = boat
       ? createHmac("sha256", config.dispatchSecret).update(`carbon/boat/v1:${fingerprint}`).digest()
       : config.dispatchSecret;
@@ -194,10 +217,11 @@ export async function deployment(config) {
   }
 }
 
-export async function acquireWorker(store) {
+export async function acquireWorker(store, hosted = false) {
   const id = randomUUID();
   const at = now();
-  const result = await store.run(`UPDATE split_runtime SET owner=?,heartbeat=?,expires=? WHERE id=1 AND expires<=?`,
+  const result = await store.run(`UPDATE split_runtime SET owner=?,heartbeat=?,expires=?${hosted ? ",available_sizes=NULL" : ""}
+    WHERE id=1 AND expires<=?`,
     id, at, at + 45, at);
   requireThat(result.changes, "Another worker owns this fleet.", 409);
   async function renew() {

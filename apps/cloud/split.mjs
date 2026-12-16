@@ -6,15 +6,17 @@ import { hostedApi } from "./splitApi.mjs";
 import { privateBoatWorker, privateWorker } from "./splitWorker.mjs";
 import { local } from "./local.mjs";
 import { plans } from "./plans.mjs";
-import { sandbox } from "./billing.mjs";
+import { livePolar, sandbox } from "./billing.mjs";
 import { billingService, verificationMail } from "./splitProviders.mjs";
+import { setupService } from "./splitSetup.mjs";
 
 process.umask(0o077);
 const env = process.env;
 const role = process.argv[2];
 const boat = env.CARBON_SPLIT_PROFILE === "boat";
+const hosted = boat && ["boat-api","boat-billing","boat-setup"].includes(role);
 const config = {
-  role: role === "grant-monitor" ? "status" : ["boat-check","boat-worker"].includes(role) ? "worker" : role,
+  role: hosted ? role.slice(5) : role === "grant-monitor" ? "status" : ["boat-check","boat-worker"].includes(role) ? "worker" : role,
   deployment: env.CARBON_SPLIT_NAME, profile: env.CARBON_SPLIT_PROFILE,
   databaseUrl: env.CARBON_SPLIT_DATABASE_URL, file: env.CARBON_SPLIT_FILE,
   url: env.CARBON_SPLIT_URL, dispatchSecret: env.CARBON_DISPATCH_SECRET,
@@ -26,12 +28,25 @@ const config = {
 async function run() {
   if (env.BOAT_API_KEY || env.POLAR_ACCESS_TOKEN || env.POLAR_WEBHOOK_SECRET || env.PREVIEW_CODE || env.DATABASE_URL ||
       !["rehearsal","isolated","boat"].includes(config.profile)) throw new Error("Use a dedicated deployment.");
+  if ((!hosted || role !== "boat-billing") && (env.CARBON_BOAT_POLAR_TOKEN || env.CARBON_BOAT_POLAR_WEBHOOK ||
+      env.CARBON_BOAT_PROOF_PRIVATE_KEY)) throw new Error("Keep live credentials on the private billing service.");
+  if (env.CARBON_BOAT_SENDMAIL && (!hosted || role !== "boat-api")) throw new Error("Keep mail on the hosted API.");
   if (boat) {
-    if (!["boat-check","boat-worker","migrate","status","monitor","grant-monitor"].includes(role) ||
+    if ((!hosted && !["boat-check","boat-worker","migrate","status","monitor","grant-monitor"].includes(role)) ||
         env.CARBON_PROOF_PUBLIC_KEY || env.CARBON_SPLIT_BILLING_PORT || env.CARBON_SPLIT_SENDMAIL ||
         plans.some(p => env[`CARBON_SPLIT_${p.id.toUpperCase()}_PRODUCT`])) throw new Error("Keep rehearsal settings separate.");
     config.proofKeys = { publicKey: env.CARBON_BOAT_PROOF_PUBLIC_KEY };
     config.polar.products = plans.map(p => env[`CARBON_BOAT_${p.id.toUpperCase()}_PRODUCT`]);
+    config.organizationId = env.CARBON_BOAT_POLAR_ORGANIZATION;
+    if (hosted) {
+      config.approveHosted = env.CARBON_BOAT_HOSTED_APPROVE;
+      if (role !== "boat-setup") config.billingUrl = config.url;
+      if (role === "boat-api") config.mail = verificationMail(env.CARBON_BOAT_SENDMAIL ?? "");
+      if (role === "boat-billing") {
+        config.polar = livePolar(env);
+        config.proofKeys.privateKey = env.CARBON_BOAT_PROOF_PRIVATE_KEY;
+      }
+    }
   }
   if (config.profile === "isolated") {
     if (["api","billing","migrate"].includes(role) || env.CARBON_SPLIT_BILLING_PORT) {
@@ -55,14 +70,15 @@ async function run() {
     throw new Error("Billing credentials on the wrong role.");
   }
   let app;
-  if (role === "api" || role === "billing") {
+  if (hosted || role === "api" || role === "billing") {
     if (role === "api") {
       config.desktopOrigin = env.DESKTOP_ORIGIN;
       if (env.CARBON_SPLIT_SENDMAIL) config.mail = verificationMail(env.CARBON_SPLIT_SENDMAIL);
     }
-    const port = Number(role === "api" ? new URL(config.url).port : env.CARBON_SPLIT_BILLING_PORT);
+    const port = Number(hosted ? env.CARBON_BOAT_LISTEN_PORT : role === "api" ? new URL(config.url).port : env.CARBON_SPLIT_BILLING_PORT);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Choose a loopback port.");
-    app = role === "api" ? await hostedApi(config) : await billingService(config);
+    if (config.role === "setup") app = await setupService(config);
+    else app = config.role === "api" ? await hostedApi(config) : await billingService(config);
     app.server.listen(port, "127.0.0.1");
     try { await once(app.server, "listening"); }
     catch (error) { await app.close(); throw error; }

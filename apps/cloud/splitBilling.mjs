@@ -1,5 +1,6 @@
 import { createHmac, createPrivateKey, createPublicKey, createSecretKey, randomUUID, sign, timingSafeEqual, verify } from "node:crypto";
 import { webhooks } from "@polar-sh/sdk/2026-10";
+import { liveCheckout, liveSubscription, polarId } from "./billing.mjs";
 import { now, plans, Refusal, requireThat } from "./plans.mjs";
 import { hash } from "./store.mjs";
 
@@ -60,17 +61,27 @@ function paidData(w, product, verified, boatBinding) {
     w.plan, product, w.period, w.expires, verified]));
 }
 
-function retryData(w, { subscription, attempt, due }) {
-  return Buffer.from(JSON.stringify(["carbon/split-retry/v1", w.id, w.customer, subscription, attempt, due]));
+function retryData(w, { subscription, attempt, due }, boatBinding) {
+  const domain = boatBinding ? `carbon/boat-retry/v1:${boatBinding}` : "carbon/split-retry/v1";
+  return Buffer.from(JSON.stringify([domain, w.id, w.customer, subscription, attempt, due]));
 }
 
-export function splitBilling(store, { api, products, secret }, proofSecret, boatBinding) {
+export function splitBilling(store, polar, proofSecret, boatBinding) {
+  const { api, products, secret, organizationId, live } = polar;
   const keys = proofKeys(proofSecret, secret);
-  requireThat(!boatBinding || (!keys.sign && !api && !secret), "Boat accepts verification keys only.", 503);
   const canRefresh = keys.sign && typeof api?.customers?.getStateExternal === "function";
   if (!Array.isArray(products) ||
       products.length !== plans.length || new Set(products).size !== plans.length || !products.every(identifier)) {
     throw new Error("Configure one Polar product per plan.");
+  }
+  if (boatBinding != null) {
+    requireThat(typeof boatBinding === "string" && /^[0-9a-f]{64}$/.test(boatBinding) && typeof proofSecret !== "string" && !polar.demo &&
+      products.every(polarId) && (keys.sign ? live === true && canRefresh && polarId(organizationId) &&
+        typeof secret === "string" && secret.length >= 32 && typeof api?.subscriptions?.get === "function" &&
+        typeof api?.checkouts?.get === "function" : !api && !secret && !live),
+      "Boat requires separate live billing and verification keys.", 503);
+  } else {
+    requireThat(!live, "Live billing requires a hosted deployment.", 503);
   }
   function signedPlan(w, { product, verified, proof }, at = now()) {
     const index = plans.findIndex(p => p.id === w.plan);
@@ -113,7 +124,7 @@ export function splitBilling(store, { api, products, secret }, proofSecret, boat
     const retry = await store.one("SELECT * FROM split_billing_retries WHERE workspace=?", w.id);
     if (!retry) return;
     return w.subscription === null && w.plan === null && w.period === null && w.expires === null &&
-      keys.valid(retryData(w, retry), retry.proof) ? retry : null;
+      keys.valid(retryData(w, retry, boatBinding), retry.proof) ? retry : null;
   }
 
   async function revoke(w, error, link) {
@@ -123,34 +134,57 @@ export function splitBilling(store, { api, products, secret }, proofSecret, boat
     if (link && link.attempt < delays.length) {
       const retry = { subscription: link.subscription, attempt: link.attempt + 1, due: now() + delays[link.attempt] };
       await store.run("INSERT INTO split_billing_retries VALUES(?,?,?,?,?)",
-        w.id, retry.subscription, retry.attempt, retry.due, keys.sign(retryData(w, retry)));
+        w.id, retry.subscription, retry.attempt, retry.due, keys.sign(retryData(w, retry, boatBinding)));
     }
     await audit(w.id, error ? "Could not verify subscription" : "Revoked subscription");
     return error;
   }
 
-  async function lookup(id) {
+  async function lookup(w, link) {
+    let customer;
     try {
-      return { customer: await api.customers.getStateExternal(id, { timeout: 5 }) };
+      customer = await api.customers.getStateExternal(w.id, { timeout: 5 });
+      if (!live || customer?.organization_id !== organizationId || customer.external_id !== w.id ||
+          customer.deleted_at != null || !Array.isArray(customer.active_subscriptions) ||
+          customer.active_subscriptions.length !== 1) return { customer };
+      const [state] = customer.active_subscriptions;
+      if (!polarId(state?.id) || !entitlement(customer, state, now())) return { customer };
+      const subscription = await api.subscriptions.get(state.id, { timeout: 5 });
+      const checkoutId = w.checkout ?? (w.customer === customer.id ? subscription?.checkout_id : null);
+      const checkout = !link && polarId(checkoutId) && await api.checkouts.get(checkoutId, { timeout: 5 });
+      return { customer, subscription, checkout };
     } catch (error) {
-      if (error?.statusCode === 404) return { deleted: true };
+      if (!customer && error?.statusCode === 404) return { deleted: true };
       return { error: new Refusal(502, "Polar verification unavailable.") };
     }
   }
 
-  async function reconcile(w, customerId, { customer, deleted, error }, link) {
+  async function reconcile(w, customerId, { customer, subscription, checkout, deleted, error }, link) {
     const id = w.id;
     if (deleted) return revoke(w);
     if (error) return revoke(w, error, link);
     if (!identifier(customer?.id) || customer.external_id !== id || customer.id !== customerId ||
-        (w.customer !== null && w.customer !== customer.id)) {
+        (w.customer !== null && w.customer !== customer.id) ||
+        (live && (!polarId(customer.id) || customer.organization_id !== organizationId))) {
       return revoke(w, new Refusal(409, "Customer mismatch."));
     }
     const at = now();
     if (customer.deleted_at != null || !Array.isArray(customer.active_subscriptions)) return revoke(w);
     const grants = customer.active_subscriptions.map(sub => entitlement(customer, sub, at)).filter(Boolean);
-    if (grants.length !== 1) return revoke(w);
+    if (grants.length !== 1 || (live && customer.active_subscriptions.length !== 1)) return revoke(w);
     const [grant] = grants;
+    if (live) {
+      if (!liveSubscription(subscription, customer, customer.active_subscriptions[0], polar)) {
+        return revoke(w, new Refusal(409, "Subscription mismatch."));
+      }
+      if (!link && (!liveCheckout(checkout, polar) || checkout.status !== "succeeded" ||
+          checkout.metadata?.carbon_binding !== boatBinding || checkout.product.prices[0].id !== subscription.prices[0].id ||
+          checkout.id !== subscription.checkout_id || (w.checkout && checkout.id !== w.checkout) ||
+          checkout.customer_id !== customer.id || checkout.external_customer_id !== id ||
+          checkout.product_id !== grant.product || (checkout.subscription_id != null && checkout.subscription_id !== grant.subscription))) {
+        return revoke(w, new Refusal(409, "Checkout mismatch."));
+      }
+    }
     if ((link && grant.subscription !== link.subscription) ||
         await store.one("SELECT 1 FROM workspaces WHERE id!=? AND (customer=? OR subscription=?)",
           id, grant.customer, grant.subscription)) return revoke(w, new Refusal(409, "Subscription mismatch."));
@@ -158,7 +192,7 @@ export function splitBilling(store, { api, products, secret }, proofSecret, boat
       grant.customer, grant.subscription, grant.plan, grant.period, grant.expires, id);
     await store.run(`INSERT INTO split_entitlements VALUES(?,?,?,?) ON CONFLICT(workspace) DO UPDATE SET
       product=excluded.product,verified=excluded.verified,proof=excluded.proof`,
-      id, grant.product, at, keys.sign(paidData(grant, grant.product, at)));
+      id, grant.product, at, keys.sign(paidData(grant, grant.product, at, boatBinding)));
     await store.run("DELETE FROM split_billing_retries WHERE workspace=?", id);
     await audit(id, "Verified paid subscription");
   }
@@ -176,6 +210,9 @@ export function splitBilling(store, { api, products, secret }, proofSecret, boat
       requireThat(receipt.changes, "Polar delivery already processed.", 409);
       const id = event.data?.external_id;
       if (!["customer.state_changed","customer.deleted"].includes(event.type) || !identifier(id)) return;
+      if (live && (event.data.organization_id !== organizationId || !polarId(event.data.id))) {
+        return new Refusal(409, "Customer mismatch.");
+      }
       const w = await locked(id);
       if (!w) return;
       const customerId = event.data.id;
@@ -189,9 +226,16 @@ export function splitBilling(store, { api, products, secret }, proofSecret, boat
       if (await store.one("SELECT 1 FROM split_deleted_customers WHERE digest=?", deleted)) {
         return new Refusal(409, "Deleted Polar customer.");
       }
-      const state = await lookup(id);
-      const retry = state.error && event.data.id === w.customer ? await signedLink(w) : undefined;
-      return reconcile(w, event.data.id, state, retry);
+      let link = live && customerId === w.customer ? await signedLink(w) : undefined;
+      const state = await lookup(w, link);
+      if (live && w.checkout && !w.subscription && !link) {
+        if (state.error) throw state.error;
+        const active = event.data.active_subscriptions?.some(sub => sub.status === "active");
+        requireThat(!state.deleted && !(active && !state.customer?.active_subscriptions?.length) &&
+          !["open","confirmed"].includes(state.checkout?.status), "Checkout is still processing.", 409);
+      }
+      if (!live && state.error && customerId === w.customer) link = await signedLink(w);
+      return reconcile(w, customerId, state, link);
     });
     if (failure) throw failure;
   }
@@ -209,7 +253,7 @@ export function splitBilling(store, { api, products, secret }, proofSecret, boat
       const before = await store.one("SELECT * FROM workspaces WHERE id=?", id);
       if (!before) continue;
       const previous = await signedLink(before);
-      const state = previous?.proof === proof && await lookup(id);
+      const state = previous?.proof === proof && await lookup(before, previous);
       await store.atomic(async () => {
         const w = await locked(id);
         if (!w) return;

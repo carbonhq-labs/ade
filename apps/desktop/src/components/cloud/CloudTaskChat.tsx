@@ -14,14 +14,14 @@ import { NewWorkerTask } from "./WorkerComposer";
 export function CloudTaskRows({ w, search, selected }: { w: Workspace; search: string; selected: string }) {
   const { overview } = useCloudAccount();
   const info = organization();
-  const isolated = overview?.sandbox && overview.privateTasks;
+  const isolated = overview?.privateTasks;
   const tasks = w.machines.filter(m => m.kind === "task" && (!isolated || (m.creator === overview.user.id && m.audience === "private" && m.project)) &&
     [m.name, ...m.labels?.folders ?? [], ...m.labels?.tags ?? []]
     .join(" ").toLowerCase().includes(search.trim().toLowerCase())).sort((a, b) => Number(!!info[b.id]?.pinned) - Number(!!info[a.id]?.pinned));
   if (!tasks.length && !isolated && (!overview?.taskActivity || search)) return null;
   return <section aria-label="Cloud tasks" className="mb-2 grid min-w-0 grid-cols-1 gap-px text-ui">
     <div className="flex min-w-0 items-center justify-between gap-1">
-      <h3 className="truncate px-2 py-1 text-xs text-muted-foreground">{w.name} · {isolated ? "Sandbox" : "Cloud"}</h3>
+      <h3 className="truncate px-2 py-1 text-xs text-muted-foreground">{w.name} · {overview?.hosted ? "Private Boat" : isolated ? "Sandbox" : "Cloud"}</h3>
       {overview && <CloudActivity w={w} overview={overview} compact />}
     </div>
     {isolated && <NewWorkerTask key={`${overview.user.id}:${w.id}`} w={w} overview={overview} />}
@@ -46,9 +46,9 @@ export function CloudTaskChat({ w, m, overview, close }: { w: Workspace; m: Mach
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [sharing, setSharing] = useState(false);
-  if (overview.sandbox && overview.privateTasks) return <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col px-5 py-4 text-ui">
+  if (overview.privateTasks) return <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col px-5 py-4 text-ui">
     <Conversation key={m.id} full workspace={w.id} m={m} overview={overview} close={close}
-      access={<span className="text-xs text-muted-foreground">Private · Sandbox</span>} />
+      access={<span className="text-xs text-muted-foreground">{overview.hosted ? "Private · Boat" : "Private · Sandbox"}</span>} />
   </div>;
   async function run(action: () => Promise<void>) {
     if (busy) return;

@@ -41,6 +41,7 @@ export type PendingPrompt = { id: string; text: string; state: "queued" | "uncer
 export type Provider = "anthropic" | "openai" | "xai" | "mistral" | "vercel" | "github";
 export type Catalog = {
   sandbox?: { enrollment: boolean; checkout: boolean };
+  hosted?: { enrollment: boolean; checkout: boolean; setup: boolean };
   privateTasks?: boolean;
   apiAccess?: boolean;
   taskActivity?: boolean;
@@ -56,7 +57,7 @@ export type Catalog = {
 export type Workspace = {
   feed?: CloudFeed;
   admin?: boolean; workflow?: { prefix: string; states: string[]; labels: string[] };
-  id: string; name: string; owner: boolean; plan: string | null; billing: boolean;
+  id: string; name: string; owner: boolean; plan: string | null; billing: boolean; portalAvailable?: boolean;
   verifiedUntil?: number;
   transcripts?: Transcript[];
   sources: { id: string; name: string; tracker: "linear" | "github" }[];
@@ -91,7 +92,7 @@ function publish(overview?: Overview, selected = "", signup = account.signup) {
   if (overview) {
     const key = signupKey(overview.user.id);
     if (!account.overview && !signup) signup = readLocalStorage<SignupStep>(key, null);
-    if (!overview.sandbox && signup === "plans" && overview.workspaces.some(w => w.plan)) signup = "setup";
+    if (!overview.sandbox && !overview.hosted && signup === "plans" && overview.workspaces.some(w => w.plan)) signup = "setup";
     if (signup && (!account.overview || signup !== account.signup)) writeLocalStorage(key, signup);
   }
   account = { overview, selected, hasSession: signedIn(), signup };
@@ -130,13 +131,14 @@ export function selectWorkspace(id: string) {
 }
 
 function currentWorkspace({ overview, selected }: typeof account, billing = false) {
-  if (overview?.sandbox && !billing) return;
+  if ((overview?.sandbox || overview?.hosted) && !billing) return;
   return overview?.workspaces.find(item => item.id === selected)
     ?? overview?.workspaces.find(item => item.plan) ?? overview?.workspaces[0];
 }
 
 export function hasWorkspace(user: string, workspace: string) {
-  return !account.overview?.sandbox && account.overview?.user.id === user && account.overview.workspaces.some(w => w.id === workspace && !!w.plan);
+  const { overview } = account;
+  return !overview?.sandbox && !overview?.hosted && overview?.user.id === user && overview.workspaces.some(w => w.id === workspace && !!w.plan);
 }
 
 export function activeCloudWorkspace(user: string) {
@@ -165,7 +167,7 @@ export function useCloudAccount(scope: boolean | "tasks" = false) {
 
 export function useCloudPlan() {
   const { overview } = useCloudAccount();
-  return !overview?.sandbox && !!overview?.workspaces.some(w => w.plan);
+  return !overview?.sandbox && !overview?.hosted && !!overview?.workspaces.some(w => w.plan);
 }
 
 export function useCloudSync() {
@@ -219,6 +221,25 @@ export async function loadOverview() {
   return overview;
 }
 
+function hostedOrigin() {
+  if (!endpoint || new URL(endpoint).origin !== endpoint) return false;
+  return endpoint.startsWith("https://") || (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window) &&
+    /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(endpoint));
+}
+
+export function hostedHandoff(url: string) {
+  return !!endpoint && hostedOrigin() && typeof url === "string" && url.startsWith(endpoint) &&
+    /^\/handoff\/[\w-]{43}$/.test(url.slice(endpoint.length));
+}
+
+export function canProvision(overview: Overview, workspace: string) {
+  const latest = account.overview;
+  const w = currentWorkspace(account, true);
+  return latest?.hosted?.setup && latest.user.id === overview.user.id && w?.id === workspace && w.owner && !!w.plan &&
+    latest.versions.anthropic === overview.versions.anthropic && latest.versions.github === overview.versions.github &&
+    !w.projects.some(p => !p.archived);
+}
+
 export async function request<T>(path: string, data?: object, bearer = token, previewCode?: string): Promise<T> {
   if (!endpoint || !/^(https:\/\/[^/]+|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$/.test(endpoint)) {
     throw new Error("Use an HTTPS or local Carbon Cloud address.");
@@ -235,6 +256,9 @@ export async function request<T>(path: string, data?: object, bearer = token, pr
   const result = await response.json();
   if (!response.ok) {
     throw Object.assign(new Error(result.message || "Couldn’t reach Carbon Cloud."), { status: response.status });
+  }
+  if ((path === "plans" || path === "overview") && result.hosted && !hostedOrigin()) {
+    throw new Error("Use an HTTPS address for hosted Carbon Cloud.");
   }
   if (path === "api/auth/sign-up/email" || path === "api/auth/sign-in/email") {
     await setSession(response.headers.get("set-auth-token") ?? "", path === "api/auth/sign-up/email" ? "signup" : "login");

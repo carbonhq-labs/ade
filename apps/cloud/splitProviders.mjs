@@ -33,7 +33,7 @@ export async function billingService(config) {
         const location = await app.checkout.redeem(handoff[1]);
         return res.writeHead(303, { Location: location }).end();
       }
-      if (config.polar.demo && req.url.startsWith("/fixture/")) {
+      if (config.profile !== "boat" && config.polar.demo && req.url.startsWith("/fixture/")) {
         return await config.polar.demo(req, res, app.billing.webhook);
       }
       requireThat(req.method === "POST" && req.url === "/polar", "Unknown route.", 404);

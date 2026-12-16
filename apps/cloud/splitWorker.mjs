@@ -7,7 +7,7 @@ import { environments } from "./environments.mjs";
 import { machines } from "./machines.mjs";
 import { taskActivity } from "./taskActivity.mjs";
 import { taskApi } from "./taskApi.mjs";
-import { Refusal, requireThat, sizes } from "./plans.mjs";
+import { now, Refusal, requireThat, sizes } from "./plans.mjs";
 import { privateTaskDriver } from "./boat.mjs";
 
 export async function privateWorker(config, driver) {
@@ -30,7 +30,8 @@ async function runWorker(config, connect) {
   const authSecret = config.encryptionSecret;
   let owner, driver;
   try {
-    owner = await acquireWorker(store);
+    const hosted = config.profile === "boat" && !!config.organizationId;
+    owner = await acquireWorker(store, hosted);
     driver = await connect(owner.guard);
     await owner.guard();
     const guarded = {
@@ -145,6 +146,12 @@ async function runWorker(config, connect) {
       await fleet.sweep(!driver.reconnect);
       await owner.guard();
       await activity.tick();
+      if (hosted) {
+        const ids = driver.sizes.filter(s => s.available).map(s => s.id);
+        const published = await store.run("UPDATE split_runtime SET available_sizes=? WHERE id=1 AND owner=? AND expires>?",
+          ids, owner.id, now());
+        requireThat(published.changes, "Worker lease lost.", 503);
+      }
     }
     catch (error) { clearInterval(heartbeat); throw error; }
     if (!config.manual) {

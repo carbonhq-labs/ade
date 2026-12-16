@@ -61,6 +61,22 @@ const monitor = { columns: { select: {
   split_billing_retries: "due", split_entitlements: "verified",
 } } };
 
+const setup = {
+  select: `${common.select} members projects provider_connections split_setup_tickets`,
+  insert: "projects project_details project_config provider_connections",
+  columns: {
+    select: { user: "id emailVerified", session: "id userId expiresAt" },
+    update: { workspaces: "split_guard", members: "split_guard", split_setup_tickets: "used" },
+  },
+};
+
+function runtimePolicies(hosted) {
+  if (!hosted) return policies;
+  const api = { ...policies.api };
+  for (const op of ["select","insert","delete"]) api[op] += " split_setup_tickets";
+  return { ...policies, api, setup };
+}
+
 export async function grantMonitor(store, deployment) {
   const { db } = await store.one("SELECT current_database() AS db");
   await store.atomic(() => grantRole(store, db, login(deployment, "monitor"), monitor));
@@ -97,7 +113,7 @@ async function grantRole(store, db, name, policy) {
   if (policy.sequences) await store.run(`GRANT USAGE ON SEQUENCE ${words(policy.sequences).join(",")} TO ${to}`);
 }
 
-export async function installRoles(store, deployment) {
+export async function installRoles(store, deployment, hosted = false) {
   const { db } = await store.one("SELECT current_database() AS db");
   await store.atomic(async () => {
     await store.run(`REVOKE ALL ON DATABASE ${quote(db)} FROM PUBLIC`);
@@ -105,7 +121,7 @@ export async function installRoles(store, deployment) {
     for (const table of ["workspaces", "members", "dispatch_lock"]) {
       await store.run(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS split_guard BOOLEAN CHECK (split_guard IS NULL)`);
     }
-    for (const [role, policy] of Object.entries(policies)) {
+    for (const [role, policy] of Object.entries(runtimePolicies(hosted))) {
       await grantRole(store, db, login(deployment, role), policy);
     }
     const worker = quote(login(deployment, "worker"));
@@ -126,13 +142,19 @@ export async function installRoles(store, deployment) {
       await store.run(`CREATE POLICY split_change ON ${table} FOR UPDATE TO ${worker} USING (${condition})
         WITH CHECK (${table === "api_writes" ? "accepted=1" : condition})`);
     }
+    if (hosted) {
+      await store.run("DROP POLICY IF EXISTS setup_add ON project_config");
+      await store.run(`CREATE POLICY setup_add ON project_config FOR INSERT TO ${quote(login(deployment, "setup"))}
+        WITH CHECK (EXISTS (SELECT 1 FROM projects p WHERE p.id=project_config.project AND p.creator=project_config.member
+          AND p.audience='private'))`);
+    }
     await store.run("ALTER TABLE split_manifest ADD COLUMN IF NOT EXISTS policies TEXT");
     await store.run("UPDATE split_manifest SET policies=? WHERE id=1", await policyDigest(store));
   });
 }
 
-export async function verifyRole(store, { deployment, role }) {
-  const policy = role === "monitor" ? monitor : policies[role];
+export async function verifyRole(store, { deployment, role, profile, organizationId }) {
+  const policy = role === "monitor" ? monitor : runtimePolicies(profile === "boat" && !!organizationId)[role];
   const name = login(deployment, role);
   if (["migrate","status","erase"].includes(role)) {
     const db = await store.one(`SELECT 1 FROM pg_database WHERE datname=current_database() AND NOT datistemplate

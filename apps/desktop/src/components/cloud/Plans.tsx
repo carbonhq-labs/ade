@@ -40,7 +40,7 @@ function Usage({ plan, sizes }: { plan: Plan; sizes: Sizes }) {
   </>;
 }
 
-function PlanCard({ plan, sizes, choose }: { plan: Plan; sizes: Sizes; choose: (id: string) => void }) {
+function PlanCard({ plan, sizes, choose, hosted }: { plan: Plan; sizes: Sizes; choose: (id: string) => void; hosted: boolean }) {
   const largest = sizes.at(-1);
   return <article className="flex min-w-0 flex-col rounded-xl bg-card p-1.5 text-left shadow-(--shadow-surface) ring-1 ring-foreground/10 dark:bg-[color-mix(in_oklab,var(--background),var(--card)_45%)]">
     <header className="relative isolate flex h-[124px] flex-col justify-between overflow-hidden rounded-[calc(var(--radius-xl)-6px)] bg-[#0a0e14] px-5 py-[21px] text-white">
@@ -56,36 +56,48 @@ function PlanCard({ plan, sizes, choose }: { plan: Plan; sizes: Sizes; choose: (
         <li><Clock aria-hidden /><span><strong>{plan.minutes.toLocaleString("en-US")}</strong> machine minutes</span>
           <Detail label={plan.name + " machine hours"}><Usage plan={plan} sizes={sizes} /></Detail>
         </li>
-        <li><Users aria-hidden />Unlimited members
-          <Detail label={plan.name + " member pricing"}>The monthly price covers the whole workspace. Adding teammates costs nothing extra.</Detail>
-        </li>
-        <li><KeyRound aria-hidden />Your own model keys
-          <Detail label={plan.name + " model billing"}>Connect your model provider in Settings → Accounts. Your provider bills you separately for model usage.</Detail>
-        </li>
+        {hosted ? <>
+          <li><FolderGit2 aria-hidden />Private GitHub project</li>
+          <li><KeyRound aria-hidden />Your Anthropic API key</li>
+        </> : <>
+          <li><Users aria-hidden />Unlimited members
+            <Detail label={plan.name + " member pricing"}>The monthly price covers the whole workspace. Adding teammates costs nothing extra.</Detail>
+          </li>
+          <li><KeyRound aria-hidden />Your own model keys
+            <Detail label={plan.name + " model billing"}>Connect your model provider in Settings → Accounts. Your provider bills you separately for model usage.</Detail>
+          </li>
+        </>}
       </ul>
       <ul className="grid gap-0.5 px-2.5 py-3">
         <li><Cpu aria-hidden />{largest ? <span>Up to <strong>{largest.cpu} CPU / {largest.ram} GB</strong></span> : "Machines unavailable"}</li>
-        <li><FolderGit2 aria-hidden />Shared projects</li>
-        <li><Cloud aria-hidden />Cloud tasks and Atoms</li>
+        {hosted ? <>
+          <li><Cloud aria-hidden />Claude Code on Boat</li>
+          {largest && <li><Clock aria-hidden />{sizes.length > 1 && `${sizes[0].weight}–`}{largest.weight}× machine minutes</li>}
+        </> : <>
+          <li><FolderGit2 aria-hidden />Shared projects</li>
+          <li><Cloud aria-hidden />Cloud tasks and Atoms</li>
+        </>}
       </ul>
     </div>
     <div className="px-2.5 pt-1 pb-2.5">
-      <Button type="button" className="h-7 w-full rounded-md! text-xs" onClick={() => choose(plan.id)}>Get {plan.name}</Button>
+      <Button type="button" className="h-7 w-full rounded-md! text-xs" disabled={hosted && !largest} onClick={() => choose(plan.id)}>Get {plan.name}</Button>
     </div>
   </article>;
 }
 
-export default function Plans({ catalog, choose }: { catalog: Catalog; choose: (id: string) => void }) {
+export default function Plans({ catalog, choose, account }: { catalog: Catalog; choose: (id: string) => void; account?: string }) {
   return <section className="@container pt-3 text-center" aria-labelledby="plan-title">
     <h2 id="plan-title" className="text-[22px]! font-medium tracking-tight">Choose a plan</h2>
-    <p className="mt-1 text-sm text-muted-foreground">{catalog.sandbox
+    <p className="mt-1 text-sm wrap-anywhere text-muted-foreground">{catalog.hosted
+      ? <>Polar will charge you monthly for {account}. Anthropic bills model usage separately.</>
+      : catalog.sandbox
       ? "Polar sandbox · Test checkout only. No real charges or paid machines."
       : "One monthly subscription for your workspace."}</p>
     <p className="mt-1.5 text-xs text-muted-foreground">Free includes local tasks with your own subscriptions and keys.</p>
     {catalog.preview && <p className="mt-2">Test checkout only. Machines and Cloud Atoms are disabled in this preview.</p>}
     <TooltipProvider delayDuration={180}>
       <div className="mt-6 grid grid-cols-[minmax(0,22rem)] justify-center gap-3 @min-[666px]:grid-cols-3">
-        {catalog.plans.map(plan => <PlanCard key={plan.id} plan={plan} choose={choose}
+        {catalog.plans.map(plan => <PlanCard key={plan.id} plan={plan} choose={choose} hosted={!!catalog.hosted}
           sizes={catalog.sizes.filter(size => sizeAllowed({ plan: plan.id }, size)).sort((a, b) => a.cpu - b.cpu)} />)}
       </div>
     </TooltipProvider>

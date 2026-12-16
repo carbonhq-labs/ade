@@ -13,6 +13,67 @@ export function sandbox(env) {
   };
 }
 
+export const polarId = id => typeof id === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) &&
+  id !== "00000000-0000-0000-0000-000000000000";
+
+export function livePolar(env) {
+  const { CARBON_BOAT_POLAR_TOKEN: accessToken, CARBON_BOAT_POLAR_WEBHOOK: secret,
+    CARBON_BOAT_POLAR_ORGANIZATION: organizationId } = env;
+  const products = plans.map(p => env[`CARBON_BOAT_${p.id.toUpperCase()}_PRODUCT`]);
+  const credential = value => typeof value === "string" && /^\S{32,}$/.test(value) &&
+    !/(?:^|[_-])(?:sandbox|test|demo|fixture)(?:[_-]|$)/i.test(value);
+  requireThat(credential(accessToken) && /^polar_oat_[\w-]+$/.test(accessToken) && credential(secret) &&
+    accessToken !== secret && polarId(organizationId) && products.every(polarId) && new Set(products).size === plans.length &&
+    !env.POLAR_ACCESS_TOKEN && !env.POLAR_WEBHOOK_SECRET && !env.CARBON_SPLIT_SANDBOX_TOKEN && !env.CARBON_SPLIT_SANDBOX_WEBHOOK &&
+    plans.every(({ id }) => !env[`CARBON_SPLIT_${id.toUpperCase()}_PRODUCT`] && !env[`POLAR_${id.toUpperCase()}_PRODUCT`]),
+    "Use dedicated live Polar organization credentials and three monthly product IDs.", 503);
+  return { api: createPolar({ accessToken, environment: "production", organizationId }),
+    products, secret, organizationId, live: true };
+}
+
+function fixedPrice(price, id, amount) {
+  return polarId(price?.id) && price.product_id === id && price.source === "catalog" && price.is_archived === false &&
+    price.amount_type === "fixed" && price.price_currency === "usd" && price.price_amount === amount;
+}
+
+function liveProduct(product, id, { products, organizationId }) {
+  const plan = plans[products.indexOf(id)];
+  return plan && product?.id === id && product.organization_id === organizationId && product.is_archived === false &&
+    product.is_recurring === true && product.recurring_interval === "month" && product.recurring_interval_count === 1 &&
+    Array.isArray(product.prices) && product.prices.length === 1 && fixedPrice(product.prices[0], id, plan.dollars * 100);
+}
+
+export function liveCheckout(order, polar) {
+  const id = order?.product_id;
+  const plan = plans[polar.products.indexOf(id)];
+  return plan && polarId(order.id) && order.organization_id === polar.organizationId &&
+    order.currency === "usd" && order.amount === plan.dollars * 100 && order.allow_trial === false &&
+    order.allow_discount_codes === false && order.discount_id === null && order.discount_amount === 0 &&
+    order.net_amount === order.amount && order.is_free_product_price === false && liveProduct(order.product, id, polar) &&
+    Array.isArray(order.products) && order.products.length === polar.products.length &&
+    polar.products.every(pid => {
+      const product = order.products.find(p => p?.id === pid);
+      const prices = order.prices?.[pid] ?? product?.prices;
+      return liveProduct(product, pid, polar) && Array.isArray(prices) && prices.length === 1 &&
+        fixedPrice(prices[0], pid, product.prices[0].price_amount) && prices[0].id === product.prices[0].id &&
+        (pid !== id || prices[0].id === order.product.prices[0].id);
+    }) &&
+    (order.product_price_id == null || order.product_price_id === order.product.prices[0].id) &&
+    (order.product_price == null || (fixedPrice(order.product_price, id, order.amount) &&
+      order.product_price.id === order.product.prices[0].id));
+}
+
+export function liveSubscription(sub, customer, state, polar) {
+  return sub?.id === state.id && sub.customer_id === customer.id && sub.customer?.id === customer.id &&
+    sub.customer.external_id === customer.external_id && sub.customer.organization_id === polar.organizationId &&
+    sub.customer.deleted_at === null && sub.ended_at === null && sub.paused_at === null &&
+    sub.discount_id === null && state.discount_id === null &&
+    sub.recurring_interval_count === 1 && ["product_id","status","amount","currency","recurring_interval",
+      "current_period_start","current_period_end","ends_at"].every(field => sub[field] === state[field]) &&
+    liveProduct(sub.product, sub.product_id, polar) && Array.isArray(sub.prices) && sub.prices.length === 1 &&
+    fixedPrice(sub.prices[0], sub.product_id, sub.amount) && sub.prices[0].id === sub.product.prices[0].id;
+}
+
 const seconds = date => Math.floor(Date.parse(date) / 1000);
 
 export function billing(store, { api, products, secret }, url) {

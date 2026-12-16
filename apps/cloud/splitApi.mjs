@@ -4,19 +4,21 @@ import { bearer } from "better-auth/plugins";
 import { toNodeHandler } from "better-auth/node";
 import { agents } from "./connections.mjs";
 import { machines } from "./machines.mjs";
-import { plans, sizes, field, Refusal, requireThat } from "./plans.mjs";
+import { now, plans, sizes, field, Refusal, requireThat } from "./plans.mjs";
 import { recordActivity } from "./settings.mjs";
 import { read } from "./service.mjs";
 import { deployment, signInConfig } from "./splitDeployment.mjs";
 import { taskApi } from "./taskApi.mjs";
 import { onboarding } from "./splitOnboarding.mjs";
+import { setupTicket } from "./splitSetup.mjs";
 
 export async function hostedApi(config) {
+  const hosted = config.profile === "boat";
   requireThat(config.role === "api" && !config.driver && !config.workerSecret && !config.encryptionSecret,
     "Do not give the API worker credentials.", 503);
   const origins = ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", config.url];
   if (config.desktopOrigin) {
-    requireThat(/^http:\/\/(127\.0\.0\.1|localhost):[0-9]{1,5}$/.test(config.desktopOrigin) &&
+    requireThat(!hosted && /^http:\/\/(127\.0\.0\.1|localhost):[0-9]{1,5}$/.test(config.desktopOrigin) &&
       new URL(config.desktopOrigin).origin === config.desktopOrigin, "Use a loopback desktop origin.", 503);
     origins.push(config.desktopOrigin);
   }
@@ -33,9 +35,16 @@ export async function hostedApi(config) {
     },
   };
   const { access } = machines(store, { disabled: true }, models, {}, { authSecret: config.identitySecret });
-  const catalog = { apiAccess: true, compute: false, local: true, demo: false, providers: [],
-    sandbox: { enrollment: !!config.mail, checkout: !!app.checkout }, agents: { claude_code: agents.claude_code }, plans, sizes };
-  const api = taskApi(store, { access }, models, catalog, config.identitySecret, app);
+  const enrollment = { enrollment: !!config.mail, checkout: !!app.checkout };
+  const catalog = { apiAccess: true, compute: false, local: !hosted, demo: false, providers: [],
+    ...hosted ? { hosted: { ...enrollment, setup: true } } : { sandbox: enrollment },
+    agents: { claude_code: agents.claude_code }, plans, sizes };
+  async function availableSizes() {
+    if (!hosted) return sizes;
+    const worker = await store.one("SELECT available_sizes FROM split_runtime WHERE id=1 AND expires>?", now());
+    return sizes.map(s => ({ ...s, available: s.available !== false && !!worker?.available_sizes?.includes(s.id) }));
+  }
+  const api = taskApi(store, { access }, models, { ...catalog, availableSizes }, config.identitySecret, app);
 
   async function handle(req, res) {
     const json = (data, status = 200) => {
@@ -56,10 +65,10 @@ export async function hostedApi(config) {
         res.setHeader("Access-Control-Expose-Headers", "set-auth-token");
       }
       if (req.method === "OPTIONS") return res.writeHead(204).end();
-      if (req.method === "GET" && path === "/plans") return json(catalog);
+      if (req.method === "GET" && path === "/plans") return json({ ...catalog, sizes: await availableSizes() });
       if (req.method === "GET" && (path === "/return" || path.startsWith("/return?"))) {
         res.setHeader("Content-Type", "text/plain; charset=utf-8");
-        return res.end("Return to Carbon to check your sandbox subscription. Payment must be verified before a plan activates.");
+        return res.end(`Return to Carbon to check your ${hosted ? "" : "sandbox "}subscription. Payment must be verified before a plan activates.`);
       }
       if (path === "/health" && req.method === "GET") {
         const { workerOnline } = await app.stats();
@@ -82,7 +91,8 @@ export async function hostedApi(config) {
       const action = path.slice(1);
       const task = app.chats && /^desktop\/(create|reply|receipt|read)$/.exec(action);
       const handoff = app.checkout && ["checkout","portal"].includes(action);
-      requireThat(task || handoff || ["overview","apiKeyCreate","apiKeyList","apiKeyRevoke","onboarding/workspace"].includes(action), "Unknown route.", 404);
+      requireThat(task || handoff || (hosted && action === "onboarding/setup") ||
+        ["overview","apiKeyCreate","apiKeyList","apiKeyRevoke","onboarding/workspace"].includes(action), "Unknown route.", 404);
       const session = await auth.api.getSession({ headers: new Headers({ authorization: req.headers.authorization ?? "" }) });
       requireThat(session?.user, "Sign in again.", 401);
       const { id, name, email } = session.user;
@@ -98,16 +108,18 @@ export async function hostedApi(config) {
             requireThat(current.plan === w.plan && current.expires === w.expires, "Check your subscription again.", 402);
             w.verifiedUntil = verifiedUntil;
           } catch (error) {
-            if (config.profile !== "isolated" || error.status !== 402) throw error;
-            workspaces[index] = { id: w.id, name: w.name, owner: w.owner, billing: w.billing, plan: null,
+            if (!app.chats || error.status !== 402) throw error;
+            workspaces[index] = { id: w.id, name: w.name, owner: w.owner, billing: w.billing, portalAvailable: w.portalAvailable, plan: null,
               expires: null, used: 0, reserved: 0, invites: [], members: [], sources: [], projects: [], machines: [] };
           }
         }
         const versions = await models.versions(id);
-        return json({ ...catalog, privateTasks: !!app.chats, user: { id, name, email }, workspaces, versions, connections: Object.keys(versions), providers: [] });
+        return json({ ...catalog, sizes: await availableSizes(), privateTasks: !!app.chats,
+          user: { id, name, email }, workspaces, versions, connections: Object.keys(versions), providers: [] });
       }
       const body = await data(task ? 100 * 1024 : undefined);
       const workspace = field(body?.workspace, "workspace");
+      if (action === "onboarding/setup") return json(await setupTicket(app, workspace, id, session.session.id));
       if (task) {
         const result = await api.desktopTask(task[1], workspace, id, session.session.id, body);
         if (task[1] === "receipt" && ["queued","claimed"].includes(result.state)) {

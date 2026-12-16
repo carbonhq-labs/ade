@@ -38,7 +38,7 @@ function Demo() {
           {sections.filter(s => s !== "Activity" || w.admin).map(s => <Button variant={s === section ? "secondary" : "ghost"} size="sm" key={s} onClick={() => setSection(s)}>{s}</Button>)}
         </nav>
       </>}
-      {overview?.sandbox && overview.privateTasks && team?.plan && <div className="mb-5 grid gap-3">
+      {overview?.privateTasks && team?.plan && <div className="mb-5 grid gap-3">
         <CloudTaskRows w={team} search="" selected={selected} />
         {task && <div className="flex h-[55dvh] rounded-2xl border border-border">
           <CloudTaskChat key={task.id} w={team} m={task} overview={overview} close={() => select("")} />

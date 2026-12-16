@@ -53,7 +53,8 @@ export function apiKeys(store, models, catalog, verify) {
     const { harness, modelProvider, size, consent } = config;
     requireThat(typeof harness === "string" && Object.hasOwn(catalog.agents, harness) &&
       catalog.agents[harness].includes(modelProvider), "Choose a supported agent.");
-    const rate = size && catalog.sizes.find(item => item.id === size);
+    const rates = size && catalog.availableSizes ? await catalog.availableSizes() : catalog.sizes;
+    const rate = size && rates.find(item => item.id === size);
     if (size) requireThat(rate && canRun(w.plan, rate), "Machine size unavailable.", 403);
     const versions = await models.versions(member);
     requireThat(versions[modelProvider] && consent?.model === versions[modelProvider] &&

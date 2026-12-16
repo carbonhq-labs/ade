@@ -20,7 +20,7 @@ function fields(value, keys) {
     Object.keys(value).every(key => keys.includes(key)), "Check the setup fields.");
 }
 
-function location(repo, branch) {
+export function location(repo, branch) {
   requireThat(typeof repo === "string" && repo.length <= 180 &&
     /^[a-z0-9][a-z0-9-]*\/[a-z0-9_][a-z0-9._-]*$/i.test(repo), "Use a GitHub repository such as owner/repo.");
   requireThat(branch === "" || (typeof branch === "string" && branch.length <= 200 && branch !== "HEAD" &&
