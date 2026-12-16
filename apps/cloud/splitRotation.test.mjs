@@ -202,6 +202,17 @@ test("identity rotation preserves accepted writes, refuses claims and rolls back
   });
 });
 
+test("revocation cannot cascade into a workspace through a new foreign key", postgres, async t => {
+  const { f, env, owner } = await fixture(t);
+  const db = f.owner.store;
+  await db.run("INSERT INTO login_codes VALUES('code','challenge','token',1)");
+  await db.run("ALTER TABLE workspaces ADD COLUMN code TEXT REFERENCES login_codes ON DELETE CASCADE");
+  await db.run("INSERT INTO workspaces(id,name,code) VALUES('studio','Studio','code')");
+  await f.stop();
+  await assert.rejects(rotate(env, "apply"), /deletion paths/);
+  await owner(async c => assert.ok(await c.one("SELECT 1 FROM workspaces WHERE id='studio' AND code='code'")));
+});
+
 test("corrupt ciphertext rolls back sign-out, earlier rewraps and manifest changes together", postgres, async t => {
   const { f, env, owner } = await fixture(t);
   const db = f.owner.store;

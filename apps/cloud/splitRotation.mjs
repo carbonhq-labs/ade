@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 import { database } from "./database.mjs";
 import { Refusal, requireThat } from "./plans.mjs";
-import { maintenanceConfig } from "./hostedMaintenance.mjs";
+import { lockHostedTables, maintenanceConfig, verifyDeletionPaths } from "./hostedMaintenance.mjs";
 import { preflight } from "./splitDeployment.mjs";
 import { verifyRole } from "./splitRoles.mjs";
 import { hash } from "./store.mjs";
@@ -25,10 +25,7 @@ function settings(env, action) {
 
 async function stopped(store, config, pins) {
   await verifyRole(store, config);
-  await store.run("SET LOCAL row_security = off");
-  await store.run(`LOCK TABLE cloud_mode, split_manifest, split_runtime, machines, dispatch_jobs, machine_leases, usage,
-    account, session, verification, login_codes, split_onboarding_codes, split_setup_tickets, split_checkout_tickets,
-    provider_connections, project_config IN ACCESS EXCLUSIVE MODE NOWAIT`);
+  await lockHostedTables(store);
   requireThat(!await store.one(`SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
     AND pid<>pg_backend_pid() AND backend_type IS DISTINCT FROM 'autovacuum worker'`), "Stop all database clients.");
   const row = await store.one(`SELECT * FROM split_manifest WHERE id=1
@@ -79,7 +76,6 @@ function rewrap(context, current, replacement, apply) {
 async function credentials(store, current, replacement, apply) {
   const unsupported = ["machines", "api_writes", "project_recipes", "review_rounds", "review_findings",
     "pending_prompts", "machine_jobs", "task_delivery", "artifacts", "artifact_requests", "crew_items", "crew_requests"];
-  await store.run(`LOCK TABLE ${unsupported.join(",")} IN SHARE MODE NOWAIT`);
   const history = unsupported.map(table => `SELECT 1 FROM ${table}`).join(" UNION ALL ");
   requireThat(!await store.one(history + " LIMIT 1"), "Encryption rotation requires a pre-compute deployment.");
   requireThat(!await store.one("SELECT 1 FROM provider_connections GROUP BY nonce HAVING count(*)>1 LIMIT 1"),
@@ -117,6 +113,7 @@ export async function rotate(env, action) {
   try {
     await store.atomic(async () => {
       await stopped(store, config, pins);
+      await verifyDeletionPaths(store);
       if (identity) await revoke(store, apply);
       if (encryption) await credentials(store, config.encryptionSecret, encryption, apply);
       if (apply) {

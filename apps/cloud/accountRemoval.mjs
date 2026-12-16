@@ -6,40 +6,19 @@ import { deployment, preflight } from "./splitDeployment.mjs";
 import { deleteWorkspaceData } from "./service.mjs";
 import { setupBuilds } from "./setupBuilds.mjs";
 import { checkCleanup } from "./accountRemovalEvidence.mjs";
-
-const tables = `account api_keys api_pins api_writes artifact_requests artifact_versions artifacts cloud_mode
-  crew_items crew_requests dispatch_audit dispatch_jobs dispatch_lock github_receipts grants hosted_handoffs
-  hosted_holds hosted_preview_grants hosted_work invite_targets invites issue_details issue_sources login_codes
-  machine_job_boots machine_jobs machine_leases machine_setup machines member_details members pending_handoffs
-  pending_prompts port_previews previous_sessions project_builds project_config project_copies project_details
-  project_recipes projects provider_connections recipe_sync review_findings review_rounds review_settings reviews
-  schedule_approvals schedule_events schedule_policies schedule_projects schedule_runs schedules session
-  sharing_defaults snapshot_cleanup snapshot_cleanup_retry split_billing_receipts split_billing_retries split_chats
-  split_checkout_tickets split_deleted_customers split_entitlements split_manifest split_onboarding_codes split_runtime
-  split_setup_tickets task_cursors task_delivery task_events task_follows task_labels task_notices transcripts usage
-  user verification workflow workflow_results workspace_log workspaces`.split(/\s+/);
+import { lockHostedTables, verifyDeletionPaths } from "./hostedMaintenance.mjs";
 
 async function offline(store, pins, identitySecret) {
-  await store.run("SET LOCAL row_security=off");
-  await store.run("SET LOCAL statement_timeout='10s'");
-  await store.run(`LOCK TABLE ${tables.map(name => `public."${name}"`).join(",")} IN ACCESS EXCLUSIVE MODE NOWAIT`);
+  await lockHostedTables(store);
   requireThat(!await store.one(`SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()
     AND (backend_type IS NULL OR backend_type='client backend')`), "Stop all other database clients.");
-  requireThat(!await store.one(`SELECT 1 FROM pg_tables WHERE schemaname='public' AND NOT (tablename=ANY(?::text[]))
-    UNION ALL SELECT 1 FROM pg_rules WHERE schemaname='public'
-    UNION ALL SELECT 1 FROM pg_trigger WHERE (NOT tgisinternal OR tgenabled<>'O') AND tgrelid IN
-      (SELECT oid FROM pg_class WHERE relnamespace='public'::regnamespace)
-    UNION ALL SELECT 1 FROM pg_constraint WHERE contype='f' AND (NOT convalidated OR connamespace<>'public'::regnamespace
-      OR conrelid IN ('github_receipts'::regclass,'split_billing_receipts'::regclass,'split_deleted_customers'::regclass))
-      AND confrelid IN (SELECT oid FROM pg_class WHERE relnamespace='public'::regnamespace)
-    UNION ALL SELECT 1 WHERE current_setting('session_replication_role')<>'origin'`, tables),
-  "Unexpected schema. Review before deleting.");
+  await verifyDeletionPaths(store);
   const manifest = await store.one(`SELECT binding,version,preview_domain,identity FROM split_manifest WHERE id=1`);
   requireThat(manifest?.version === 7 && hash(JSON.stringify([manifest.binding, manifest.preview_domain, 7])) === pins &&
     manifest.identity === hash(identitySecret) && (await store.one("SELECT mode FROM cloud_mode WHERE id=1"))?.mode === "split-boat",
   "Check hosted deployment and identity pins.");
-  const runtime = await store.one(`SELECT current_database() AS database,heartbeat FROM split_runtime
-    WHERE id=1 AND owner IS NULL AND expires=0`);
+  const runtime = await store.one(`SELECT current_database() AS database,heartbeat AS stopped FROM split_runtime
+    WHERE id=1 AND owner IS NULL AND expires=0 AND available_sizes IS NULL`);
   requireThat(runtime, "Shut the worker down cleanly.");
   return runtime;
 }
@@ -126,7 +105,7 @@ export async function accountRemoval(config, { action, request, evidence, cleanu
   const { store } = app;
   try {
     return await store.atomic(async () => {
-      const { database, heartbeat } = await offline(store, pins, config.identitySecret);
+      const { database, stopped } = await offline(store, pins, config.identitySecret);
       const user = await store.one(`SELECT id FROM "user" WHERE id=? AND email=? AND "emailVerified"=true`, account, email);
       const owned = await store.all("SELECT id,name,customer FROM workspaces WHERE owner=? ORDER BY id", account);
       requireThat(user && isDeepStrictEqual(workspaces, owned.map(({ id, name }) => ({ id, name }))) &&
@@ -145,7 +124,7 @@ export async function accountRemoval(config, { action, request, evidence, cleanu
       checkCleanup(cleanupKey, config.proofKeys.publicKey, evidence, {
         deployment: config.deployment, pins, database, account, workspaces: owned.map(({ id, customer }) => ({ id, customer })),
         disks, credentials,
-      }, fleet, at, heartbeat);
+      }, fleet, at, stopped);
       const summary = { action, workspaces: owned.length, machines: disks.length, credentials: credentials.length };
       if (action === "check") return summary;
       const recipient = createHmac("sha256", config.identitySecret)

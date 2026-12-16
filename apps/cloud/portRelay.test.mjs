@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
 import { createServer, request } from "node:http";
 import { createServer as tcpServer } from "node:net";
-import { finished } from "node:stream/promises";
 import test from "node:test";
 import { Refusal } from "./plans.mjs";
 import { portRelay, relay } from "./portRelay.mjs";
@@ -21,10 +20,6 @@ async function preview(t, handler, authorize = async () => {}) {
     try { await relay(req, res, local, authorize); }
     catch (error) {
       assert(error instanceof Refusal);
-      if (error.status === 413 && req.headers.connection === "close") {
-        req.resume();
-        await finished(req);
-      }
       res.writeHead(error.status).end(error.message);
     }
   });

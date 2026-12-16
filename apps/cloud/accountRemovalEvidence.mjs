@@ -2,7 +2,7 @@ import { createPublicKey, verify } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { requireThat } from "./plans.mjs";
 
-export function checkCleanup(key, billingKey, evidence, expected, fleet, at, heartbeat) {
+export function checkCleanup(key, billingKey, evidence, expected, fleet, at, stopped) {
   const { statement, signature } = evidence ?? {};
   const format = { type: "spki", format: "der" };
   const signer = createPublicKey({ ...format, key: Buffer.from(key, "base64") });
@@ -18,7 +18,7 @@ export function checkCleanup(key, billingKey, evidence, expected, fleet, at, hea
   }), "Cleanup evidence does not cover this account.");
   requireThat(inventory?.deployment === expected.deployment && inventory.complete === true &&
     Array.isArray(inventory.items) && Number.isSafeInteger(inventory.capturedAt) &&
-    inventory.capturedAt >= Math.max(at - 120, heartbeat ?? 0) && inventory.capturedAt <= at,
+    inventory.capturedAt > (stopped ?? 0) && inventory.capturedAt >= at - 120 && inventory.capturedAt <= at,
   "Require a fresh complete provider inventory after shutdown.");
 
   const providers = new Set();

@@ -6,6 +6,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { Refusal, requireThat } from "./plans.mjs";
 
 const loopback = "127.0.0.1";
+const maxUpload = 1024 * 1024;
 const unavailable = () => new Refusal(502, "Couldn’t reach the preview server.");
 const alive = child => child && child.exitCode === null && !child.signalCode && !child.killed;
 const validPort = port => Number.isInteger(port) && port > 0 && port <= 65535;
@@ -112,7 +113,7 @@ async function exchange(req, port, signal, authorize) {
   const { method, url: path } = req;
   const headers = select(req.headers, ["accept", "accept-language", "content-type", "range"]);
   headers["accept-encoding"] = "identity";
-  const upload = await read(req, 1024 * 1024, 413);
+  const upload = await read(req, maxUpload, 413);
   if (method === "HEAD" || method === "GET") requireThat(!upload.length, "Unexpected preview request body.");
   else requireThat(await authorize() !== false, "Preview access denied.", 403);
   signal.throwIfAborted();
@@ -169,7 +170,13 @@ export async function relay(req, res, localPort, authorize) {
     await finished(res, { cleanup: true });
   } catch (error) {
     if (res.headersSent || res.destroyed) return;
-    if (!req.complete) res.shouldKeepAlive = false;
+    if (!req.complete) {
+      res.shouldKeepAlive = false;
+      if (error.status === 413 && Number(req.headers["content-length"]) <= 2 * maxUpload) {
+        req.resume();
+        await finished(req, { cleanup: true, signal: AbortSignal.timeout(100) }).catch(() => {});
+      }
+    }
     throw error instanceof Refusal ? error : unavailable();
   } finally {
     clearTimeout(timer);

@@ -10,7 +10,7 @@ Environment=PATH=/opt/carbon/bin:/usr/bin:/bin
 EnvironmentFile=/etc/carbon/hosted.env
 EnvironmentFile=/etc/carbon/roles/monitor.env
 EnvironmentFile=/etc/carbon/roles/monitor-alerts.env
-ExecStart=/usr/bin/env node monitorAlerts.mjs
+ExecStart=/usr/bin/env node monitorAlerts.mjs --log-queue
 TimeoutStartSec=25s
 UMask=0077
 NoNewPrivileges=yes

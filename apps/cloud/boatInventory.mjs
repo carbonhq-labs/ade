@@ -31,18 +31,21 @@ export function inventory(deployment, data, capturedAt) {
 
 export function hostedAllocation(boat, { deployment, workerSecret }) {
   const proof = id => createHmac("sha256", workerSecret).update(JSON.stringify(["carbon/boat-allocation/v1", deployment, id])).digest("hex");
+  const fleet = async () => page(JSON.parse(await boat("list", "--all", "--json")));
   return {
     label: id => "carbon_allocation=" + proof(id),
-    async removeUnrecorded(id) {
-      requireThat(machineId.test(id), "Invalid machine identity.", 409);
-      const rows = page(JSON.parse(await boat("list", "--label", `carbon_cloud=${id}`, "--json")));
+    async remove(id, provider, remember) {
+      requireThat(machineId.test(id) && (provider == null || /^bx_\w+$/.test(provider)), "Invalid machine identity.", 409);
+      const matches = vm => vm.id === provider || vm.labels?.carbon_cloud === id;
+      const rows = provider ? (await fleet()).filter(matches) :
+        page(JSON.parse(await boat("list", "--label", `carbon_cloud=${id}`, "--json")));
       if (!rows.length) return;
       const [row] = rows;
       requireThat(rows.length === 1 && row.access === "owner" && row.labels?.carbon_cloud === id &&
-        row.labels.carbon_allocation === proof(id), "Cannot verify the interrupted allocation.", 409);
+        (provider ? row.id === provider : row.labels.carbon_allocation === proof(id)), "Cannot verify the interrupted allocation.", 409);
+      if (!provider) await remember(row.id);
       await boat("delete", row.id, "--yes");
-      const remaining = page(JSON.parse(await boat("list", "--all", "--json")));
-      requireThat(!remaining.some(vm => vm.id === row.id || vm.labels?.carbon_cloud === id), "Boat cleanup still pending.", 503);
+      requireThat(!(await fleet()).some(vm => vm.id === row.id || vm.labels?.carbon_cloud === id), "Boat cleanup still pending.", 503);
     },
   };
 }

@@ -16,6 +16,8 @@ Arm an independent dead-man check **before the first tick**, outside the runner.
 
 `node monitorAlerts.mjs` runs one check (15 seconds maximum) and one POST (4 seconds). Exit 0 means healthy, 2 means incident, 1 means failed check, configuration or delivery. Watch the unit for delivery failures too: the next tick sends current state, not a replay of missed events. Do not admit work until the on-call operator verifies incident, recovery and missing-heartbeat routing.
 
+The systemd unit adds `--log-queue`. Each valid check writes the database time and queued, claimed, failed and expired counts to the local journal before delivery. Compare `queue.failed` and `queue.expired` across checks; historical failures alone do not keep an incident open. The receiver never gets these counters.
+
 ## Rehearse without contacting an operator
 
 From `apps/cloud` with Node 24, OpenSSL, no provider credentials and `CARBON_TEST_PG_SOCKET` set to a disposable Postgres socket, run `CARBON_TEST_REAL_HEARTBEAT=1 node --test monitorAlerts.test.mjs`. Require zero skips. The independent loopback TLS receiver waits through two one-minute gaps: before any valid report, and after a healthy report. The ordinary suite advances its test clock instead. The receiver records expected pages in memory, not in a real pager.

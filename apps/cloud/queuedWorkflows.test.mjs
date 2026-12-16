@@ -532,6 +532,39 @@ test("a transient Atom resume retries after cleanup but an unconfirmed send neve
   assert.equal(sends, 1);
 });
 
+test("a failed first provider write cannot strand a disk when cleanup loses the label", options, async t => {
+  const { f, desktop, post, store } = await fixture(t);
+  await store.run(`CREATE FUNCTION refuse_initial_save() RETURNS trigger AS $$
+    BEGIN RAISE EXCEPTION 'initial save unavailable'; END; $$ LANGUAGE plpgsql`);
+  await store.run(`CREATE TRIGGER initial_save BEFORE UPDATE OF provider ON machines
+    FOR EACH ROW WHEN (OLD.state='starting') EXECUTE FUNCTION refuse_initial_save()`);
+  const { boat } = f.transport;
+  const attempts = [];
+  let missingLabel = false;
+  f.transport.boat = async (op, ...args) => {
+    if (op === "delete") {
+      attempts.push((await store.one("SELECT provider FROM machines")).provider);
+      missingLabel = true;
+      return;
+    }
+    const result = await boat(op, ...args);
+    if (op !== "list" || !missingLabel) return result;
+    const data = JSON.parse(result);
+    data.sandboxes = args[0] === "--all" ? data.sandboxes.map(vm => ({ ...vm, labels: {} })) : [];
+    return JSON.stringify(data);
+  };
+  await f.restart();
+  await post("desktop/create", { ...desktop, requestId: randomUUID(), prompt: "Test initial save" }, 202);
+  await f.worker.drain();
+  await f.restart();
+  assert.deepEqual(attempts, ["bx_onboarding0"]);
+  assert.deepEqual(await store.one("SELECT provider,state FROM machines"), { provider: "bx_onboarding0", state: "deleting" });
+  assert((await store.one(`SELECT "end" AS until FROM usage`)).until > now());
+  await boat("delete", attempts[0]);
+  await f.worker.maintain();
+  assert.equal((await store.one("SELECT state FROM machines")).state, "deleted");
+});
+
 test("signing out during Atom setup blocks the first model call and returns the reservation", options, async t => {
   const { f, desktop, post, store } = await fixture(t);
   const { initialize } = f.transport.api;
@@ -670,6 +703,13 @@ test("full workspaces defer new machines but can still run an interval on a live
     await f.worker.drain();
     atom = (await post("desktop/receipt", { ...desktop, requestId })).taskId;
     assert(atom);
+  }
+  for (let n = 0; n < 30; n++) {
+    await f.worker.maintain();
+    const chat = await post("desktop/read", { ...desktop, id: atom });
+    if (!chat.working && chat.messages.at(-1)?.role === "assistant") break;
+    if (n === 29) assert.fail("Atom initialization did not finish");
+    await wait(100);
   }
   await run("reviewSettings", { ...policy, enabled: true, mode: "manual" });
   await run("reviewSettings", { project, run: 1 });

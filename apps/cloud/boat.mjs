@@ -272,11 +272,11 @@ print(json.dumps([int(p) for p in sys.argv[1:] if missing(p)]))`;
     } catch {}
     return { state: "unknown" };
   }
-  async function stop(m, remove) {
+  async function stop(m, remove, remember) {
     disconnect(m.id);
     if (remove) {
-      if (m.provider) await boat("delete", machineId(m), "--yes");
-      else if (allocation) await allocation.removeUnrecorded(m.id);
+      if (allocation) await allocation.remove(m.id, m.provider, remember);
+      else if (m.provider) await boat("delete", machineId(m), "--yes");
       else await boat("delete", "--label", "carbon_cloud=" + m.id, "--yes");
     } else {
       const before = await providerInfo(m);

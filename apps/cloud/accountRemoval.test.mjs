@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import test from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
 import { accountRemoval } from "./accountRemoval.mjs";
 import { checkCleanup } from "./accountRemovalEvidence.mjs";
 import { database } from "./database.mjs";
@@ -35,7 +36,7 @@ test("cleanup requires a separate signer, exact scope and a complete independent
   assert.throws(() => check(ok, cleanupKey));
   assert.throws(() => check({ ...ok, signature: "0".repeat(128) }));
   assert.throws(() => check(signed({ ...scope, account: randomUUID() }, snapshot)));
-  for (const change of [{ complete: false }, { deployment: "another" }, { capturedAt: 889 }, { capturedAt: 1001 },
+  for (const change of [{ complete: false }, { deployment: "another" }, { capturedAt: 889 }, { capturedAt: 890 }, { capturedAt: 1001 },
     { items: [] }, { items: [item, item] }, { items: [{ ...item, machine: fleet[2].id }] },
     { items: [item, { id: "bx_target", machine: fleet[0].id, state: "stopped" }] },
     { items: [item, { id: "bx_lost", machine: null, state: "running" }] }]) {
@@ -102,14 +103,16 @@ async function fixture(t) {
   const scope = { deployment: name, database: name, pins: preflight(config), account,
     workspaces: [{ id: workspace, customer: customer.id }], disks: [{ id: machine, provider: "bx_fixture" }],
     credentials: ["anthropic", "github"].map(provider => ({ provider, version: versions[provider] })) };
+  const beforeStop = now();
   await f.stop();
+  await wait(1000 - Date.now() % 1000 + 10);
   const inventory = { deployment: name, complete: true, capturedAt: now(), items: [] };
   const input = { action: "remove", confirm: `REMOVE ${name} ${account}`, cleanupKey, request, evidence: signed(scope, inventory) };
   async function db(fn) {
     const conn = database(null, config.databaseUrl);
     try { return await fn(conn); } finally { await conn.close(); }
   }
-  return { config, db, input, other, workspace, machine, account };
+  return { config, db, input, other, workspace, machine, account, beforeStop };
 }
 
 test("offline v7 deletion refuses unsafe state and removes only the verified private account", {
@@ -202,5 +205,29 @@ test("offline v7 deletion refuses unsafe state and removes only the verified pri
     assert.deepEqual(await c.all("SELECT id,name FROM workspaces"), other.workspaces);
     for (const table of ["session", "account"]) assert.deepEqual(await c.all(`SELECT "userId" FROM ${table}`), [{ userId: other.account }]);
     assert.equal((await c.all("SELECT 1 FROM split_onboarding_codes")).length, 1);
+  });
+});
+
+test("account removal refuses extra or missing cascades even on known tables", {
+  skip: !process.env.CARBON_TEST_PG_SOCKET,
+}, async t => {
+  const { config, db, input, other, account, machine, beforeStop } = await fixture(t);
+  const { inventory } = input.evidence.statement;
+  const stale = signed(input.evidence.statement, { ...inventory, capturedAt: beforeStop });
+  await assert.rejects(accountRemoval(config, { ...input, evidence: stale }), /after shutdown/);
+  await db(async c => {
+    await c.run(`ALTER TABLE session ADD COLUMN referrer TEXT REFERENCES "user" ON DELETE CASCADE`);
+    await c.run(`UPDATE session SET referrer=? WHERE "userId"=?`, account, other.account);
+  });
+  await assert.rejects(accountRemoval(config, input), /deletion paths/);
+  await db(async c => {
+    assert.ok(await c.one(`SELECT 1 FROM session WHERE "userId"=? AND referrer=?`, other.account, account));
+    await c.run("ALTER TABLE session DROP COLUMN referrer");
+    await c.run("ALTER TABLE split_chats DROP CONSTRAINT split_chats_machine_fkey");
+  });
+  await assert.rejects(accountRemoval(config, input), /deletion paths/);
+  await db(async c => {
+    assert.ok(await c.one(`SELECT 1 FROM "user" WHERE id=?`, account));
+    assert.ok(await c.one("SELECT 1 FROM split_chats WHERE machine=?", machine));
   });
 });

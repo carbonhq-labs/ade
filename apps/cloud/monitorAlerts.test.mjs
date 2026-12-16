@@ -23,6 +23,11 @@ test("only known, positive incident counts leave the monitor; no output or incon
   const alerts = { overdueDeliveries: 8, proofDeadlineMismatch: 2 };
   assert.deepEqual(event(2, alerts), { event: "incident", alerts });
   assert.deepEqual(event(0, {}), resolved);
+  const history = [];
+  const queue = { ...report.queue, failed: 500, expired: 27 };
+  const stdout = JSON.stringify({ ...report, queue: { ...queue, private: secret() } });
+  assert.deepEqual(monitorEvent({ status: 0, stdout }, row => history.push(row)), resolved);
+  assert.deepEqual(history, [{ at: report.at, queue }]);
   for (const invalid of [undefined, null, [], {}, { [secret()]: 1 }, { overdueJobs: "prompt" },
     { staleProofs: -1 }, { lostClaims: 1.2 }, { missingInventory: 1 }, { workerOffline: 1 }]) {
     assert.deepEqual(event(2, invalid), failed);
@@ -59,12 +64,13 @@ async function receiver(t, onDrill) {
   await once(server, "listening");
   t.after(() => { server.closeAllConnections(); server.close(); });
   const origin = `https://127.0.0.1:${server.address().port}`;
-  async function run(status, env, expected) {
+  async function run(status, env, expected, logQueue = false) {
     const options = { timeout: 22000, env: { NODE_EXTRA_CA_CERTS: `${dir}/cert`, CARBON_MONITOR_ALERT_URL: `${origin}/receive`,
       CARBON_MONITOR_ALERT_TOKEN: token, ...env } };
     const before = seen.length;
+    const args = logQueue ? ["monitorAlerts.mjs", "--log-queue"] : ["monitorAlerts.mjs"];
     const { error, stdout, stderr } = await new Promise(resolve =>
-      execFile(process.execPath, ["monitorAlerts.mjs"], options, (error, stdout, stderr) => resolve({ error, stdout, stderr })));
+      execFile(process.execPath, args, options, (error, stdout, stderr) => resolve({ error, stdout, stderr })));
     assert.equal(error ? error.code : 0, status);
     assert(!(stdout + stderr).includes(token) && !(stdout + stderr).includes(origin));
     if (!expected) {
@@ -72,7 +78,13 @@ async function receiver(t, onDrill) {
       return assert.match(stderr, /^Monitor alert not delivered\.[^\n]*\n$/);
     }
     assert.equal(stderr, "");
-    assert.deepEqual(JSON.parse(stdout), expected);
+    const lines = stdout.trim().split("\n").map(line => JSON.parse(line));
+    if (logQueue) {
+      const trend = lines.shift();
+      assert(Number.isSafeInteger(trend.at));
+      assert.deepEqual(trend, { at: trend.at, queue: { queued: 0, claimed: 0, failed: 0, expired: 0 } });
+    }
+    assert.deepEqual(lines, [expected]);
     assert.deepEqual(seen.slice(before), [{ method: "POST", authorized: true, body: expected }]);
   }
   return { dir, server, origin, seen, run, token };
@@ -180,6 +192,7 @@ test("a separate v7 runner posts incidents, recovery and loss of monitoring to a
     await run(2, env, { event: "incident", alerts: { orphanProvider: 1 } });
     await snapshot({});
     await run(0, env, resolved);
+    await run(0, env, resolved, true);
     await snapshot({ capturedAt: now() - 121 });
     await run(1, env, failed);
     await snapshot({});

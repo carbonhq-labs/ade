@@ -23,8 +23,10 @@ Evidence: `{"statement":{...},"signature":"<lowercase hex>"}`. The independent v
 }
 ```
 
-List all target workspaces and machines in database ID order, retaining JSON `null` for missing customer IDs and deleted machines' cleared provider IDs. List credentials by provider. Use `[]` for empty lists. Replace `capturedAt` with Unix seconds after shutdown, at most 120 seconds old. The complete dedicated Boat inventory must contain **only** the other accounts' remaining disks, each exactly once as `{"id":"bx_…","machine":"<label UUID>","state":"stopped"}`.
+List all target workspaces and machines in database ID order, retaining JSON `null` for missing customer IDs and deleted machines' cleared provider IDs. List credentials by provider. Use `[]` for empty lists. On clean shutdown the hosted worker clears `available_sizes` and sets `split_runtime.heartbeat` to the database shutdown time. Wait until the next whole second before **starting** inventory capture. `capturedAt` must be strictly later than shutdown and at most 120 seconds old. If an older worker left advertised sizes, do not clear them by hand. The complete dedicated Boat inventory must contain **only** the other accounts' remaining disks, each exactly once as `{"id":"bx_…","machine":"<label UUID>","state":"stopped"}`.
 
 **Limits:** Shared membership or history, grants, handoffs, previews, linked publication, reviews, schedules and unsupported records can require manual review. Some blockers are fleet-wide. No partial removal or override. The transaction removes scoped history, login sessions, credentials and onboarding codes; hashed billing receipts, customer tombstones and GitHub replay receipts stay. Backups, WAL, logs, mail, third-party copies and previously downloaded data need separate handling. Reconcile removals before restoring any backup.
 
-Test with `node --test accountRemoval.test.mjs` and a disposable `CARBON_TEST_PG_SOCKET` plus `PGPORT`. Require two passes, zero skips. Only synthetic provider data is tested.
+The command checks the v7 deletion relationships before touching data. A missing cascade can leave records behind; an extra one can delete another account's data. If the check fails, review the schema and the command together rather than dropping constraints.
+
+Test with `node --test accountRemoval.test.mjs` and a disposable `CARBON_TEST_PG_SOCKET` plus `PGPORT`. Require three passes, zero skips. Only synthetic provider data is tested.

@@ -36,14 +36,16 @@ test("interrupted Boat allocation cleanup refuses ambiguous, foreign or incomple
     page([{ ...row, labels: { carbon_cloud: id } }]), page([{ ...row, labels: { ...row.labels, carbon_cloud: randomUUID() } }]),
     { ...page([row]), pageInfo: { hasMore: true } }]) {
     response = invalid;
-    await assert.rejects(allocation.removeUnrecorded(id));
+    await assert.rejects(allocation.remove(id, null, () => assert.fail("unverified allocation")), /inventory|allocation/);
   }
   assert(calls.every(args => args.join(" ") === `list --label carbon_cloud=${id} --json`));
   response = page([row]);
-  await assert.rejects(allocation.removeUnrecorded(id), /pending/);
+  await assert.rejects(allocation.remove(id, null, () => { throw new Error("storage failure"); }), /storage failure/);
+  assert(!calls.some(([op]) => op === "delete"));
+  await assert.rejects(allocation.remove(id, null, saved => assert.equal(saved, row.id)), /pending/);
   assert.deepEqual(calls.at(-2), ["delete", row.id, "--yes"]);
   response = page([]);
-  await allocation.removeUnrecorded(id);
+  await allocation.remove(id, row.id);
   assert.equal(calls.filter(([op]) => op === "delete").length, 1);
 });
 
@@ -55,5 +57,8 @@ test("removing the label without removing the disk is not a successful cleanup",
     if (flag === "--label") row.labels = { carbon_cloud: id, carbon_allocation: allocation.label(id).split("=")[1] };
     return JSON.stringify(page([row]));
   }, { workerSecret: secret(), deployment: "test" });
-  await assert.rejects(allocation.removeUnrecorded(id), /pending/);
+  let saved;
+  await assert.rejects(allocation.remove(id, null, provider => { saved = provider; }), /pending/);
+  assert.equal(saved, "bx_lost");
+  await assert.rejects(allocation.remove(id, saved), /Cannot verify/);
 });

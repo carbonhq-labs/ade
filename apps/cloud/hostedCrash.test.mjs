@@ -74,7 +74,7 @@ test("a v7 worker killed between allocation and save leaves exactly one recovera
     assert.equal(alerts.lostClaims, 1);
     assert.equal(alerts.providerMismatch, 1);
     const removed = [];
-    const replacement = await privateBoatWorker(f.workerConfig, {
+    const transport = {
       ...f.transport,
       async boat(op, ...args) {
         if (op === "limits") return f.transport.boat(op, ...args);
@@ -84,11 +84,24 @@ test("a v7 worker killed between allocation and save leaves exactly one recovera
         }
         assert.equal(op, "delete");
         assert.deepEqual(args, [row.id, "--yes"]);
+        assert.equal((await store.one("SELECT provider FROM machines")).provider, row.id);
         removed.push(row.id);
-        items = [];
+        items = [{ ...row, labels: {} }];
       },
-    });
+    };
+    const first = await privateBoatWorker(f.workerConfig, transport);
     try {
+      await first.drain();
+      await first.maintain();
+      assert.deepEqual(removed, [row.id]);
+      assert.deepEqual(await store.one("SELECT state,provider FROM machines"), { state: "deleting", provider: row.id });
+      assert.equal((await report()).alerts.providerMismatch, 1);
+    } finally { await first.close(); }
+    const replacement = await privateBoatWorker(f.workerConfig, transport);
+    try {
+      assert.equal((await store.one("SELECT state FROM machines")).state, "deleting");
+      assert.equal((await store.one(`SELECT "end" AS until FROM usage`)).until > now(), true);
+      items = [];
       await replacement.drain();
       await replacement.maintain();
       assert.deepEqual(removed, [row.id]);

@@ -11,7 +11,7 @@ const codes = new Set([
 const failed = { event: "checkFailed", alerts: {} };
 const count = value => Number.isSafeInteger(value) && value >= 0;
 
-export function monitorEvent({ status, stdout, error }) {
+export function monitorEvent({ status, stdout, error }, recordQueue) {
   if (error || ![0, 2].includes(status)) return failed;
   let report;
   try { report = JSON.parse(stdout); } catch { return failed; }
@@ -23,16 +23,18 @@ export function monitorEvent({ status, stdout, error }) {
   const entries = Object.entries(alerts);
   if ((status === 2) !== (entries.length > 0) ||
       entries.some(([code, value]) => !codes.has(code) || !count(value) || value === 0)) return failed;
+  const { queued, claimed, failed: failures, expired } = queue;
+  recordQueue?.({ at, queue: { queued, claimed, failed: failures, expired } });
   return { event: status === 2 ? "incident" : "resolve", alerts: Object.fromEntries(entries) };
 }
 
-function check(env) {
+function check(env, recordQueue) {
   if (env.CARBON_SPLIT_PROFILE !== "boat" || env.CARBON_BOAT_DELIVERY !== "1") return failed;
   if (Object.keys(env).some(key => env[key] && /^(BOAT_|HOG_|POSTHOG_|RESEND_|PGOPTIONS$|DATABASE_URL$)/.test(key))) return failed;
   const script = fileURLToPath(new URL("./split.mjs", import.meta.url));
   return monitorEvent(spawnSync(process.execPath, [script, "monitor"], {
     env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 15000, killSignal: "SIGKILL", maxBuffer: 65536,
-  }));
+  }), recordQueue);
 }
 
 export function alertSender(url, token, drill = false) {
@@ -54,10 +56,11 @@ export function alertSender(url, token, drill = false) {
 }
 
 async function run() {
-  if (process.argv.length !== 2) throw new Error();
+  const logQueue = process.argv.length === 3 && process.argv[2] === "--log-queue";
+  if (process.argv.length !== 2 && !logQueue) throw new Error();
   const { CARBON_MONITOR_ALERT_URL: url, CARBON_MONITOR_ALERT_TOKEN: token, ...env } = process.env;
   const send = alertSender(url, token);
-  const message = check(env);
+  const message = check(env, logQueue ? report => console.log(JSON.stringify(report)) : undefined);
   await send(message);
   console.log(JSON.stringify(message));
   process.exitCode = message.event === "resolve" ? 0 : message.event === "incident" ? 2 : 1;
