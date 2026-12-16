@@ -11,16 +11,18 @@ import { livePolar, sandbox } from "./billing.mjs";
 import { billingService, verificationMail } from "./splitProviders.mjs";
 import { setupService } from "./splitSetup.mjs";
 import { githubPublisher } from "./publicationGithub.mjs";
+import { invitedPair } from "./splitOnboarding.mjs";
 
 process.umask(0o077);
 const env = process.env;
 const offline = process.argv[2] === "preflight";
 const role = process.argv[offline ? 3 : 2];
-const boat = env.CARBON_SPLIT_PROFILE === "boat";
+const signIn = env.CARBON_SPLIT_PROFILE === "signin";
+const boat = signIn || env.CARBON_SPLIT_PROFILE === "boat";
 const hosted = boat && ["boat-api","boat-billing","boat-setup"].includes(role);
 const config = {
   role: hosted ? role.slice(5) : role === "grant-monitor" ? "status" : ["boat-check","boat-worker"].includes(role) ? "worker" : role,
-  deployment: env.CARBON_SPLIT_NAME, profile: env.CARBON_SPLIT_PROFILE,
+  deployment: env.CARBON_SPLIT_NAME, profile: signIn ? "boat" : env.CARBON_SPLIT_PROFILE,
   databaseUrl: env.CARBON_SPLIT_DATABASE_URL, file: env.CARBON_SPLIT_FILE,
   url: env.CARBON_SPLIT_URL, dispatchSecret: env.CARBON_DISPATCH_SECRET,
   proofSecret: env.CARBON_PROOF_SECRET, identitySecret: env.CARBON_IDENTITY_SECRET,
@@ -45,8 +47,13 @@ function hostedEnvironment() {
     throw new Error("Use a hosted v7 role.");
   }
   const allowed = new Set([...shared, ...roles[role]].map(key => `CARBON_${key}`));
+  if (signIn) {
+    if (!["migrate", "boat-api"].includes(role)) throw new Error("Sign-in staging has no provider services.");
+    allowed.add("CARBON_SIGNIN_EMAILS");
+    config.signInEmails = invitedPair(env.CARBON_SIGNIN_EMAILS);
+  }
   if (hosted) allowed.add("CARBON_BOAT_LISTEN_PORT");
-  if (!offline && hosted) allowed.add("CARBON_BOAT_HOSTED_APPROVE");
+  if (!offline && hosted) allowed.add(signIn ? "CARBON_SIGNIN_APPROVE" : "CARBON_BOAT_HOSTED_APPROVE");
   if (!offline && role === "boat-worker") {
     allowed.add("CARBON_BOAT_APPROVE");
     allowed.add("CARBON_BOAT_PUBLISH_APPROVE");
@@ -73,6 +80,8 @@ function hostedEnvironment() {
 }
 
 async function run() {
+  if (signIn && env.CARBON_BOAT_DELIVERY !== "1") throw new Error("Use the hosted v7 schema for sign-in staging.");
+  if (!signIn && (env.CARBON_SIGNIN_EMAILS || env.CARBON_SIGNIN_APPROVE)) throw new Error("Keep staging separate.");
   if (env.BOAT_API_KEY || env.POLAR_ACCESS_TOKEN || env.POLAR_WEBHOOK_SECRET || env.PREVIEW_CODE || env.DATABASE_URL ||
       !["rehearsal","isolated","boat"].includes(config.profile)) throw new Error("Use a dedicated deployment.");
   if ((!hosted || role !== "boat-billing") && (env.CARBON_BOAT_POLAR_TOKEN || env.CARBON_BOAT_POLAR_WEBHOOK ||
@@ -106,7 +115,7 @@ async function run() {
     config.delivery = env.CARBON_BOAT_DELIVERY === "1";
     config.previewDomain = env.CARBON_BOAT_PREVIEW_DOMAIN;
     if (hosted) {
-      config.approveHosted = env.CARBON_BOAT_HOSTED_APPROVE;
+      config.approveHosted = signIn ? env.CARBON_SIGNIN_APPROVE : env.CARBON_BOAT_HOSTED_APPROVE;
       if (role !== "boat-setup") config.billingUrl = config.url;
       if (role === "boat-api") config.mail = verificationMail(env.CARBON_BOAT_SENDMAIL ?? "");
       if (role === "boat-billing") {

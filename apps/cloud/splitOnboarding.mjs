@@ -25,7 +25,13 @@ function address(value) {
   return email;
 }
 
-export function onboarding(store, { mail, identitySecret }, auth) {
+export function invitedPair(value) {
+  const pair = value?.split(",").map(address).sort();
+  requireThat(pair?.length === 2 && pair[0] !== pair[1], "Invite two distinct staging addresses.", 503);
+  return pair;
+}
+
+export function onboarding(store, { mail, identitySecret, signInEmails }, auth) {
   const digest = (...parts) => createHmac("sha256", identitySecret)
     .update(JSON.stringify(["split-onboarding", ...parts])).digest("hex");
 
@@ -106,6 +112,10 @@ export function onboarding(store, { mail, identitySecret }, auth) {
       Object.keys(data).every(key => allowed[action].includes(key)), "Check onboarding fields.");
     if (action === "workspace") return workspace(field(data.name, "workspace name"), member);
     const email = address(data.email);
+    if (signInEmails && !signInEmails.includes(email)) {
+      if (action === "start") return {};
+      throw new Refusal(400, invalid);
+    }
     return action === "start" ? start(email) : finish(email, data);
   };
 }
