@@ -152,9 +152,9 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
       d.base, d.head, d.prepared?.sha, openOnly, reviewed]));
     return { files, edits, change: { digest, diff, files: reviewed.map(f => f.path), openOnly } };
   }
-  async function current({ d, gh }) {
+  async function current({ d, gh }, confirmed) {
     if (!d.number) return;
-    const pr = await gh.status(d.number);
+    const pr = confirmed ?? await gh.status(d.number);
     if (!matches(d, pr) || pr.state !== "open") {
       if (!d.finished) stop(d, matches(d, pr) ? `Pull request ${pr.state}.` : "Pull request head or target changed. Publishing stopped.");
       d.finished = true;
@@ -166,6 +166,19 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
     }
     return pr;
   }
+  async function recordPublication(ctx, number, sha, confirmed) {
+    const { d, id } = ctx;
+    const p = d.pending;
+    log(d, `${p.automatic ? "Automatic fix" : d.login} published ${sha.slice(0, 12)} to PR ${number}${p.auto ? " with follow-up enabled" : ""}.`);
+    Object.assign(d, { number, head: sha, files: p.files, auto: p.auto, testCommand: p.testCommand, status: "Open" });
+    delete d.prepared;
+    delete d.pending;
+    delete d.job;
+    await save(id, d);
+    const pr = await current(ctx, confirmed);
+    if (d.finished) await save(id, d);
+    return pr;
+  }
   async function commit(ctx, mode = "publish") {
     const { d, gh, id, check } = ctx;
     const p = d.pending;
@@ -173,6 +186,19 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
     const edits = patches(files, p.files);
     let sha = await gh.ref(d.branch);
     requireThat(d.number || d.prepared || mode !== "publish" || !sha, "The task branch already exists.", 409);
+    if (mode !== "publish" && d.prepared && !edits.length) {
+      requireThat(sha === parent, "The task branch changed.", 409);
+      const number = await gh.find(d.branch, d.base);
+      if (!number) {
+        delete d.pending;
+        return;
+      }
+      const pr = await gh.status(number);
+      requireThat(matches({ ...d, head: sha }, pr), "The pull request changed.", 409);
+      p.auto = false;
+      delete p.testCommand;
+      return recordPublication(ctx, number, sha, pr);
+    }
     if (mode === "inspect" && (!sha || sha === parent)) {
       if (sha && !d.number) d.prepared ??= { sha, files: [] };
       delete d.pending;
@@ -209,15 +235,7 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
       return;
     }
     number ??= await gh.open(d.branch, d.base, p.title, p.draft, sha);
-    log(d, `${p.automatic ? "Automatic fix" : d.login} published ${sha.slice(0, 12)} to PR ${number}${p.auto ? " with follow-up enabled" : ""}.`);
-    Object.assign(d, { number, head: sha, files: p.files, auto: p.auto, testCommand: p.testCommand, status: "Open" });
-    delete d.prepared;
-    delete d.pending;
-    delete d.job;
-    await save(id, d);
-    const pr = await current(ctx);
-    if (d.finished) await save(id, d);
-    return pr;
+    return recordPublication(ctx, number, sha);
   }
   async function publish(ctx, data) {
     const { d, id } = ctx;

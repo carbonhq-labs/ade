@@ -199,6 +199,46 @@ test("a dropped PR response is inspected after restart, not replayed", async t =
   assert.equal(f.state.pushes, 1);
 });
 
+for (const result of ["accepted", "absent", "retargeted"]) {
+  test(`an interrupted PR-only retry is reconciled without replay: ${result}`, async t => {
+    const f = await fixture(t);
+    f.state.failOpen = true;
+    await assert.rejects(f.publish(), { status: 502 });
+    f.restart();
+    await f.engine().runQueued(await f.due());
+    const parent = f.pr.head;
+    assert.equal((await f.call("deliveryDiff")).change.openOnly, true);
+    f.state.failOpen = result === "absent";
+    f.state.lostResponse = !f.state.failOpen;
+    await assert.rejects(f.publish(true), { status: 502 });
+    f.restart();
+    f.state.failOpen = false;
+    f.state.lostResponse = false;
+    if (result === "retargeted") f.pr.base = "other";
+    await f.engine().runQueued(await f.due());
+    const status = await f.call("deliveryStatus");
+    assert.equal(status.head, parent);
+    assert.equal(status.auto, false);
+    assert.equal(f.state.pushes, 1);
+    assert.equal(f.state.opens, result === "absent" ? 0 : 1);
+    if (result === "retargeted") {
+      assert.equal(status.hold, true);
+      assert.equal(status.number, undefined);
+    } else if (result === "accepted") {
+      assert.equal(status.number, 12);
+      assert.equal(status.state, "open");
+      const row = await f.db.one("SELECT pr,due FROM task_delivery WHERE machine=?", f.id);
+      assert.equal(row.pr, 12);
+      assert(row.due > 0);
+    } else {
+      assert.equal(status.state, "unpublished");
+      assert.equal((await f.call("deliveryDiff")).change.openOnly, true);
+      assert.equal((await f.publish()).number, 12);
+      assert.equal(f.state.pushes, 1);
+    }
+  });
+}
+
 test("after a push without a PR, review and commit the exact patch against the recovered head", async t => {
   const f = await fixture(t);
   f.state.failOpen = true;
