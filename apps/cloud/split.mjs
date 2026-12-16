@@ -8,7 +8,7 @@ import { privateBoatWorker, privateWorker } from "./splitWorker.mjs";
 import { local } from "./local.mjs";
 import { plans } from "./plans.mjs";
 import { livePolar, sandbox } from "./billing.mjs";
-import { billingService, verificationMail } from "./splitProviders.mjs";
+import { billingService, resendVerification, verificationMail } from "./splitProviders.mjs";
 import { setupService } from "./splitSetup.mjs";
 import { githubPublisher } from "./publicationGithub.mjs";
 import { invitedPair } from "./splitOnboarding.mjs";
@@ -50,6 +50,7 @@ function hostedEnvironment() {
   if (signIn) {
     if (!["migrate", "boat-api"].includes(role)) throw new Error("Sign-in staging has no provider services.");
     allowed.add("CARBON_SIGNIN_EMAILS");
+    if (role === "boat-api") allowed.add("CARBON_SIGNIN_RESEND_KEY");
     config.signInEmails = invitedPair(env.CARBON_SIGNIN_EMAILS);
   }
   if (hosted) allowed.add("CARBON_BOAT_LISTEN_PORT");
@@ -81,7 +82,10 @@ function hostedEnvironment() {
 
 async function run() {
   if (signIn && env.CARBON_BOAT_DELIVERY !== "1") throw new Error("Use the hosted v7 schema for sign-in staging.");
-  if (!signIn && (env.CARBON_SIGNIN_EMAILS || env.CARBON_SIGNIN_APPROVE)) throw new Error("Keep staging separate.");
+  if (!signIn && (env.CARBON_SIGNIN_EMAILS || env.CARBON_SIGNIN_APPROVE || env.CARBON_SIGNIN_RESEND_KEY)) throw new Error("Keep staging separate.");
+  if (signIn && (env.RESEND_API_KEY || (env.CARBON_SIGNIN_RESEND_KEY && env.CARBON_BOAT_SENDMAIL))) {
+    throw new Error("Use one dedicated staging mail transport.");
+  }
   if (env.BOAT_API_KEY || env.POLAR_ACCESS_TOKEN || env.POLAR_WEBHOOK_SECRET || env.PREVIEW_CODE || env.DATABASE_URL ||
       !["rehearsal","isolated","boat"].includes(config.profile)) throw new Error("Use a dedicated deployment.");
   if ((!hosted || role !== "boat-billing") && (env.CARBON_BOAT_POLAR_TOKEN || env.CARBON_BOAT_POLAR_WEBHOOK ||
@@ -117,7 +121,9 @@ async function run() {
     if (hosted) {
       config.approveHosted = signIn ? env.CARBON_SIGNIN_APPROVE : env.CARBON_BOAT_HOSTED_APPROVE;
       if (role !== "boat-setup") config.billingUrl = config.url;
-      if (role === "boat-api") config.mail = verificationMail(env.CARBON_BOAT_SENDMAIL ?? "");
+      if (role === "boat-api") config.mail = env.CARBON_SIGNIN_RESEND_KEY
+        ? resendVerification(env.CARBON_SIGNIN_RESEND_KEY, config.signInEmails)
+        : verificationMail(env.CARBON_BOAT_SENDMAIL ?? "");
       if (role === "boat-billing") {
         config.polar = livePolar(env);
         config.proofKeys.privateKey = env.CARBON_BOAT_PROOF_PRIVATE_KEY;

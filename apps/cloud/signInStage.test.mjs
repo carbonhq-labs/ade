@@ -10,6 +10,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { parseEnv } from "node:util";
 import pg from "pg";
 import { login } from "./splitRoles.mjs";
+import { resendVerification } from "./splitProviders.mjs";
 import { secret } from "./store.mjs";
 
 const host = "signin.example.test";
@@ -43,6 +44,43 @@ test("sign-in staging pins the pair and rejects provider credentials and other r
     run(args, { ...settings, [key]: secret() }, 1);
   }
   for (const role of ["boat-worker", "boat-setup", "boat-billing", "boat-check"]) run(["preflight", role], settings, 1);
+});
+
+test("only the sign-in API can use a dedicated Resend key instead of sendmail", () => {
+  const key = "re_" + secret();
+  const args = ["preflight", "boat-api"];
+  const env = { ...api, CARBON_SPLIT_DATABASE_URL: `postgres://${login(name, "api")}@127.0.0.1:1/${name}`,
+    CARBON_SIGNIN_RESEND_KEY: key };
+  run(args, env, 1);
+  delete env.CARBON_BOAT_SENDMAIL;
+  assert(run(args, env).offline);
+  run(args, { ...env, CARBON_SIGNIN_RESEND_KEY: "bad" }, 1);
+  run(args, { ...env, RESEND_API_KEY: key }, 1);
+  run(["preflight", "migrate"], { ...migration, CARBON_SPLIT_DATABASE_URL: `postgres://owner@127.0.0.1:1/${name}`,
+    CARBON_SIGNIN_RESEND_KEY: key }, 1);
+});
+
+test("Resend sends one transactional code to an invited address and requires confirmation", async () => {
+  const key = "re_" + secret();
+  const email = pair[0], code = secret();
+  const requests = [];
+  const deliver = resendVerification(key, pair, async (url, options) => {
+    requests.push(url);
+    assert.equal(options.method, "POST");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.headers.Authorization, `Bearer ${key}`);
+    const body = JSON.parse(options.body);
+    assert.deepEqual(body.to, [email]);
+    assert.equal(body.from, "Carbon <signin@carbonhq.sh>");
+    assert(body.text.includes(code) && !body.subject.includes(code));
+    return Response.json({ id: randomUUID() });
+  });
+  await assert.rejects(deliver({ email: "other@example.test", code }), { status: 403 });
+  await deliver({ email, code });
+  assert.deepEqual(requests, ["https://api.resend.com/emails"]);
+  for (const response of [Response.json({}), Response.json({ id: " " }), Response.json({ id: "unexpected" }, { status: 429 })]) {
+    await assert.rejects(resendVerification(key, pair, async () => response)({ email, code }), { status: 503 });
+  }
 });
 
 async function port() {

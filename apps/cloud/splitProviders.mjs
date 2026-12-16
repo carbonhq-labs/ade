@@ -5,6 +5,24 @@ import { deployment } from "./splitDeployment.mjs";
 import { read } from "./service.mjs";
 import { Refusal, requireThat } from "./plans.mjs";
 
+const verificationText = code =>
+  `Enter this code in Carbon within 10 minutes:\n\n${code}\n\nIf you did not request it, ignore this email.\n`;
+
+export function resendVerification(key, recipients, send = fetch) {
+  requireThat(/^re_[\w-]{20,}$/.test(key) && recipients?.length === 2, "Check the staging mail settings.", 503);
+  return async ({ email, code }) => {
+    requireThat(recipients.includes(email), "Mail recipient not invited.", 403);
+    const response = await send("https://api.resend.com/emails", {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(15000),
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ from: "Carbon <signin@carbonhq.sh>", to: [email],
+        subject: "Verify your Carbon staging email", text: verificationText(code) }),
+    });
+    const result = await response.json();
+    requireThat(response.ok && typeof result?.id === "string" && result.id.trim(), "Mail submission failed.", 503);
+  };
+}
+
 export function verificationMail(binary) {
   requireThat(isAbsolute(binary), "Use an absolute path for the local mail transport.", 503);
   return ({ email, code }) => new Promise((resolve, reject) => {
@@ -14,8 +32,7 @@ export function verificationMail(binary) {
     child.on("error", reject);
     child.stdin.on("error", reject);
     child.on("close", status => status === 0 ? resolve() : reject(new Error("Mail submission failed.")));
-    child.stdin.end(`To: ${email}\nSubject: Verify your Carbon email\n\n` +
-      `Enter this code in Carbon within 10 minutes:\n\n${code}\n\nIf you did not request it, ignore this email.\n`);
+    child.stdin.end(`To: ${email}\nSubject: Verify your Carbon email\n\n` + verificationText(code));
   });
 }
 
