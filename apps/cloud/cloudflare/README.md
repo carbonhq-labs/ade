@@ -96,6 +96,12 @@ Only one `small` machine can run at a time. The worker checks inventory and incl
 
 Close admission and drain **before** expiry. The process shuts down at the cutoff and rejects new spending, but cleanup can fail and a stopped disk remains. Reconcile every running and stopped provider ID against the signed allocation label and database. If the window has closed or a check fails, use the independent operator login for reconciliation. Never extend the window or delete by label to make the check pass. Verify the lease is released, schedules are absent and inventory is empty.
 
+### Boat start-limit email
+
+Deploy the API before the worker. Set `BOAT_ALERT_EMAIL` to one operator address as an **API Worker secret only**. The API's sending-only Resend key must cover `alerts@carbonhq.sh`. The worker's `PLAN_ALERT` binding targets only the API's `BoatPlanAlert` entrypoint. On every supervised container start, Cloudflare intercepts `http://boat-alert.invalid/limit` privately. Do not add a public route. The compute container never receives mail credentials or the operator address.
+
+When the pinned organization's minute, hour or day window is full with extra starts blocked, worker startup, create and resume checks request an upgrade reminder. A failed start gets one more limits read, never another start. Resend deduplicates across restarts by deployment and UTC day. Delivery is best effort, never authorizes compute and never changes a subscription. This does not watch other clients, the read-only operator preflight or an idle fleet. Test with `node --test cloudflarePlanAlert.test.mjs` before rollout; confirm receipt on the first genuine limit event without exhausting the plan to test it.
+
 ## Invite-only stages
 
 Keep `BETA_EMAILS` on the API only: a comma-separated list of distinct email addresses, not domains or patterns. Do not copy staging settings or credentials. Set `BETA_MODE` separately on the edge and API. Requests to the API fail closed on a stage mismatch. A change to the API secrets replaces the process; verify readiness after the old instance drains.
