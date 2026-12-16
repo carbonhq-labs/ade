@@ -80,7 +80,7 @@ function PlanCard({ plan, sizes, choose, hosted }: { plan: Plan; sizes: Sizes; c
       </ul>
     </div>
     <div className="px-2.5 pt-1 pb-2.5">
-      <Button type="button" className="h-7 w-full rounded-md! text-xs" onClick={() => choose(plan.id)}>Get {plan.name}</Button>
+      <Button type="button" className="h-7 w-full rounded-md! text-xs" disabled={hosted && !largest} onClick={() => choose(plan.id)}>Get {plan.name}</Button>
     </div>
   </article>;
 }

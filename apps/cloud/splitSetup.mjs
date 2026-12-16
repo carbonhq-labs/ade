@@ -76,7 +76,7 @@ export async function setupService(config, send = fetch) {
       requireThat(!versions[provider] || data[provider] === undefined, "Refresh to use your existing connection.", 409);
       const key = versions[provider] ? await models.read(member, provider, versions[provider]) : data[provider];
       requireThat(typeof key === "string" && /^[!-~]{16,512}$/.test(key) &&
-        (provider === "github" || key.startsWith("sk-ant-api-")), `Check the ${provider} connection.`);
+        (provider === "github" ? !key.startsWith("sk-ant-") : key.startsWith("sk-ant-api-")), `Check the ${provider} connection.`);
       keys[provider] = key;
     }
     const setup = [repo, branch, initialize, ...Object.keys(variables), ...Object.values(variables)];

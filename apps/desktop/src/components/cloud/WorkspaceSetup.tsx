@@ -79,6 +79,8 @@ export default function WorkspaceSetup({ onFree }: { onFree?: () => void }) {
       <p>{hosted ? "Hosted" : "Sandbox"} checkout is unavailable for this workspace.</p>
       {onFree && <Button onClick={onFree}>Continue with Free<ArrowRight /></Button>}
     </div>;
+    const manage = hosted && w?.owner && w.portalAvailable &&
+      <Button variant="outline" onClick={() => run(() => portal(w.id))}>Manage subscription</Button>;
     if (pending && !plan) return <section className="mx-auto grid max-w-md justify-items-center gap-4 text-center">
       <h1 className="text-2xl font-medium tracking-tight">Finish checkout in your browser</h1>
       <p className="text-muted-foreground" role="status">{sandbox
@@ -89,13 +91,20 @@ export default function WorkspaceSetup({ onFree }: { onFree?: () => void }) {
         <Button variant="outline" onClick={() => run(() => checkout(pending, choice))}>Reopen checkout</Button>
         <Button onClick={again}><RefreshCw />Check payment</Button>
       </div>
+      {manage}
     </section>;
     if (!w || !plan) return <>
       {w?.billing ? <section className="grid justify-items-center gap-4">
         <h1 className="text-2xl font-medium">Renew {w.name}</h1>
         <Button onClick={() => run(() => portal(w.id))}>Manage subscription</Button>
         <Button variant="outline" onClick={again}>Check subscription</Button>
-      </section> : <Plans catalog={overview} choose={choose} account={account} />}
+      </section> : <>
+        {manage && <div className="mb-3 grid justify-items-center gap-2 text-center">
+          <p className="text-sm text-muted-foreground">No verified plan. Check your existing subscription before starting a new one.</p>
+          {manage}
+        </div>}
+        <Plans catalog={overview} choose={choose} account={account} />
+      </>}
       <div className="mt-6 text-center">
         {onFree ? <Button type="button" variant="outline" onClick={onFree}>Continue with Free<ArrowRight /></Button> : onboarding ? null
           : <Button variant="outline" onClick={() => { setError(""); setRoute("join"); }}><Users />Join a workspace</Button>}

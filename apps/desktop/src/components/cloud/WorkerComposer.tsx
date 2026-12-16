@@ -140,7 +140,7 @@ export function WorkerComposer({ overview, workspace, machine, disabled, working
   const blocked = machine && machine.state !== "running" ? `Machine ${machine.state}.` :
     !project || !overview.versions.anthropic || (hosted && !overview.versions.github) ? hosted
       ? "Check your private project and connections in My account." : "Waiting for a sandbox project and test connection." :
-    hosted && (!plan || !size) ? "No machine is available for this plan." :
+    hosted && (!plan || !sizes.length || (machine && !size)) ? "No machine is available for this plan." :
     disabled ? "Waiting for the worker to update this conversation…" : "";
   return <div className="grid gap-3">
     {status && <p role="status" className="text-muted-foreground">{status}</p>}
@@ -153,7 +153,7 @@ export function WorkerComposer({ overview, workspace, machine, disabled, working
         {!machine && <div className="flex flex-wrap items-center gap-2">
           <SelectField label="Project" value={project?.id ?? ""} onChange={setSelected}
             options={projects.map(p => ({ value: p.id, label: p.name || p.repo || p.id }))} />
-          <SelectField label="Machine size" value={sizeId} onChange={setSize}
+          <SelectField label="Machine size" value={size?.id ?? null} placeholder="Choose a size" onChange={setSize}
             options={sizes.map(s => ({ value: s.id, label: `${s.cpu} CPU / ${s.ram} GB · ${s.weight}×` }))} />
         </div>}
         {plan && size && <p className="text-xs text-pretty wrap-anywhere text-muted-foreground">

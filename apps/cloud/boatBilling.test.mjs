@@ -119,16 +119,50 @@ test("a transient first verification failure lets Polar retry without granting a
   const event = polar.pay(id);
   const order = polar.checkouts.get((await workspace()).checkout);
   const { get } = polar.api.subscriptions;
+  for (const [service, method, status] of [[polar.api.customers, "getStateExternal", 409],
+    [polar.api.subscriptions, "get", 502], [polar.api.checkouts, "get", 502]]) {
+    const original = service[method];
+    service[method] = async () => { throw Object.assign(new Error("not visible yet"), { statusCode: 404 }); };
+    await assert.rejects(send(event), refused(status));
+    service[method] = original;
+  }
+  const customer = polar.customers.get(id);
+  const active = customer.active_subscriptions;
+  customer.active_subscriptions = [];
+  await assert.rejects(send(event), refused(409));
+  customer.active_subscriptions = active;
   polar.api.subscriptions.get = async () => { throw new Error("unavailable"); };
   await assert.rejects(send(event), refused(502));
   polar.api.subscriptions.get = get;
-  order.status = "confirmed";
-  await assert.rejects(send(event), refused(409));
+  for (const status of ["open", "confirmed"]) {
+    order.status = status;
+    await assert.rejects(send(event), refused(409));
+  }
   assert.equal((await workspace()).plan, null);
   order.status = "succeeded";
   await send(event);
   assert.equal((await workspace()).plan, "plus");
   await assert.rejects(send(event), refused(409));
+});
+
+test("a new checkout after cancellation retires the old subscription's verification retry", async t => {
+  const { polar, workspace, visit, id, send, worker, hosted } = await fixture(t);
+  await visit();
+  await send(polar.pay(id));
+  const first = await workspace();
+  const { get } = polar.api.subscriptions;
+  polar.api.subscriptions.get = async () => { throw new Error("unavailable"); };
+  await assert.rejects(send(), refused(502));
+  polar.api.subscriptions.get = get;
+  await assert.rejects(visit(), refused(409));
+  polar.customers.get(id).active_subscriptions = [];
+  await visit("pro");
+  await send(polar.pay(id));
+  const next = await workspace();
+  assert.notEqual(next.subscription, first.subscription);
+  t.mock.timers.tick(60_000);
+  assert.equal(await hosted.refresh(), 0);
+  assert.equal(await worker.verify(next), plans[1]);
 });
 
 test("the live listener rejects foreign checkout and portal replies before redirecting", async t => {

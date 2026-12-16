@@ -54,7 +54,7 @@ function fixture() {
     plans: [{ id: "plus", name: "Carbon Plus", minutes: 30000, dollars: 20 }], agents: { claude_code: ["anthropic"] },
     sizes: [{ id: "default", ram: 8, cpu: 2, weight: 2 }], providers: [] };
   const state = { name: "", paid: false, project: false, task: false, owner: true, user: "sam", connected: false,
-    ticket: Promise.resolve("fixture-ticket") };
+    portalAvailable: false, ticket: Promise.resolve("fixture-ticket") };
   const calls: { path: string; auth: string; data: object }[] = [];
   const open = vi.spyOn(window, "open").mockReturnValue(null);
   vi.stubGlobal("fetch", async (address: string, init: RequestInit) => {
@@ -73,7 +73,8 @@ function fixture() {
       case "/overview": return Response.json({ ...catalog, user: { id: state.user, name: "Sam", email: "sam@example.test" },
         privateTasks: true, connections: [], versions: state.connected ? { anthropic: "model-v1", github: "token-v1" } : {},
         workspaces: state.name ? [{ id: "team", name: state.name, plan: state.paid ? "plus" : null, billing: state.paid,
-          owner: state.owner, reserved: 75, projects: state.project ? [{ id: "repo", repo: "sam/app", branch: "trunk", setupVersion: 2 }] : [],
+          owner: state.owner, portalAvailable: state.portalAvailable, reserved: 75,
+          projects: state.project ? [{ id: "repo", repo: "sam/app", branch: "trunk", setupVersion: 2 }] : [],
           machines: state.task ? [{ id: "task", name: "Inspect", kind: "task", creator: "sam", project: "repo", size: "default",
             audience: "private", state: "running" }] : [] }] : [] });
       case "/checkout": return Response.json({ url: handoff });
@@ -90,7 +91,7 @@ function fixture() {
       default: throw new Error("Unexpected request: " + path);
     }
   });
-  return { calls, open, state };
+  return { calls, open, state, catalog };
 }
 
 async function click(label: string) {
@@ -168,6 +169,38 @@ it("uses verified signup, refreshes payment without sync and provisions with a t
     expect(calls.map(c => c.path)).not.toContain(path);
   }
   for (let i = 0; i < localStorage.length; i++) expect(localStorage.getItem(localStorage.key(i)!)).not.toContain("fixture-");
+});
+
+it("preserves the draft and requires a new size when the worker's rates change", async () => {
+  const { state, catalog } = fixture();
+  Object.assign(state, { name: "Studio", paid: true, connected: true, project: true });
+  await request("api/auth/sign-in/email", {});
+  await loadOverview();
+  await act(async () => root.render(<Desktop />));
+  await click("New private task");
+  await fill("Task", "Keep this draft");
+  catalog.sizes = [{ id: "large", ram: 16, cpu: 4, weight: 4 }];
+  await act(async () => { await loadOverview(); });
+  expect(document.querySelector<HTMLTextAreaElement>('[aria-label="Task"]')?.value).toBe("Keep this draft");
+  expect(document.querySelector('[aria-label="Machine size"]')?.textContent).toContain("Choose a size");
+  expect([...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Start task")?.disabled).toBe(true);
+});
+
+it("keeps the customer portal available without a verified plan or a live worker", async () => {
+  const { state, catalog, calls } = fixture();
+  Object.assign(state, { name: "Studio", portalAvailable: true });
+  catalog.sizes = [];
+  await request("api/auth/sign-in/email", {});
+  await loadOverview();
+  await act(async () => root.render(<Desktop />));
+  expect(document.body.textContent).toContain("Machines unavailable");
+  await click("Get Carbon Plus");
+  expect(calls.some(c => c.path === "/checkout")).toBe(false);
+  await click("Manage subscription");
+  expect(calls.some(c => c.path === "/portal")).toBe(true);
+  state.owner = false;
+  await act(async () => { await loadOverview(); });
+  expect(document.body.textContent).not.toContain("Manage subscription");
 });
 
 it("reuses saved credentials from New private task and abandons an outstanding ticket on account change", async () => {

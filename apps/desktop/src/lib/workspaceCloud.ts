@@ -57,7 +57,7 @@ export type Catalog = {
 export type Workspace = {
   feed?: CloudFeed;
   admin?: boolean; workflow?: { prefix: string; states: string[]; labels: string[] };
-  id: string; name: string; owner: boolean; plan: string | null; billing: boolean;
+  id: string; name: string; owner: boolean; plan: string | null; billing: boolean; portalAvailable?: boolean;
   verifiedUntil?: number;
   transcripts?: Transcript[];
   sources: { id: string; name: string; tracker: "linear" | "github" }[];

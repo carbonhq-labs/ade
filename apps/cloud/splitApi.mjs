@@ -4,7 +4,7 @@ import { bearer } from "better-auth/plugins";
 import { toNodeHandler } from "better-auth/node";
 import { agents } from "./connections.mjs";
 import { machines } from "./machines.mjs";
-import { plans, sizes, field, Refusal, requireThat } from "./plans.mjs";
+import { now, plans, sizes, field, Refusal, requireThat } from "./plans.mjs";
 import { recordActivity } from "./settings.mjs";
 import { read } from "./service.mjs";
 import { deployment, signInConfig } from "./splitDeployment.mjs";
@@ -39,7 +39,12 @@ export async function hostedApi(config) {
   const catalog = { apiAccess: true, compute: false, local: !hosted, demo: false, providers: [],
     ...hosted ? { hosted: { ...enrollment, setup: true } } : { sandbox: enrollment },
     agents: { claude_code: agents.claude_code }, plans, sizes };
-  const api = taskApi(store, { access }, models, catalog, config.identitySecret, app);
+  async function availableSizes() {
+    if (!hosted) return sizes;
+    const worker = await store.one("SELECT available_sizes FROM split_runtime WHERE id=1 AND expires>?", now());
+    return sizes.map(s => ({ ...s, available: s.available !== false && !!worker?.available_sizes?.includes(s.id) }));
+  }
+  const api = taskApi(store, { access }, models, { ...catalog, availableSizes }, config.identitySecret, app);
 
   async function handle(req, res) {
     const json = (data, status = 200) => {
@@ -60,7 +65,7 @@ export async function hostedApi(config) {
         res.setHeader("Access-Control-Expose-Headers", "set-auth-token");
       }
       if (req.method === "OPTIONS") return res.writeHead(204).end();
-      if (req.method === "GET" && path === "/plans") return json(catalog);
+      if (req.method === "GET" && path === "/plans") return json({ ...catalog, sizes: await availableSizes() });
       if (req.method === "GET" && (path === "/return" || path.startsWith("/return?"))) {
         res.setHeader("Content-Type", "text/plain; charset=utf-8");
         return res.end(`Return to Carbon to check your ${hosted ? "" : "sandbox "}subscription. Payment must be verified before a plan activates.`);
@@ -104,12 +109,13 @@ export async function hostedApi(config) {
             w.verifiedUntil = verifiedUntil;
           } catch (error) {
             if (!app.chats || error.status !== 402) throw error;
-            workspaces[index] = { id: w.id, name: w.name, owner: w.owner, billing: w.billing, plan: null,
+            workspaces[index] = { id: w.id, name: w.name, owner: w.owner, billing: w.billing, portalAvailable: w.portalAvailable, plan: null,
               expires: null, used: 0, reserved: 0, invites: [], members: [], sources: [], projects: [], machines: [] };
           }
         }
         const versions = await models.versions(id);
-        return json({ ...catalog, privateTasks: !!app.chats, user: { id, name, email }, workspaces, versions, connections: Object.keys(versions), providers: [] });
+        return json({ ...catalog, sizes: await availableSizes(), privateTasks: !!app.chats,
+          user: { id, name, email }, workspaces, versions, connections: Object.keys(versions), providers: [] });
       }
       const body = await data(task ? 100 * 1024 : undefined);
       const workspace = field(body?.workspace, "workspace");

@@ -207,7 +207,7 @@ export function open(file, databaseUrl) {
         admin: manager, workflow: plan ? await workflow(connection, w.id) : undefined,
         invites: manager && plan ? await all("SELECT i.token AS id,i.expires,t.email FROM invites i LEFT JOIN invite_targets t ON i.token=t.token WHERE i.workspace=? AND i.expires>? ORDER BY i.expires", w.id, now()) : [],
         id: w.id, name: w.name, owner, plan: plan?.id ?? null, expires: w.expires,
-        billing: owner && Boolean(w.subscription), ...await allowance(w),
+        billing: owner && Boolean(w.subscription), ...(owner && w.customer && { portalAvailable: true }), ...await allowance(w),
         members: plan ? (await all(`SELECT u.id,u.name,u.email,u.id=? AS owner,d.joined,d.role FROM "user" u JOIN members m ON u.id=m."user"
           LEFT JOIN member_details d ON d.member=u.id AND d.workspace=m.workspace WHERE m.workspace=?`, w.owner, w.id)).map(m => ({ ...m, owner: !!m.owner })) : [],
         ...plan ? await resources(w.id, uid, needsKey) : { projects: [], machines: [] },

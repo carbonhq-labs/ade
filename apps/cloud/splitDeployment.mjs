@@ -163,7 +163,10 @@ export async function deployment(config) {
       if (isolated) {
         await store.exec(checkoutSchema);
         await store.exec(chatSchema);
-        if (hosted) await store.exec(setupTicketSchema);
+        if (hosted) {
+          await store.exec(setupTicketSchema);
+          await store.exec("ALTER TABLE split_runtime ADD COLUMN IF NOT EXISTS available_sizes TEXT[]");
+        }
         await installRoles(store, config.deployment, hosted);
         await store.run("UPDATE split_manifest SET billing=? WHERE id=1", config.billingUrl ?? null);
       }
@@ -214,10 +217,11 @@ export async function deployment(config) {
   }
 }
 
-export async function acquireWorker(store) {
+export async function acquireWorker(store, hosted = false) {
   const id = randomUUID();
   const at = now();
-  const result = await store.run(`UPDATE split_runtime SET owner=?,heartbeat=?,expires=? WHERE id=1 AND expires<=?`,
+  const result = await store.run(`UPDATE split_runtime SET owner=?,heartbeat=?,expires=?${hosted ? ",available_sizes=NULL" : ""}
+    WHERE id=1 AND expires<=?`,
     id, at, at + 45, at);
   requireThat(result.changes, "Another worker owns this fleet.", 409);
   async function renew() {

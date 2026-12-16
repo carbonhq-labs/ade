@@ -87,7 +87,7 @@ export function PrivateProjectSetup({ overview, workspace }: { overview: Overvie
       <Button className="justify-self-start" type="button" variant="outline" size="sm" disabled={rows.length >= 50}
         onClick={() => setRows([...rows, next.current++])}><Plus />Add environment variable</Button>
       <p className="text-xs text-pretty text-muted-foreground">
-        Only use trusted code. Setup and the agent can read these variables. Anthropic bills your key separately.
+        Only use trusted code. The agent can read these variables after initialization. The initialize command cannot. Anthropic bills your key separately.
       </p>
       {error && <p role="alert" className="text-destructive">{error}</p>}
       <Button>{busy ? "Setting up…" : "Create private project"}</Button>

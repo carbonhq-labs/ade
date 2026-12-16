@@ -141,8 +141,9 @@ export function splitBilling(store, polar, proofSecret, boatBinding) {
   }
 
   async function lookup(w, link) {
+    let customer;
     try {
-      const customer = await api.customers.getStateExternal(w.id, { timeout: 5 });
+      customer = await api.customers.getStateExternal(w.id, { timeout: 5 });
       if (!live || customer?.organization_id !== organizationId || customer.external_id !== w.id ||
           customer.deleted_at != null || !Array.isArray(customer.active_subscriptions) ||
           customer.active_subscriptions.length !== 1) return { customer };
@@ -153,7 +154,7 @@ export function splitBilling(store, polar, proofSecret, boatBinding) {
       const checkout = !link && polarId(checkoutId) && await api.checkouts.get(checkoutId, { timeout: 5 });
       return { customer, subscription, checkout };
     } catch (error) {
-      if (error?.statusCode === 404) return { deleted: true };
+      if (!customer && error?.statusCode === 404) return { deleted: true };
       return { error: new Refusal(502, "Polar verification unavailable.") };
     }
   }
@@ -229,7 +230,9 @@ export function splitBilling(store, polar, proofSecret, boatBinding) {
       const state = await lookup(w, link);
       if (live && w.checkout && !w.subscription && !link) {
         if (state.error) throw state.error;
-        requireThat(state.checkout?.status !== "confirmed", "Checkout is still processing.", 409);
+        const active = event.data.active_subscriptions?.some(sub => sub.status === "active");
+        requireThat(!state.deleted && !(active && !state.customer?.active_subscriptions?.length) &&
+          !["open","confirmed"].includes(state.checkout?.status), "Checkout is still processing.", 409);
       }
       if (!live && state.error && customerId === w.customer) link = await signedLink(w);
       return reconcile(w, customerId, state, link);

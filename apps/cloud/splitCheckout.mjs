@@ -87,7 +87,11 @@ async function openLink(store, config, w, { action, plan }) {
     customerSessions: { create: session },
   } }, config.url);
   const result = action === "checkout" ? await checkout(w.id, plan) : await portal(w);
-  return destination(result.url, action, config, token);
+  const link = destination(result.url, action, config, token);
+  if (boat && action === "checkout" && w.customer) {
+    await store.run("DELETE FROM split_billing_retries WHERE workspace=?", w.id);
+  }
+  return link;
 }
 
 export function splitCheckout(store, config) {

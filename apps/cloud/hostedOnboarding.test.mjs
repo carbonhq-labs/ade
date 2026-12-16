@@ -26,6 +26,8 @@ test("verified hosted signup, checkout and private setup reach a worker without 
     }
     const { store } = f.owner;
     assert.equal((await f.owner.stats()).version, 5);
+    const catalog = await (await fetch(f.api + "/plans")).json();
+    assert.deepEqual(catalog.sizes.filter(s => s.available).map(s => s.id), ["small"]);
     const login = { email: "owner@example.test", password: secret() };
     await post("onboarding/start", { email: login.email });
     await post("onboarding/finish", { ...login, name: "Sam", code: secret() }, 400);
@@ -56,6 +58,7 @@ test("verified hosted signup, checkout and private setup reach a worker without 
     await post("provision", { ...data, variables: { PATH: "invalid" } }, 400, await ticket());
     await post("provision", { ...data, initialize: `echo ${data.github}` }, 400, await ticket());
     await post("provision", { ...data, branch: data.anthropic }, 400, await ticket());
+    await post("provision", { ...data, github: data.anthropic }, 400, await ticket());
     await post("provision", { ...data, branch: "missing" }, 409, await ticket());
     await post("provision", { ...data, anthropic: "sk-ant-api-rejected" }, 400, await ticket());
     assert.deepEqual((await overview()).connections, []);
@@ -67,6 +70,7 @@ test("verified hosted signup, checkout and private setup reach a worker without 
     const { id: project } = await post("provision", data, 200, token);
     await post("provision", data, 403, token);
     const current = await overview();
+    assert.deepEqual(current.sizes, catalog.sizes);
     const p = current.workspaces[0].projects[0];
     assert.equal(p.id, project);
     assert.equal(p.audience, "private");
@@ -81,6 +85,7 @@ test("verified hosted signup, checkout and private setup reach a worker without 
     const consent = { model: current.versions.anthropic, github: current.versions.github, weight: 1, copy: null, branch: p.branch, setup: 0 };
     const scope = { workspace, project };
     const task = { ...scope, consent, prompt: "Inspect the project", requestId: randomUUID(), size: "small" };
+    await post("desktop/create", { ...task, size: "default", consent: { ...consent, weight: 2 } }, 403);
     await post("desktop/create", task, 202);
     await f.worker.drain();
     const receipt = await post("desktop/receipt", { ...scope, requestId: task.requestId });
@@ -89,12 +94,33 @@ test("verified hosted signup, checkout and private setup reach a worker without 
     assert.deepEqual(await post("desktop/create", task), receipt);
     assert.equal((await store.all("SELECT id FROM usage")).length, 1);
     const revoked = await ticket();
+    const { get } = f.polar.api.subscriptions;
+    f.polar.api.subscriptions.get = async () => { throw new Error("temporarily unavailable"); };
+    await deliver(f.polar.signed(workspace), 502);
+    f.polar.api.subscriptions.get = get;
+    const interrupted = (await overview()).workspaces[0];
+    assert.equal(interrupted.plan, null);
+    assert.equal(interrupted.billing, false);
+    assert.equal(interrupted.portalAvailable, true);
+    const portal = await post("portal", { workspace });
+    assert.equal((await fetch(f.billing + new URL(portal.url).pathname, { redirect: "manual" })).status, 303);
+    await deliver(f.polar.signed(workspace), 204);
     f.polar.customers.get(workspace).active_subscriptions = [];
     await deliver(f.polar.signed(workspace), 204);
     await post("provision", data, 402, revoked);
     await post("desktop/read", { ...scope, id: receipt.taskId }, 402);
     await f.worker.maintain();
     assert.equal((await store.one("SELECT state FROM machines")).state, "stopped");
+    const renewal = await post("checkout", { workspace, plan: "pro" });
+    const reopened = await fetch(f.billing + new URL(renewal.url).pathname, { redirect: "manual" });
+    assert.equal(reopened.status, 303);
+    assert.equal((await overview()).workspaces[0].plan, null);
+    await deliver(f.polar.pay(workspace), 204);
+    const renewed = await overview();
+    assert.equal(renewed.workspaces[0].plan, "pro");
+    assert.deepEqual(renewed.versions, current.versions);
+    await store.run("UPDATE split_runtime SET expires=0");
+    assert.equal((await overview()).sizes.some(s => s.available), false);
     await assert.rejects(deployment({ ...f.apiConfig, approveHosted: undefined }), /disabled/);
     await assert.rejects(deployment({ ...f.setupConfig, approveHosted: undefined }), /disabled/);
     await assert.rejects(deployment({ ...f.billingConfig, approveHosted: undefined }), /disabled/);

@@ -151,6 +151,8 @@ For a separately approved deployment use the Boat settings above, with a fresh d
 
 Each hosted listener has a separate `CARBON_BOAT_LISTEN_PORT` on IPv4 loopback, its own database URL and an independent process environment. `node split.mjs` requires `CARBON_BOAT_HOSTED_APPROVE` equal to the deployment name for these commands. This does not authorize `boat-worker`.
 
+The worker publishes supported machine sizes after checking Boat limits on startup. The API advertises those sizes only while the worker holds its lease. If no machines appear, check the lease and the worker's startup result. Restart the worker under the takeover procedure after a fleet change. A missing plan or worker does not remove the owner’s link to manage an existing Polar subscription.
+
 | Command | Additional private settings | Responsibilities |
 | --- | --- | --- |
 | `boat-api` | `CARBON_IDENTITY_SECRET`, `CARBON_DISPATCH_SECRET`, absolute `CARBON_BOAT_SENDMAIL` path | Verify email, sign in, create an unpaid workspace, issue setup and billing tickets, enqueue tasks. No provider decryption or signing key. |
@@ -161,7 +163,7 @@ Use one trusted HTTPS origin matching the desktop's `VITE_CARBON_CLOUD_URL`. Rou
 
 Use an organization token with checkout read/write, customer state read, `subscriptions:read` and customer session creation. Subscribe to `customer.state_changed` and `customer.deleted`. Configure one fixed monthly USD price per product ($20, $100, $200), no trials or discounts. A browser return never grants access. Billing validates the signed delivery and fetches the customer, subscription and initial successful checkout, including deployment metadata and catalog prices. If the first lookup fails temporarily, retry the signed delivery. If the provider exhausts retries, reconcile the checkout before allowing a new purchase. Never edit an entitlement manually.
 
-After verification, the owner selects **Set up private project**. A single-use, two-minute ticket tied to the login replaces the session bearer for this request. Use a GitHub token scoped to read the repository's contents and a personal Anthropic API key. The optional initialize command runs on trusted code; both setup and the agent can read private environment variables. Existing keys are reused, not overwritten. The first hosted task supports Claude Code only. Rotation, disconnection and provider-aware deletion still need separate work. Treat setup as a trusted secret-handling service, not a public database client.
+After verification, the owner selects **Set up private project**. A single-use, two-minute ticket tied to the login replaces the session bearer for this request. Use a GitHub token scoped to read the repository's contents and a personal Anthropic API key. Only use trusted code. Private variables reach the agent after initialization, not the initialize command. Existing keys are reused, not overwritten. The first hosted task supports Claude Code only. Rotation, disconnection and provider-aware deletion still need separate work. Treat setup as a trusted secret-handling service, not a public database client.
 
 ## Read-only fleet check (isolated Postgres v4)
 
