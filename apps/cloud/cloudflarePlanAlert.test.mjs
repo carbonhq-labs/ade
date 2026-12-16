@@ -126,6 +126,16 @@ test("loss of the worker lease during a limits read suppresses mail", async () =
   assert.equal(alerts, 0);
 });
 
+test("Workers must reject a redirect without forwarding mail credentials", async () => {
+  const post = new Request("http://boat-alert.invalid/limit", { method: "POST" });
+  const calls = [];
+  await assert.rejects(planAlert(post, api, async (url, init) => {
+    calls.push([url, init.redirect]);
+    return Response.redirect("https://other.example.test/", 307);
+  }), /not accepted/);
+  assert.deepEqual(calls, [["https://api.resend.com/emails", "manual"]]);
+});
+
 test("other failures and misrouted requests cannot send an upgrade email", async () => {
   let calls = 0;
   const send = async () => { calls++; };

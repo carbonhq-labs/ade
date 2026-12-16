@@ -7,7 +7,7 @@ export async function planAlert(request, env, send = fetch) {
   }
   const day = new Date().toISOString().slice(0, 10);
   const result = await send("https://api.resend.com/emails", {
-    method: "POST", redirect: "error", signal: AbortSignal.timeout(4000),
+    method: "POST", redirect: "manual", signal: AbortSignal.timeout(4000),
     headers: {
       Authorization: `Bearer ${MAIL_TOKEN}`, "Content-Type": "application/json",
       "Idempotency-Key": `boat-starts/${SHARED.CARBON_SPLIT_NAME}/${day}`,
