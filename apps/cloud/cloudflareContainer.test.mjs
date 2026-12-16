@@ -177,6 +177,28 @@ test("missing approvals, misplaced credentials and stale configurations fail clo
   assert.equal(container.stops, 2);
 });
 
+test("an evicted controller accepts reordered settings but still fences credential changes", async t => {
+  const bindings = service("boat-billing");
+  const { process, container, health, calls } = fixture(bindings);
+  const warn = t.mock.method(console, "warn", () => {});
+  await process.ready();
+  const reversed = values => Object.fromEntries(Object.entries(values).reverse());
+  const settings = reversed(JSON.parse(bindings.ROLE_ENV));
+  const reordered = { ...bindings, SHARED: reversed(bindings.SHARED), ROLE_ENV: JSON.stringify(settings) };
+  assert.equal((await new RoleProcess(container, reordered, health).fetch(webhook())).status, 204);
+  assert.equal(container.starts, 1);
+  assert.equal(container.stops, 0);
+  assert.equal(calls.length, 1);
+  assert.equal(warn.mock.callCount(), 0);
+
+  settings.CARBON_BOAT_POLAR_TOKEN = randomUUID();
+  const rotated = { ...reordered, ROLE_ENV: JSON.stringify(settings) };
+  assert.equal((await new RoleProcess(container, rotated, health).fetch(webhook())).status, 503);
+  assert.equal(container.stops, 1);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [["Stopping hosted role: settings changed"]]);
+});
+
 test("a stale image cannot serve a request even when it echoes the expected instance", async () => {
   const { process, calls, container } = fixture();
   await process.ready();

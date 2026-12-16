@@ -32,7 +32,8 @@ export async function environment({ ROLE, SHARED, BUILD, ROLE_ENV, MAIL_TOKEN, B
       decodeURIComponent(db.username) !== `carbon_${name.replaceAll("-", "_")}_${ROLE.slice(5)}` ||
       db.search !== "?sslmode=verify-full" || db.hash) return null;
   const port = worker ? "CARBON_BOAT_PREVIEW_PORT" : "CARBON_BOAT_LISTEN_PORT";
-  const env = { ROLE, BUILD, ROLE_ENV: JSON.stringify({ ...SHARED, ...settings, [port]: ports[ROLE] }) };
+  const values = { ...SHARED, ...settings, [port]: ports[ROLE] };
+  const env = { ROLE, BUILD, ROLE_ENV: JSON.stringify(values, Object.keys(values).sort()) };
   if (INVITE_ONLY !== undefined || DATABASE_TARGET !== undefined || BETA_MODE !== undefined || BETA_EMAILS !== undefined) {
     if (INVITE_ONLY !== true || !db.password || db.port || !/^\/[a-z][a-z0-9_]*$/.test(db.pathname) ||
         DATABASE_TARGET !== db.hostname + db.pathname) return null;
@@ -63,9 +64,10 @@ export class RoleProcess {
     return this.starting ??= this.start().finally(() => { this.starting = null; });
   }
 
-  async stop(state) {
+  async stop(state, reason) {
     if (!this.container.running) return null;
     if (!state?.stopping) {
+      console.warn(`Stopping hosted role: ${reason}`);
       this.health.put("health", { stopping: Date.now() });
       this.container.signal(15);
     } else if (Date.now() - state.stopping >= 30_000) {
@@ -79,7 +81,7 @@ export class RoleProcess {
     const container = this.container;
     const env = await environment(this.bindings).catch(() => null);
     let state = this.health.get("health");
-    if (!env || (state?.stopping && container.running)) return this.stop(state);
+    if (!env || (state?.stopping && container.running)) return this.stop(state, "invalid bindings");
     if (state?.retry > Date.now()) return null;
     if (!container.running) {
       state = { since: Date.now(), retry: Date.now() + 30_000 };
@@ -96,15 +98,15 @@ export class RoleProcess {
       }).catch(() => null);
       await probe?.body?.cancel();
       if (probe?.status === 204) {
-        if (probe.headers.get("x-carbon-build") !== env.BUILD ||
-            probe.headers.get("x-carbon-instance") !== env.INSTANCE) return this.stop(state);
+        if (probe.headers.get("x-carbon-build") !== env.BUILD) return this.stop(state, "build changed");
+        if (probe.headers.get("x-carbon-instance") !== env.INSTANCE) return this.stop(state, "settings changed");
         await container.setInactivityTimeout(180_000);
         this.health.delete("health");
         return port;
       }
       await scheduler.wait(200);
     }
-    if (container.running && Date.now() - since >= 90_000) return this.stop(state);
+    if (container.running && Date.now() - since >= 90_000) return this.stop(state, "readiness timeout");
     this.health.put("health", container.running ? { since } : { retry: Date.now() + 30_000 });
     return null;
   }
