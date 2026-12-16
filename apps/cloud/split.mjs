@@ -1,5 +1,7 @@
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import { deployment } from "./splitDeployment.mjs";
+import { grantMonitor } from "./splitRoles.mjs";
 import { hostedApi } from "./splitApi.mjs";
 import { privateWorker } from "./splitWorker.mjs";
 import { local } from "./local.mjs";
@@ -11,7 +13,7 @@ process.umask(0o077);
 const env = process.env;
 const role = process.argv[2];
 const config = {
-  role, deployment: env.CARBON_SPLIT_NAME, profile: env.CARBON_SPLIT_PROFILE,
+  role: role === "grant-monitor" ? "status" : role, deployment: env.CARBON_SPLIT_NAME, profile: env.CARBON_SPLIT_PROFILE,
   databaseUrl: env.CARBON_SPLIT_DATABASE_URL, file: env.CARBON_SPLIT_FILE,
   url: env.CARBON_SPLIT_URL, dispatchSecret: env.CARBON_DISPATCH_SECRET,
   proofSecret: env.CARBON_PROOF_SECRET, identitySecret: env.CARBON_IDENTITY_SECRET,
@@ -61,9 +63,21 @@ async function run() {
     catch (error) { await driver.close(); throw error; }
     app.failed.then(() => { process.exitCode = 1; });
   } else {
-    if (!["status","migrate","erase"].includes(role)) throw new Error("Unknown role.");
+    if (!["status","migrate","erase"].includes(role) &&
+        !(config.profile === "isolated" && ["monitor","grant-monitor"].includes(role))) throw new Error("Unknown role.");
     app = await deployment(config);
     try {
+      if (role === "grant-monitor") {
+        await grantMonitor(app.store, config.deployment);
+        return;
+      }
+      if (role === "monitor") {
+        const path = env.CARBON_SPLIT_INVENTORY;
+        const report = await app.report(path === undefined ? undefined : JSON.parse(await readFile(path, "utf8")));
+        console.log(JSON.stringify(report));
+        if (Object.keys(report.alerts).length) process.exitCode = 2;
+        return;
+      }
       if (role === "erase") await app.erase(env.CARBON_ERASE_WORKSPACE, env.CARBON_ERASE_CONFIRM);
       console.log(JSON.stringify(await app.stats()));
     }

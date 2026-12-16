@@ -53,6 +53,19 @@ const policies = {
 
 const words = value => value?.trim().split(/\s+/) ?? [];
 
+const monitor = { columns: { select: {
+  cloud_mode: "id mode", split_manifest: "id version binding policies", split_runtime: "id heartbeat expires",
+  dispatch_jobs: "state created deadline leaseUntil", pending_prompts: "state created",
+  machines: "id workspace state provider size weight deadline created", machine_leases: "machine period heartbeat extending",
+  usage: "id machine workspace period started end weight", workspaces: "id plan period expires",
+  split_billing_retries: "due", split_entitlements: "verified",
+} } };
+
+export async function grantMonitor(store, deployment) {
+  const { db } = await store.one("SELECT current_database() AS db");
+  await store.atomic(() => grantRole(store, db, login(deployment, "monitor"), monitor));
+}
+
 async function policyDigest(store) {
   const rows = await store.all(`SELECT tablename,policyname,permissive,roles::text,cmd,qual,with_check
     FROM pg_policies WHERE schemaname='public' AND tablename IN ('grants','api_writes','project_config')
@@ -69,6 +82,21 @@ async function checkLogin(store, name) {
   requireThat(role?.restricted, "Use a dedicated unprivileged database login.", 503);
 }
 
+async function grantRole(store, db, name, policy) {
+  await checkLogin(store, name);
+  const to = quote(name);
+  await store.run(`GRANT CONNECT ON DATABASE ${quote(db)} TO ${to}`);
+  await store.run(`GRANT USAGE ON SCHEMA public TO ${to}`);
+  for (const op of ["select", "insert", "update", "delete"]) {
+    const tables = words(policy[op]).map(quote);
+    if (tables.length) await store.run(`GRANT ${op} ON ${tables.join(",")} TO ${to}`);
+    for (const [table, columns] of Object.entries(policy.columns[op] ?? {})) {
+      await store.run(`GRANT ${op} (${words(columns).map(quote).join(",")}) ON ${quote(table)} TO ${to}`);
+    }
+  }
+  if (policy.sequences) await store.run(`GRANT USAGE ON SEQUENCE ${words(policy.sequences).join(",")} TO ${to}`);
+}
+
 export async function installRoles(store, deployment) {
   const { db } = await store.one("SELECT current_database() AS db");
   await store.atomic(async () => {
@@ -78,19 +106,7 @@ export async function installRoles(store, deployment) {
       await store.run(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS split_guard BOOLEAN CHECK (split_guard IS NULL)`);
     }
     for (const [role, policy] of Object.entries(policies)) {
-      const name = login(deployment, role);
-      await checkLogin(store, name);
-      const to = quote(name);
-      await store.run(`GRANT CONNECT ON DATABASE ${quote(db)} TO ${to}`);
-      await store.run(`GRANT USAGE ON SCHEMA public TO ${to}`);
-      for (const op of ["select", "insert", "update", "delete"]) {
-        const tables = words(policy[op]).map(quote);
-        if (tables.length) await store.run(`GRANT ${op} ON ${tables.join(",")} TO ${to}`);
-        for (const [table, columns] of Object.entries(policy.columns[op] ?? {})) {
-          await store.run(`GRANT ${op} (${words(columns).map(quote).join(",")}) ON ${quote(table)} TO ${to}`);
-        }
-      }
-      if (policy.sequences) await store.run(`GRANT USAGE ON SEQUENCE ${words(policy.sequences).join(",")} TO ${to}`);
+      await grantRole(store, db, login(deployment, role), policy);
     }
     const worker = quote(login(deployment, "worker"));
     for (const [table, condition] of Object.entries({
@@ -116,7 +132,7 @@ export async function installRoles(store, deployment) {
 }
 
 export async function verifyRole(store, { deployment, role }) {
-  const policy = policies[role];
+  const policy = role === "monitor" ? monitor : policies[role];
   const name = login(deployment, role);
   if (["migrate","status","erase"].includes(role)) {
     const db = await store.one(`SELECT 1 FROM pg_database WHERE datname=current_database() AND NOT datistemplate
