@@ -1,12 +1,14 @@
 # Hosted role images
 
-Build from the repository root with Docker BuildKit. Both Dockerfiles use the
+Build from `apps/cloud` with Docker BuildKit. Both Dockerfiles use the
 same explicit file allowlist. Update `Dockerfile.dockerignore` when the role
 imports another source file. Never add operator settings to the build context.
 
 ```sh
-docker build --platform linux/amd64 -f apps/cloud/cloudflare/image/Dockerfile -t carbon-test-service .
-docker build --platform linux/amd64 -f apps/cloud/cloudflare/image/Worker.Dockerfile -t carbon-test-worker .
+mkdir -p .wrangler
+context=$(node --input-type=module -e 'import { buildContext } from "./cloudflare/configure.mjs"; console.log((await buildContext(".wrangler")).context)')
+docker build --platform linux/amd64 -f cloudflare/image/Dockerfile -t carbon-test-service "$context"
+docker build --platform linux/amd64 -f cloudflare/image/Worker.Dockerfile -t carbon-test-worker "$context"
 ```
 
 Run the offline drill in a clean environment with Node 24, workspace
@@ -15,7 +17,6 @@ directory must be mountable by Docker. The current user needs permission to
 create and drop a database and roles on that cluster.
 
 ```sh
-cd apps/cloud
 CARBON_TEST_PG_SOCKET=/absolute/path/to/socket-directory CARBON_TEST_IMAGES=1 node --test cloudflareImage.test.mjs
 ```
 

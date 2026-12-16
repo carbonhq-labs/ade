@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
 const ports = { "boat-api": "4719", "boat-billing": "4720", "boat-setup": "4721", "boat-worker": "4722" };
 
@@ -31,7 +31,7 @@ export function sendmail(token, send = fetch) {
   };
 }
 
-export function edge(server, env, instance) {
+export function edge(server, env, instance, build) {
   const handlers = server.listeners("request");
   if (handlers.length !== 1) throw new Error("Expected a single role handler.");
   const [handle] = handlers;
@@ -42,7 +42,7 @@ export function edge(server, env, instance) {
     if (req.url === "/__carbon_ready" && req.method === "GET" && host === undefined) {
       res.setHeader("Cache-Control", "no-store");
       if (!server.listening) return res.writeHead(503).end();
-      return res.writeHead(204, { "x-carbon-instance": instance }).end();
+      return res.writeHead(204, { "x-carbon-instance": instance, "x-carbon-build": build }).end();
     }
     if (req.url === "/__carbon_ready") return res.writeHead(404).end();
     if (env.ROLE === "boat-worker"
@@ -63,6 +63,8 @@ export function edge(server, env, instance) {
 
 async function start() {
   process.umask(0o077);
+  const build = readFileSync("/opt/carbon/carbon-build", "utf8");
+  if (!/^[0-9a-f]{64}$/.test(build) || process.env.BUILD !== build) throw new Error("Stale image.");
   const env = settings(process.argv[2], process.env);
   const { INSTANCE, MAIL_TOKEN, BOAT_CREDENTIAL } = process.env;
   for (const key of Object.keys(process.env)) delete process.env[key];
@@ -78,7 +80,7 @@ async function start() {
     mail: MAIL_TOKEN ? sendmail(MAIL_TOKEN) : undefined,
     automationEvents: false,
     listen(server) {
-      edge(server, env, INSTANCE);
+      edge(server, env, INSTANCE, build);
       server.listen(8080, "0.0.0.0");
     },
   });

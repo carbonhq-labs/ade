@@ -14,11 +14,11 @@ const common = {
   observability: { enabled: false },
 };
 
-export function configurations(shared, context) {
+export function configurations(shared, { context, build }) {
   const { CARBON_SPLIT_NAME: name, CARBON_SPLIT_URL: url, CARBON_BOAT_PREVIEW_DOMAIN: previewDomain,
     CARBON_BOAT_PROOF_PUBLIC_KEY: key, CARBON_BOAT_POLAR_ORGANIZATION: org } = shared;
   const ids = ["PLUS", "PRO", "MAX"].map(plan => shared[`CARBON_BOAT_${plan}_PRODUCT`]);
-  if (Object.keys(shared).length !== 10 || Object.values(shared).some(v => typeof v !== "string") ||
+  if (!/^[a-f0-9]{64}$/.test(build) || !context || Object.keys(shared).length !== 10 || Object.values(shared).some(v => typeof v !== "string") ||
       shared.CARBON_SPLIT_PROFILE !== "boat" || name === "replace-me" ||
       shared.CARBON_BOAT_DELIVERY !== "1" || !/^[a-z0-9][a-z0-9-]{2,44}$/.test(name ?? "") ||
       !polarId(org) || !ids.every(polarId) || new Set(ids).size !== 3 || !key || !previewDomain || !url) {
@@ -56,7 +56,7 @@ export function configurations(shared, context) {
       ...common,
       name: service(role),
       main: "../../cloudflare/role.mjs",
-      vars: { ROLE: role, SHARED: shared },
+      vars: { ROLE: role, SHARED: shared, BUILD: build },
       durable_objects: { bindings: [{ name: "SLOT", class_name: "RoleContainer" }] },
       migrations: [{ tag: "v1", new_sqlite_classes: ["RoleContainer"] }],
       containers: [{
@@ -82,13 +82,20 @@ export async function buildContext(dir) {
     throw new Error("Expected an explicit Docker context allowlist.");
   }
   const context = await mkdtemp(join(dir, "context-"));
+  const digest = createHash("sha256");
+  for (const file of ["Dockerfile", "Worker.Dockerfile"]) {
+    digest.update(await readFile(new URL(`image/${file}`, import.meta.url)));
+  }
   for (const rule of files) {
     const source = rule.slice(1);
     const target = join(context, source);
     await mkdir(dirname(target), { recursive: true });
     await copyFile(join(root, source), target);
+    digest.update(source).update("\0").update(createHash("sha256").update(await readFile(target)).digest());
   }
-  return context;
+  const build = digest.digest("hex");
+  await writeFile(join(context, "carbon-build"), build);
+  return { context, build };
 }
 
 if (import.meta.main) {

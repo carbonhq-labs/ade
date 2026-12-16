@@ -4,7 +4,7 @@ import { RoleProcess, unavailable } from "./container.mjs";
 export class RoleContainer extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    this.process = new RoleProcess(ctx.container, env);
+    this.process = new RoleProcess(ctx.container, env, ctx.storage.kv);
   }
 
   async fetch(request) {

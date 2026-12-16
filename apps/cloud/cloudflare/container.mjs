@@ -1,20 +1,37 @@
 const ports = { "boat-api": "4719", "boat-billing": "4720", "boat-setup": "4721", "boat-worker": "4722" };
+const secrets = {
+  "boat-api": ["IDENTITY_SECRET", "DISPATCH_SECRET"],
+  "boat-setup": ["ENCRYPTION_SECRET"],
+  "boat-billing": ["BOAT_POLAR_TOKEN", "BOAT_POLAR_WEBHOOK", "BOAT_PROOF_PRIVATE_KEY"],
+  "boat-worker": ["DISPATCH_SECRET", "WORKER_SECRET", "ENCRYPTION_SECRET"],
+};
+const common = ["SPLIT_NAME", "SPLIT_PROFILE", "SPLIT_URL", "BOAT_DELIVERY", "BOAT_PREVIEW_DOMAIN",
+  "BOAT_POLAR_ORGANIZATION", "BOAT_PROOF_PUBLIC_KEY", "BOAT_PLUS_PRODUCT", "BOAT_PRO_PRODUCT", "BOAT_MAX_PRODUCT"];
+const exact = (values, keys) => Object.keys(values).length === keys.length && keys.every(key => {
+  const value = values[`CARBON_${key}`];
+  return typeof value === "string" && value.length && !value.includes("\0");
+});
 
-export async function environment({ ROLE, SHARED, ROLE_ENV, MAIL_TOKEN, BOAT_CREDENTIAL }) {
-  if (!Object.hasOwn(ports, ROLE) || !SHARED?.CARBON_SPLIT_NAME || SHARED.CARBON_SPLIT_PROFILE !== "boat" ||
+export async function environment({ ROLE, SHARED, BUILD, ROLE_ENV, MAIL_TOKEN, BOAT_CREDENTIAL }) {
+  if (!Object.hasOwn(ports, ROLE) || !/^[a-f0-9]{64}$/.test(BUILD) || !SHARED ||
+      !exact(SHARED, common) || SHARED.CARBON_SPLIT_PROFILE !== "boat" ||
       SHARED.CARBON_BOAT_DELIVERY !== "1" || !ROLE_ENV) return null;
   const worker = ROLE === "boat-worker";
-  const gate = worker ? "CARBON_BOAT_APPROVE" : "CARBON_BOAT_HOSTED_APPROVE";
+  const gate = worker ? "BOAT_APPROVE" : "BOAT_HOSTED_APPROVE";
   const settings = JSON.parse(ROLE_ENV);
-  if (settings?.[gate] !== SHARED.CARBON_SPLIT_NAME ||
-      Object.entries(settings).some(([k, v]) => !/^CARBON_[A-Z_]+$/.test(k) || typeof v !== "string" ||
-        Object.hasOwn(SHARED, k) || k.endsWith("_PORT") || k === "CARBON_BOAT_SENDMAIL") ||
+  const name = SHARED.CARBON_SPLIT_NAME;
+  const required = ["SPLIT_DATABASE_URL", gate, ...secrets[ROLE]];
+  if (worker && settings?.CARBON_BOAT_PUBLISH_APPROVE === name) {
+    required.push("BOAT_PUBLISH_APPROVE", "BOAT_APP_ID", "BOAT_APP_SLUG", "BOAT_APP_PRIVATE_KEY");
+  }
+  if (settings?.[`CARBON_${gate}`] !== name || !exact(settings, required) ||
       (ROLE === "boat-api") !== !!MAIL_TOKEN || worker !== !!BOAT_CREDENTIAL) return null;
   const db = new URL(settings.CARBON_SPLIT_DATABASE_URL);
   if (!["postgres:", "postgresql:"].includes(db.protocol) || !db.hostname || db.hostname.includes("-pooler.") ||
+      decodeURIComponent(db.username) !== `carbon_${name.replaceAll("-", "_")}_${ROLE.slice(5)}` ||
       db.search !== "?sslmode=verify-full" || db.hash) return null;
   const port = worker ? "CARBON_BOAT_PREVIEW_PORT" : "CARBON_BOAT_LISTEN_PORT";
-  const env = { ROLE, ROLE_ENV: JSON.stringify({ ...SHARED, ...settings, [port]: ports[ROLE] }) };
+  const env = { ROLE, BUILD, ROLE_ENV: JSON.stringify({ ...SHARED, ...settings, [port]: ports[ROLE] }) };
   if (worker) env.BOAT_CREDENTIAL = BOAT_CREDENTIAL;
   if (ROLE === "boat-api") env.MAIL_TOKEN = MAIL_TOKEN;
   const bytes = new TextEncoder();
@@ -26,24 +43,40 @@ export async function environment({ ROLE, SHARED, ROLE_ENV, MAIL_TOKEN, BOAT_CRE
 }
 
 export class RoleProcess {
-  constructor(container, bindings) {
+  constructor(container, bindings, health) {
     this.container = container;
     this.bindings = bindings;
+    this.health = health;
   }
 
   ready() {
     return this.starting ??= this.start().finally(() => { this.starting = null; });
   }
 
+  async stop(state) {
+    if (!this.container.running) return null;
+    if (!state?.stopping) {
+      this.health.put("health", { stopping: Date.now() });
+      this.container.signal(15);
+    } else if (Date.now() - state.stopping >= 30_000) {
+      this.health.put("health", { retry: Date.now() + 30_000 });
+      await this.container.destroy();
+    }
+    return null;
+  }
+
   async start() {
     const container = this.container;
     const env = await environment(this.bindings).catch(() => null);
-    if (!env) {
-      if (container.running) container.signal(15);
-      return null;
+    const state = this.health.get("health");
+    if (!env || (state?.stopping && container.running)) return this.stop(state);
+    if (state?.retry > Date.now()) return null;
+    const since = state?.since ?? Date.now();
+    if (!container.running) {
+      this.health.put("health", { since: Date.now(), retry: Date.now() + 30_000 });
+      container.start({ env, enableInternet: true });
+      await container.setInactivityTimeout(180_000);
     }
-    if (!container.running) container.start({ env, enableInternet: true });
-    await container.setInactivityTimeout(180_000);
     const port = container.getTcpPort(8080);
     const deadline = Date.now() + 20_000;
     while (container.running && Date.now() < deadline) {
@@ -52,12 +85,16 @@ export class RoleProcess {
       }).catch(() => null);
       await probe?.body?.cancel();
       if (probe?.status === 204) {
-        if (probe.headers.get("x-carbon-instance") === env.INSTANCE) return port;
-        container.signal(15);
-        return null;
+        if (probe.headers.get("x-carbon-build") !== env.BUILD ||
+            probe.headers.get("x-carbon-instance") !== env.INSTANCE) return this.stop(state);
+        await container.setInactivityTimeout(180_000);
+        this.health.delete("health");
+        return port;
       }
       await scheduler.wait(200);
     }
+    if (container.running && Date.now() - since >= 90_000) return this.stop(state);
+    this.health.put("health", container.running ? { since } : { retry: Date.now() + 30_000 });
     return null;
   }
 

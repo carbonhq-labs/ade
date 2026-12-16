@@ -19,6 +19,8 @@ Postgres remains authoritative. Only Boat runs user projects. The service image 
 
 Billing and the worker have one-minute Cron Triggers, independent of incoming requests. Containers idle out after three minutes without activity. The two background roles normally stay running and incur usage even with no customers. API and setup can sleep. One named object and `max_instances: 1` limit concurrency; the database lease still controls which worker can act. Only readiness probes retry, never customer writes. If the running instance has different settings, it receives SIGTERM and the request fails closed. Reconcile ambiguous writes by request ID.
 
+Drain background roles before rollouts. Cloudflare can activate the Worker before its image. The build context and both Dockerfiles determine a fingerprint checked before role startup and again at readiness. An unready process gets 90 seconds of startup grace, then SIGTERM. If it remains stuck for another 30 seconds the next probe destroys it. Replacement after forced shutdown waits at least 30 seconds.
+
 ## Build without deployment
 
 Use Node 24.22+, pnpm, Docker BuildKit for Linux amd64 and the repo's Wrangler 4.170.0 in `apps/web`. Run `pnpm install --frozen-lockfile` at the repository root if dependencies are missing. Work from `apps/cloud` below.

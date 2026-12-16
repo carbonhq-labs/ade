@@ -8,6 +8,7 @@ RUN --mount=type=cache,target=/root/.cache --mount=type=cache,target=/root/.loca
 COPY apps/desktop/src/components/canvases/ apps/desktop/src/components/canvases/
 COPY apps/cloud/*.mjs apps/cloud/
 COPY apps/cloud/cloudflare/image/start.mjs apps/cloud/cloudflare/image/
+COPY carbon-build /opt/carbon/carbon-build
 WORKDIR /opt/carbon/apps/cloud
 USER node
 EXPOSE 8080

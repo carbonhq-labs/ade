@@ -18,10 +18,18 @@ const shared = {
   CARBON_BOAT_PRO_PRODUCT: randomUUID(),
   CARBON_BOAT_MAX_PRODUCT: randomUUID(),
 };
-const configs = configurations(shared, "context");
+const image = { context: "context", build: "1".repeat(64) };
+const configs = configurations(shared, image);
+const keys = {
+  "boat-api": ["IDENTITY_SECRET", "DISPATCH_SECRET"],
+  "boat-billing": ["BOAT_POLAR_TOKEN", "BOAT_POLAR_WEBHOOK", "BOAT_PROOF_PRIVATE_KEY"],
+  "boat-worker": ["DISPATCH_SECRET", "WORKER_SECRET", "ENCRYPTION_SECRET"],
+  "boat-setup": ["ENCRYPTION_SECRET"],
+};
 const service = (role, changes = {}) => ({
   ...configs[role].vars,
   ROLE_ENV: JSON.stringify({
+    ...Object.fromEntries(keys[role].map(key => ["CARBON_" + key, "b".repeat(40)])),
     [role === "boat-worker" ? "CARBON_BOAT_APPROVE" : "CARBON_BOAT_HOSTED_APPROVE"]: name,
     CARBON_SPLIT_DATABASE_URL: `postgres://carbon_beta_eu1_${role.slice(5)}@db.example.test/beta?sslmode=verify-full`,
     ...changes,
@@ -67,18 +75,19 @@ test("public configuration excludes role secrets, duplicate products and shared 
     { CARBON_SPLIT_PROFILE: "signin" }, { CARBON_BOAT_PREVIEW_DOMAIN: "preview.example.test" },
     { CARBON_SPLIT_URL: "http://cloud.example.test" }, { CARBON_BOAT_PROOF_PUBLIC_KEY: randomUUID() },
     { CARBON_BOAT_PRO_PRODUCT: shared.CARBON_BOAT_MAX_PRODUCT },
-  ]) assert.throws(() => configurations({ ...shared, ...change }));
+  ]) assert.throws(() => configurations({ ...shared, ...change }, image));
 });
 
 test("Wrangler gets an isolated build context even when Docker reads its Dockerfile from stdin", async t => {
   const dir = await mkdtemp(join(tmpdir(), "carbon-cf-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const context = await buildContext(dir);
+  const { context, build } = await buildContext(dir);
+  assert.equal(await readFile(join(context, "carbon-build"), "utf8"), build);
   const entries = await readdir(context, { recursive: true });
   assert(entries.includes(join("apps", "cloud", "split.mjs")));
   assert(entries.includes(join("apps", "cloud", "cloudflare", "image", "start.mjs")));
   assert(!entries.some(p => /\.env|\.wrangler|node_modules|\.test\.|\.dev\.vars|fixture/.test(p)));
-  assert.equal(configurations(shared, context)["boat-worker"].containers[0].image_build_context, context);
+  assert.equal(configurations(shared, { context, build })["boat-worker"].containers[0].image_build_context, context);
 });
 
 function fixture(bindings = service("boat-billing")) {
@@ -87,7 +96,9 @@ function fixture(bindings = service("boat-billing")) {
     async fetch(input, options) {
       assert.equal(options.redirect, "manual");
       if (input === "http://container/__carbon_ready") {
-        return new Response(null, { status: 204, headers: { "x-carbon-instance": container.env.INSTANCE } });
+        return new Response(null, { status: 204, headers: {
+          "x-carbon-instance": container.env.INSTANCE, "x-carbon-build": container.env.BUILD,
+        } });
       }
       calls.push(input);
       return new Response(null, { status: 204 });
@@ -105,7 +116,9 @@ function fixture(bindings = service("boat-billing")) {
     setInactivityTimeout(ms) { assert(ms > 60_000); },
     signal(n) { assert.equal(n, 15); this.stops++; this.running = false; },
   };
-  return { process: new RoleProcess(container, bindings), calls, port, container };
+  const health = new Map();
+  health.put = health.set;
+  return { process: new RoleProcess(container, bindings, health), calls, port, container, health };
 }
 
 const webhook = () => new Request("https://cloud.example.test/polar", {
@@ -137,6 +150,11 @@ test("missing approvals, misplaced credentials and stale configurations fail clo
     service("boat-worker", { CARBON_BOAT_APPROVE: "other" }),
     service("boat-api", { CARBON_SPLIT_URL: "https://other.example.test" }),
     service("boat-setup", { CARBON_BOAT_LISTEN_PORT: "80" }),
+    service("boat-setup", { CARBON_IDENTITY_SECRET: randomUUID() }),
+    service("boat-api", { CARBON_BOAT_POLAR_TOKEN: randomUUID() }),
+    service("boat-billing", { CARBON_WORKER_SECRET: randomUUID() }),
+    service("boat-worker", { CARBON_BOAT_PROOF_PRIVATE_KEY: randomUUID() }),
+    service("boat-api", { CARBON_SPLIT_DATABASE_URL: "postgres://carbon_beta_eu1_worker@db.example.test/beta?sslmode=verify-full" }),
     service("boat-billing", { CARBON_SPLIT_DATABASE_URL: "postgres://db.example.test/beta?sslmode=disable" }),
     { ...service("boat-billing"), BOAT_CREDENTIAL: randomUUID() },
     { ...service("boat-api"), MAIL_TOKEN: "" },
@@ -147,16 +165,54 @@ test("missing approvals, misplaced credentials and stale configurations fail clo
     assert.equal(container.starts, 0);
     assert.equal(calls.length, 0);
   }
-  const { process, calls, container } = fixture();
+  const { process, calls, container, health } = fixture();
   await process.ready();
-  const rotated = new RoleProcess(container, service("boat-billing", { CARBON_BOAT_POLAR_WEBHOOK: randomUUID() }));
+  const rotated = new RoleProcess(container, service("boat-billing", { CARBON_BOAT_POLAR_WEBHOOK: randomUUID() }), health);
   assert.equal((await rotated.fetch(webhook())).status, 503);
   assert.equal(container.stops, 1);
   assert.equal(calls.length, 0);
   await rotated.ready();
   assert.equal(container.starts, 2);
-  await new RoleProcess(container, configs["boat-billing"].vars).ready();
+  await new RoleProcess(container, configs["boat-billing"].vars, health).ready();
   assert.equal(container.stops, 2);
+});
+
+test("a stale image cannot serve a request even when it echoes the expected instance", async () => {
+  const { process, calls, container } = fixture();
+  await process.ready();
+  container.env.BUILD = "2".repeat(64);
+  assert.equal((await process.fetch(webhook())).status, 503);
+  assert.equal(container.stops, 1);
+  assert.equal(calls.length, 0);
+});
+
+test("failed readiness survives object eviction, drains, escalates and backs off without replay", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const bindings = service("boat-billing");
+  const { container, port, calls, health } = fixture(bindings);
+  const original = port.fetch;
+  const attempt = () => new RoleProcess(container, bindings, health).ready();
+  const previous = globalThis.scheduler;
+  globalThis.scheduler = { wait: async () => t.mock.timers.tick(20_000) };
+  t.after(() => { globalThis.scheduler = previous; });
+  port.fetch = async () => new Response(null, { status: 503 });
+  container.signal = () => { container.stops++; };
+  container.destroy = () => { container.running = false; };
+  assert.equal(await attempt(), null);
+  t.mock.timers.tick(60_000);
+  assert.equal(await attempt(), null);
+  assert.equal(container.stops, 1);
+  assert(container.running);
+  t.mock.timers.tick(31_000);
+  assert.equal(await attempt(), null);
+  assert(!container.running);
+  assert.equal(await attempt(), null);
+  assert.equal(container.starts, 1);
+  t.mock.timers.tick(31_000);
+  port.fetch = original;
+  assert.equal(await attempt(), port);
+  assert.equal(container.starts, 2);
+  assert.equal(calls.length, 0);
 });
 
 test("an ambiguous upstream write is never retried", async () => {

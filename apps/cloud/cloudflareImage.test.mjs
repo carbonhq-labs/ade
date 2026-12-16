@@ -8,12 +8,14 @@ import { test } from "node:test";
 import { parseEnv } from "node:util";
 import pg from "pg";
 import { edge, sendmail, settings } from "./cloudflare/image/start.mjs";
+import { buildContext } from "./cloudflare/configure.mjs";
 import { login } from "./splitRoles.mjs";
 import { secret } from "./store.mjs";
 
 const base = parseEnv(await readFile(new URL("ops/hosted.env.example", import.meta.url), "utf8"));
 const api = { ...base, CARBON_BOAT_LISTEN_PORT: "4719" };
 const instance = randomUUID();
+const fingerprint = "c".repeat(64);
 const mail = "re_" + secret();
 const boat = "boat_" + secret();
 
@@ -46,7 +48,7 @@ test("the private readiness probe is separate from traffic and the role sees onl
     for await (const chunk of req) body += chunk;
     res.end(JSON.stringify({ headers: req.headers, distinct: req.headersDistinct, raw: req.rawHeaders, body, url: req.url }));
   });
-  edge(server, { ROLE: "boat-api", ...api }, instance);
+  edge(server, { ROLE: "boat-api", ...api }, instance, fingerprint);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => server.close());
@@ -56,6 +58,7 @@ test("the private readiness probe is separate from traffic and the role sees onl
   const probe = await fetch(url + "/__carbon_ready");
   assert.equal(probe.status, 204);
   assert.equal(probe.headers.get("x-carbon-instance"), instance);
+  assert.equal(probe.headers.get("x-carbon-build"), fingerprint);
   const denied = await fetch(url + "/__carbon_ready", { headers });
   assert.equal(denied.status, 404);
   assert(!denied.headers.has("x-carbon-instance"));
@@ -104,6 +107,7 @@ test("four network-isolated Docker containers serve their own role and stop clea
         for (const role of roles) await admin.query(`DROP ROLE IF EXISTS ${login(name, role)}`);
       } finally { await admin.end(); }
     });
+    const { build } = await buildContext(dir);
     await admin.query(`CREATE DATABASE ${name}`);
     for (const role of roles) await admin.query(`CREATE ROLE ${login(name, role)} LOGIN NOINHERIT`);
     const keys = generateKeyPairSync("ed25519");
@@ -133,7 +137,7 @@ esac`, { mode: 0o755 });
     for (const [index, role] of roles.entries()) {
       const compute = role === "worker";
       const id = `${name}-${role}`;
-      const env = { ROLE: `boat-${role}`, INSTANCE: randomUUID(),
+      const env = { ROLE: `boat-${role}`, INSTANCE: randomUUID(), BUILD: build,
         ...compute ? { BOAT_CREDENTIAL: boat } : role === "api" ? { MAIL_TOKEN: mail } : {},
         ROLE_ENV: JSON.stringify({ ...shared, ...config[role],
           CARBON_SPLIT_DATABASE_URL: `${db}&host=/pg&user=${login(name, role)}`,
@@ -159,6 +163,7 @@ esac`, { mode: 0o755 });
           const probe = await fetch(url + "/__carbon_ready");
           assert.equal(probe.status, 204);
           assert.equal(probe.headers.get("x-carbon-instance"), process.env.INSTANCE);
+          assert.equal(probe.headers.get("x-carbon-build"), process.env.BUILD);
           const response = await fetch(url + "${path}", { method: "${method}", headers: { "x-carbon-host": "${host}" } });
           assert.equal(response.status, ${status});
           if ("${role}" === "api") assert.equal((await response.json()).automationEvents, false);
