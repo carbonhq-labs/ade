@@ -1,7 +1,7 @@
 import TaskControls from "@/components/composer/TaskControls";
 import { MachineSetupLaunch } from "@/components/cloud/MachineSetupLaunch";
 import { useComposerTask } from "@/hooks/useComposerTask";
-import { isCloudConversation, openCloudSettings, openCloudTask, useCloudAccount, type ProjectSetup } from "@/lib/workspaceCloud";
+import { hasTaskAccess, isCloudConversation, openCloudSettings, openCloudTask, useCloudAccount, type ProjectSetup } from "@/lib/workspaceCloud";
 import { CloudTaskChat, CloudTaskRows } from "@/components/cloud/CloudTaskChat";
 import { useConversationMove } from "@/components/composer/useConversationMove";
 import CloudSetup from "@/components/composer/CloudSetup";
@@ -440,10 +440,11 @@ function App() {
 
   const { w: cloudTeam, overview: cloudOverview } = useCloudAccount("tasks");
   const [cloudTaskId, selectCloudTask] = useState("");
-  const cloudTask = !selectedSessionId && cloudTeam?.plan && cloudTeam.machines.find(m => m.id === cloudTaskId && isCloudConversation(m, cloudOverview));
+  const taskAccess = cloudTeam && hasTaskAccess(cloudTeam, cloudOverview);
+  const cloudTask = !selectedSessionId && taskAccess && cloudTeam.machines.find(m => m.id === cloudTaskId && isCloudConversation(m, cloudOverview, cloudTeam));
   useEffect(() => {
-    if (selectedSessionId || openDraftId || !cloudTeam?.plan || !cloudTeam.machines.some(m => m.id === cloudTaskId)) selectCloudTask("");
-  }, [selectedSessionId, openDraftId, cloudTeam, cloudTaskId]);
+    if (selectedSessionId || openDraftId || !taskAccess || !cloudTeam.machines.some(m => m.id === cloudTaskId)) selectCloudTask("");
+  }, [selectedSessionId, openDraftId, cloudTeam, cloudTaskId, taskAccess]);
   const task = useComposerTask({
     harness, onStarted: openCloudTask.emit,
     projects: machineProjects, path: projectPath, branches, draft: openDraftId ? getDraft(openDraftId) : undefined,
@@ -3967,7 +3968,7 @@ function App() {
   );
   const homeSidebar = (
     <Sidebar
-      cloudTasks={cloudTeam?.plan && (cloudOverview?.privateTasks || cloudTeam.feed || cloudTeam.machines.some(m => m.kind === "task")) ?
+      cloudTasks={taskAccess && (cloudOverview?.privateTasks || cloudTeam.feed || cloudTeam.machines.some(m => m.kind === "task")) ?
         <CloudTaskRows w={cloudTeam} search={search} selected={cloudTaskId} /> : null}
       items={searchedSessions}
       search={search}

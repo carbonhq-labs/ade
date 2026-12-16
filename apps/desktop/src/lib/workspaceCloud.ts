@@ -25,6 +25,9 @@ export type Resource = { labels?: TaskLabels; id: string; creator: string; audie
 export type Project = Resource & { repo: string; name?: string; branch?: string; size?: string; instructions?: string; archived?: number; updated?: number; fileCount?: number; copyVersion?: string | null; setupVersion?: number | null };
 export type Machine = Resource & {
   unread?: number;
+  publishable?: boolean;
+  accessRevision?: number;
+  handoff?: { grant: string; email?: string };
   pull?: { number: number; status: string };
   lease?: {
     heartbeat: number; activity: number; awakeUntil: number | null; reason: string | null;
@@ -44,6 +47,7 @@ export type Catalog = {
   hosted?: { enrollment: boolean; checkout: boolean; setup: boolean };
   privateTasks?: boolean;
   workflows?: boolean;
+  delivery?: boolean;
   apiAccess?: boolean;
   taskActivity?: boolean;
   artifacts?: boolean; artifactCapture?: boolean;
@@ -70,10 +74,22 @@ export type Overview = Catalog & { versions: Partial<Record<Provider, string>>; 
 export function hasPrivateWorkflows(overview?: Overview) {
   return !!overview?.hosted && overview.privateTasks === true && overview.workflows === true;
 }
-export function isCloudConversation(m: Machine, overview?: Overview) {
+export function hasHostedDelivery(overview?: Overview) {
+  return overview?.delivery === true && hasPrivateWorkflows(overview);
+}
+export function isCloudConversation(m: Machine, overview?: Overview, workspace?: Workspace) {
   if (!overview?.privateTasks) return m.kind === "task";
-  return (m.kind === "task" || (hasPrivateWorkflows(overview) && m.kind === "atom")) &&
-    m.creator === overview.user.id && m.audience === "private" && !!m.project;
+  if (m.audience !== "private" || !m.project) return false;
+  const own = m.creator === overview.user.id;
+  const eligible = m.kind === "task" || (hasPrivateWorkflows(overview) && m.kind === "atom");
+  if (!hasHostedDelivery(overview)) return own && eligible;
+  const w = workspace ?? overview.workspaces.find(w => w.machines.some(item => item.id === m.id));
+  if (own) return w?.owner === true && eligible;
+  return w?.owner === false && (w.verifiedUntil ?? 0) * 1000 > Date.now() && m.kind === "task" && !!m.handoff?.grant &&
+    w.projects.some(p => p.id === m.project && p.audience === "private");
+}
+export function hasTaskAccess(w: Workspace, overview?: Overview) {
+  return !!w.plan || (hasHostedDelivery(overview) && !w.owner && w.machines.some(m => isCloudConversation(m, overview, w)));
 }
 export function canPublish(catalog: Catalog) {
   return catalog.publishing === true && !catalog.preview && !catalog.local && !catalog.demo && catalog.compute !== false;
@@ -109,14 +125,16 @@ function publish(overview?: Overview, selected = "", signup = account.signup) {
   clearTimeout(expiry);
   if (!overview) return;
   const deadline = (w: Workspace) => (w.verifiedUntil ?? w.expires ?? 0) * 1000;
-  const deadlines = overview.workspaces.flatMap(w => w.plan && deadline(w) ? [deadline(w)] : []);
+  const virtual = (w: Workspace) => hasHostedDelivery(overview) && w.owner === false;
+  const deadlines = overview.workspaces.flatMap(w => (w.plan || virtual(w)) && deadline(w) ? [deadline(w)] : []);
   if (!deadlines.length) return;
   const delay = Math.min(...deadlines) - Date.now();
   expiry = setTimeout(() => {
     const current = account.overview;
     if (!current) return;
-    const workspaces = current.workspaces.map(w => w.plan && deadline(w) && deadline(w) <= Date.now()
-      ? { ...w, plan: null, feed: undefined, members: [], projects: [], machines: [], transcripts: [], invites: [], sources: [] } : w);
+    const workspaces = current.workspaces.filter(w => !virtual(w) || deadline(w) > Date.now())
+      .map(w => w.plan && deadline(w) && deadline(w) <= Date.now()
+        ? { ...w, plan: null, feed: undefined, members: [], projects: [], machines: [], transcripts: [], invites: [], sources: [] } : w);
     publish({ ...current, workspaces }, account.selected);
     if (!workspaces.some(w => w.plan) && !current.local) {
       active = "";
@@ -168,7 +186,10 @@ export function hasModelConnection(overview: Overview) {
 export function useCloudAccount(scope: boolean | "tasks" = false) {
   const snapshot = useSyncExternalStore(changed.subscribe, () => account);
   const { overview } = snapshot;
-  const w = currentWorkspace(snapshot, scope === true || (scope === "tasks" && !!overview?.privateTasks));
+  let w = currentWorkspace(snapshot, scope === true || (scope === "tasks" && !!overview?.privateTasks));
+  if (scope === "tasks" && hasHostedDelivery(overview) && w && !hasTaskAccess(w, overview)) {
+    w = overview?.workspaces.find(item => hasTaskAccess(item, overview)) ?? w;
+  }
   const plan = overview?.plans.find(item => item.id === w?.plan);
   const ready = !!plan && !!overview && overview.compute !== false && hasModelConnection(overview);
   return { overview, w, hasSession: snapshot.hasSession, signup: overview ? snapshot.signup : null, plan, ready };

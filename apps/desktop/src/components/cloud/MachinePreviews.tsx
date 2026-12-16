@@ -1,15 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Camera, ExternalLink, LockKeyhole, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { external, request, type Chat } from "@/lib/workspaceCloud";
+import { external, request, type Chat, type Machine, type Overview } from "@/lib/workspaceCloud";
+import { useTaskWorkflow } from "./PrivateWorkflow";
 
 type Scope = { workspace: string; id: string };
 type Link = { id: string; port: number; shared: boolean; url: string };
 
-export function MachinePreviews({ workspace, id, owner, running, ports, inspect }: Scope & {
-  owner: boolean; running: boolean; ports: boolean; inspect: boolean;
+export function MachinePreviews({ workspace, id, owner, running, ports, inspect, hosted, handoff }: Scope & {
+  owner: boolean; running: boolean; ports: boolean; inspect: boolean; hosted?: Overview; handoff?: Machine["handoff"];
 }) {
+  const teammate = handoff?.grant ? handoff.email : undefined;
   const [port, setPort] = useState("3000");
   const [path, setPath] = useState("/");
   const [links, setLinks] = useState<Link[]>();
@@ -19,8 +21,29 @@ export function MachinePreviews({ workspace, id, owner, running, ports, inspect 
   const [error, setError] = useState("");
   const [confirm, setConfirm] = useState("");
   const [reload, setReload] = useState(0);
+  const opening = useRef<Link | undefined>(undefined);
+  const listing = useRef(false);
+  async function open(url: string, link: Link) {
+    if (new URL(url).origin !== link.url || !url.startsWith("https://")) throw Error("Unexpected preview host.");
+    await external(url);
+  }
+  const flow = useTaskWorkflow<Link[] | { url: string }>(hosted, workspace, id, "previews", result => {
+    if (Array.isArray(result)) return setLinks(owner ? result : result.filter(link => link.shared));
+    if (listing.current) return setError("Couldn’t load previews. Refresh to try again.");
+    if (result?.url && opening.current) {
+      void open(result.url, opening.current).catch(e => setError(String(e)));
+      opening.current = undefined;
+    } else setReload(n => n + 1);
+  });
+  const list = useEffectEvent(() => {
+    if (flow.pending) return;
+    listing.current = true;
+    flow.send("previewList");
+  });
+  const queued = !!hosted;
   useEffect(() => {
     if (!ports) return;
+    if (queued) return list();
     let live = true;
     request<Link[]>("previewList", { workspace, id }).then(list => {
       if (live) setLinks(list);
@@ -28,7 +51,7 @@ export function MachinePreviews({ workspace, id, owner, running, ports, inspect 
       if (live) { setLinks(undefined); setError(String(e)); }
     });
     return () => { live = false; };
-  }, [workspace, id, reload, ports]);
+  }, [workspace, id, reload, ports, queued]);
   const valid = /^\d+$/.test(port) && Number(port) >= 1024 && Number(port) <= 65535 && !["7317", "7412"].includes(port);
   async function run(fn: () => Promise<void>) {
     if (busy) return;
@@ -40,8 +63,20 @@ export function MachinePreviews({ workspace, id, owner, running, ports, inspect 
     catch (e) { setError(String(e)); }
     finally { setBusy(false); }
   }
-  function change(action: string, data: object) {
+  function change(action: string, data: object, link?: Link) {
+    if (hosted) {
+      setConfirm("");
+      setError("");
+      setNotice("");
+      listing.current = false;
+      opening.current = link;
+      return flow.send(action, data);
+    }
     void run(async () => {
+      if (link) {
+        const { url } = await request<{ url: string }>(action, { workspace, id, ...data });
+        return open(url, link);
+      }
       await request(action, { workspace, id, ...data });
       setReload(n => n + 1);
     });
@@ -53,9 +88,9 @@ export function MachinePreviews({ workspace, id, owner, running, ports, inspect 
       setFrame({ png, label: op === "browser" ? `Browser · :${port}${path}` : "Machine desktop" });
     });
   }
-  return <fieldset disabled={busy} className="grid min-w-0 grid-cols-1 gap-4">
+  const panel = <fieldset disabled={busy || flow.pending} className="grid min-w-0 grid-cols-1 gap-4">
     {owner && running && <section className="grid gap-2">
-      <h3 className="font-medium">Inspect a running app</h3>
+      <h3 className="font-medium">{hosted ? "Create a private preview" : "Inspect a running app"}</h3>
       <div className="flex flex-wrap items-end gap-2">
         <label className="grid gap-1 text-xs">Port<Input type="number" min={1024} max={65535} value={port}
           onChange={e => setPort(e.target.value)} className="w-24 tabular-nums" /></label>
@@ -66,7 +101,8 @@ export function MachinePreviews({ workspace, id, owner, running, ports, inspect 
         {ports && <Button disabled={!valid || links?.some(p => p.port === Number(port))} onClick={() => change("previewCreate", { port: Number(port) })}>Create link</Button>}
       </div>
       <p className="text-xs text-muted-foreground">{inspect && "Capture a still image on the machine. "}
-        {ports && "Links open the app at /. Add the port to project startup before launch to restart it on wake."}</p>
+        {ports && (hosted ? "Start the app on this port first. Only you can open a new link." :
+          "Links open the app at /. Add the port to project startup before launch to restart it on wake.")}</p>
       {frame && <figure className="grid gap-2">
         <figcaption className="text-xs">{frame.label}</figcaption>
         <img alt={frame.label} className="max-h-[46dvh] max-w-full rounded-lg border border-border object-contain" src={`data:image/png;base64,${frame.png}`} />
@@ -77,32 +113,32 @@ export function MachinePreviews({ workspace, id, owner, running, ports, inspect 
         <h3 className="font-medium">{owner ? "Preview links" : "Available apps"}</h3>
         <Button size="xs" variant="ghost" onClick={() => { setError(""); setReload(n => n + 1); }}>Refresh</Button>
       </div>
-      <p className="text-xs text-muted-foreground">{running ? "Open from Carbon to authorize this browser for 30 minutes. Requests keep the machine awake at normal rates." :
-        "Resume the machine to open these links."}</p>
-      {!links && !error && <p role="status">Loading previews…</p>}
+      <p className="text-xs text-muted-foreground">{running ? hosted ? "Open from Carbon to authorize your browser. Requests use workspace minutes." :
+        "Open from Carbon to authorize this browser for 30 minutes. Requests keep the machine awake at normal rates." :
+        hosted && !owner ? "The owner needs to resume this machine." : "Resume the machine to open these links."}</p>
+      {!hosted && !links && !error && <p role="status">Loading previews…</p>}
       {links?.length === 0 && <p className="py-3 text-center text-muted-foreground">{owner ? "No links yet." : "No previews shared with you."}</p>}
       {links?.map(link => <div key={link.id} className="grid gap-2 border-t border-border pt-3">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-mono font-medium">:{link.port}</span>
           <span className="mr-auto flex items-center gap-1.5 text-xs text-muted-foreground">
-            {link.shared ? <><Users className="size-3.5" />Machine members</> : <><LockKeyhole className="size-3.5" />Only you</>}
+            {link.shared ? <><Users className="size-3.5" />{hosted ? teammate ?? "Shared with you" : "Machine members"}</> : <><LockKeyhole className="size-3.5" />Only you</>}
           </span>
-          {owner && <Button variant="ghost" size="xs" onClick={() => link.shared
+          {owner && (!hosted || teammate || link.shared) && <Button variant="ghost" size="xs" onClick={() => link.shared
             ? change("previewShare", { preview: link.id, shared: false }) : setConfirm(link.id)}>{link.shared ? "Make private" : "Share"}</Button>}
           {owner && <Button variant="ghost" size="xs" onClick={() => setConfirm(`remove:${link.id}`)}>Revoke</Button>}
           <Button size="xs" variant="outline" onClick={() => run(async () => {
             await navigator.clipboard.writeText(link.url);
             setNotice(`Copied link for port ${link.port}.`);
           })}>Copy link</Button>
-          <Button size="xs" disabled={!running} onClick={() => run(async () => {
-            const { url } = await request<{ url: string }>("previewOpen", { workspace, id, preview: link.id });
-            if (new URL(url).origin !== link.url || !url.startsWith("https://")) throw Error("Unexpected preview host.");
-            await external(url);
-          })}>Open<ExternalLink /></Button>
+          <Button size="xs" disabled={!running} onClick={() => change("previewOpen", { preview: link.id }, link)}>Open<ExternalLink /></Button>
         </div>
         {confirm === link.id && <div className="grid gap-2">
-          <p>Everyone with machine and project access can use this app and see its data. Don’t share admin or debug services.</p>
-          <div className="flex gap-2"><Button size="sm" onClick={() => change("previewShare", { preview: link.id, shared: true })}>Share with machine members</Button>
+          <p>{teammate ?? "Everyone with machine and project access"} can use this app and see its data. Don’t share admin or debug services.</p>
+          <div className="flex gap-2"><Button size="sm" onClick={() => change("previewShare", {
+            preview: link.id, shared: true, ...(hosted && { grant: handoff?.grant }),
+          })}>
+            {hosted ? "Share preview" : "Share with machine members"}</Button>
             <Button size="sm" variant="ghost" onClick={() => setConfirm("")}>Cancel</Button></div>
         </div>}
         {confirm === `remove:${link.id}` && <div className="flex flex-wrap items-center gap-2">
@@ -116,6 +152,7 @@ export function MachinePreviews({ workspace, id, owner, running, ports, inspect 
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert" className="text-destructive">{error}</p>}
   </fieldset>;
+  return <>{panel}{flow.notice}</>;
 }
 
 type HistoryPage = { messages: Chat["messages"]; olderBefore: number | null };

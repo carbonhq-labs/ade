@@ -2,7 +2,8 @@ import { useState } from "react";
 import { ArrowLeft, ArrowRight, CircleCheck, LoaderCircle, RefreshCw, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { request } from "@/lib/workspaceCloud";
+import { SelectField } from "@/components/ui/select-field";
+import { hasHostedDelivery, request, selectWorkspace } from "@/lib/workspaceCloud";
 import Plans from "./Plans";
 import { NewWorkerTask } from "./WorkerComposer";
 import { useCloud } from "./useCloud";
@@ -27,6 +28,14 @@ export default function WorkspaceSetup({ onFree }: { onFree?: () => void }) {
   function content() {
     if (!overview) return null;
     const account = `${w?.name} (${overview.user.email ?? overview.user.name})`;
+    if (route === "home" && hasHostedDelivery(overview) && w && !w.owner) return <section className="mx-auto grid max-w-md justify-items-center gap-3 text-center">
+      <Users aria-hidden className="size-6 text-muted-foreground" />
+      <h2 className="text-lg font-medium">Tasks shared with you</h2>
+      <p className="wrap-anywhere text-muted-foreground">Open a task from {w.name} in the sidebar. The workspace owner pays for machine time and model usage. You don’t need a subscription.</p>
+      {onFree ? <Button onClick={onFree}>Continue<ArrowRight /></Button> : <Button variant="outline" onClick={again}><RefreshCw />Refresh</Button>}
+      {!onFree && hosted?.enrollment && !overview.workspaces.some(item => item.owner) &&
+        <Button variant="ghost" onClick={() => { setChoice(""); setRoute("create"); }}>Create my own workspace</Button>}
+    </section>;
     if (onboarding && !w && !onboarding.enrollment) return <div className="grid justify-items-center gap-3">
       <p>Workspace creation is unavailable on this server.</p>
       {onFree && <Button onClick={onFree}>Continue with Free<ArrowRight /></Button>}
@@ -116,6 +125,14 @@ export default function WorkspaceSetup({ onFree }: { onFree?: () => void }) {
     </div>;
   }
   return <>
+    {overview && w && hasHostedDelivery(overview) && overview.workspaces.length > 1 &&
+      <div className="mb-4 flex justify-center">
+        <SelectField label="Workspace" value={w.id} disabled={busy} onChange={id => {
+          setError(""); setPending(""); setChoice(""); setRoute("home"); selectWorkspace(id);
+        }} options={overview.workspaces.map(item => ({
+          value: item.id, label: item.owner ? item.name : `${item.name} · Shared`,
+        }))} />
+      </div>}
     {(pending || route !== "home") && <Button className="mb-3" disabled={busy} variant="ghost" size="sm" onClick={() => {
       setError("");
       setPending("");

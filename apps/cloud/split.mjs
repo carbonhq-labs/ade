@@ -9,6 +9,7 @@ import { plans } from "./plans.mjs";
 import { livePolar, sandbox } from "./billing.mjs";
 import { billingService, verificationMail } from "./splitProviders.mjs";
 import { setupService } from "./splitSetup.mjs";
+import { githubPublisher } from "./publicationGithub.mjs";
 
 process.umask(0o077);
 const env = process.env;
@@ -31,6 +32,17 @@ async function run() {
   if ((!hosted || role !== "boat-billing") && (env.CARBON_BOAT_POLAR_TOKEN || env.CARBON_BOAT_POLAR_WEBHOOK ||
       env.CARBON_BOAT_PROOF_PRIVATE_KEY)) throw new Error("Keep live credentials on the private billing service.");
   if (env.CARBON_BOAT_SENDMAIL && (!hosted || role !== "boat-api")) throw new Error("Keep mail on the hosted API.");
+  if (env.GITHUB_APP_PRIVATE_KEY || env.GITHUB_APP_ID || env.GITHUB_APP_SLUG) throw new Error("Use a separate publishing App.");
+  const publisher = { GITHUB_APP_ID: env.CARBON_BOAT_APP_ID, GITHUB_APP_SLUG: env.CARBON_BOAT_APP_SLUG,
+    GITHUB_APP_PRIVATE_KEY: env.CARBON_BOAT_APP_PRIVATE_KEY };
+  if (Object.values(publisher).some(Boolean) || env.CARBON_BOAT_PUBLISH_APPROVE) {
+    if (!boat || role !== "boat-worker" || env.CARBON_BOAT_DELIVERY !== "1" ||
+        env.CARBON_BOAT_PUBLISH_APPROVE !== config.deployment || !Object.values(publisher).every(Boolean)) {
+      throw new Error("Use a dedicated, approved publishing worker.");
+    }
+    config.publisher = githubPublisher(publisher);
+    config.approvePublishing = env.CARBON_BOAT_PUBLISH_APPROVE;
+  }
   if (boat) {
     if ((!hosted && !["boat-check","boat-worker","migrate","status","monitor","grant-monitor"].includes(role)) ||
         env.CARBON_PROOF_PUBLIC_KEY || env.CARBON_SPLIT_BILLING_PORT || env.CARBON_SPLIT_SENDMAIL ||
@@ -39,6 +51,8 @@ async function run() {
     config.polar.products = plans.map(p => env[`CARBON_BOAT_${p.id.toUpperCase()}_PRODUCT`]);
     config.organizationId = env.CARBON_BOAT_POLAR_ORGANIZATION;
     config.workflows = env.CARBON_BOAT_WORKFLOWS === "1";
+    config.delivery = env.CARBON_BOAT_DELIVERY === "1";
+    config.previewDomain = env.CARBON_BOAT_PREVIEW_DOMAIN;
     if (hosted) {
       config.approveHosted = env.CARBON_BOAT_HOSTED_APPROVE;
       if (role !== "boat-setup") config.billingUrl = config.url;
@@ -84,7 +98,14 @@ async function run() {
     try { await once(app.server, "listening"); }
     catch (error) { await app.close(); throw error; }
   } else if (boat && role === "boat-worker") {
+    const port = Number(env.CARBON_BOAT_PREVIEW_PORT);
+    if (config.delivery && !(Number.isInteger(port) && port > 0 && port <= 65535)) throw new Error("Choose a preview port.");
     app = await privateBoatWorker({ ...config, approveBoat: env.CARBON_BOAT_APPROVE });
+    if (config.delivery) {
+      app.previewServer.listen(port, "127.0.0.1");
+      try { await once(app.previewServer, "listening"); }
+      catch (error) { await app.close(); throw error; }
+    }
     app.failed.then(() => { process.exitCode = 1; });
   } else if (role === "worker") {
     const driver = await local();

@@ -70,7 +70,7 @@ const setup = {
   },
 };
 
-function runtimePolicies(hosted, workflows) {
+function runtimePolicies(hosted, workflows, delivery) {
   if (!hosted) return policies;
   const { api, worker } = structuredClone(policies);
   for (const op of ["select","insert","delete"]) api[op] += " split_setup_tickets";
@@ -100,6 +100,19 @@ function runtimePolicies(hosted, workflows) {
     worker.columns.insert = { dispatch_jobs: api.columns.insert.dispatch_jobs };
     worker.columns.update.dispatch_lock += " position";
     worker.sequences += " schedules_rowid_seq schedule_runs_rowid_seq";
+  }
+  if (delivery) {
+    api.select += " hosted_holds";
+    api.columns.select.task_delivery = "machine pr status held";
+    api.columns.select.hosted_handoffs = "machine recipient grant_id";
+    api.columns.select.hosted_work = "job machine grant_id";
+    api.delete += " hosted_handoffs";
+    api.insert += " hosted_holds";
+    worker.columns.select.user += " email";
+    worker.select += " hosted_handoffs hosted_work task_delivery port_previews hosted_preview_grants hosted_holds";
+    worker.insert += " hosted_handoffs hosted_work task_delivery port_previews hosted_preview_grants";
+    worker.columns.update.task_delivery = "pr head status due held revision data";
+    worker.delete += " port_previews hosted_preview_grants hosted_holds";
   }
   return { ...policies, api, worker, setup };
 }
@@ -140,7 +153,7 @@ async function grantRole(store, db, name, policy) {
   if (policy.sequences) await store.run(`GRANT USAGE ON SEQUENCE ${words(policy.sequences).join(",")} TO ${to}`);
 }
 
-export async function installRoles(store, deployment, hosted = false, workflows = false) {
+export async function installRoles(store, deployment, hosted = false, workflows = false, delivery = false) {
   const { db } = await store.one("SELECT current_database() AS db");
   await store.atomic(async () => {
     await store.run(`REVOKE ALL ON DATABASE ${quote(db)} FROM PUBLIC`);
@@ -148,7 +161,7 @@ export async function installRoles(store, deployment, hosted = false, workflows 
     for (const table of ["workspaces", "members", "dispatch_lock"]) {
       await store.run(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS split_guard BOOLEAN CHECK (split_guard IS NULL)`);
     }
-    for (const [role, policy] of Object.entries(runtimePolicies(hosted, workflows))) {
+    for (const [role, policy] of Object.entries(runtimePolicies(hosted, workflows, delivery))) {
       await grantRole(store, db, login(deployment, role), policy);
     }
     const worker = quote(login(deployment, "worker"));
@@ -180,8 +193,8 @@ export async function installRoles(store, deployment, hosted = false, workflows 
   });
 }
 
-export async function verifyRole(store, { deployment, role, profile, organizationId, workflows }) {
-  const policy = role === "monitor" ? monitor : runtimePolicies(profile === "boat" && !!organizationId, workflows)[role];
+export async function verifyRole(store, { deployment, role, profile, organizationId, workflows, delivery }) {
+  const policy = role === "monitor" ? monitor : runtimePolicies(profile === "boat" && !!organizationId, workflows, delivery)[role];
   const name = login(deployment, role);
   if (["migrate","status","erase"].includes(role)) {
     const db = await store.one(`SELECT 1 FROM pg_database WHERE datname=current_database() AND NOT datistemplate

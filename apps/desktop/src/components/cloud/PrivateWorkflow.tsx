@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { readLocalStorage } from "@/hooks/useLocalStorage";
-import { hasPrivateWorkflows, request, type Overview } from "@/lib/workspaceCloud";
+import { hasHostedDelivery, hasPrivateWorkflows, loadOverview, request, type Overview } from "@/lib/workspaceCloud";
 
 type Receipt<T> = {
   state: "queued" | "claimed" | "succeeded" | "failed" | "expired";
@@ -51,8 +51,16 @@ export async function readWorkflow<T>(workspace: string, action: "scheduleList" 
   return r.result;
 }
 
-export function usePrivateWorkflow<T>(overview: Overview, workspace: string, scope: string, confirmed: (result: T | undefined) => void) {
-  const key = `carbon.workflow.${import.meta.env.VITE_CARBON_CLOUD_URL}.${overview.user.id}.${workspace}.${scope}`;
+export function useTaskWorkflow<T>(overview: Overview | undefined, workspace: string, id: string, scope: string, confirmed: (result: T | undefined) => void) {
+  const flow = usePrivateWorkflow<T>(hasHostedDelivery(overview) ? overview : undefined, workspace, `${scope}.${id}`, result => {
+    void loadOverview().catch(() => {});
+    confirmed(result);
+  });
+  return { ...flow, send: (action: string, data?: object) => flow.send(action, { id, ...data }) };
+}
+
+export function usePrivateWorkflow<T>(overview: Overview | undefined, workspace: string, scope: string, confirmed: (result: T | undefined) => void) {
+  const key = `carbon.workflow.${import.meta.env.VITE_CARBON_CLOUD_URL}.${overview?.user.id}.${workspace}.${scope}`;
   const [pending, setPending] = useState<Pending<T> | null>(() => {
     const requestId = hasPrivateWorkflows(overview) && readLocalStorage<string | null>(key, null);
     return requestId ? { requestId } : null;
@@ -82,7 +90,7 @@ export function usePrivateWorkflow<T>(overview: Overview, workspace: string, sco
     if (pending || !hasPrivateWorkflows(overview)) return;
     setError("");
     const saved = readLocalStorage<string | null>(key, null);
-    if (saved) return setPending({ requestId: saved });
+    if (saved) return setPending(current => current ?? { requestId: saved });
     const requestId = crypto.randomUUID();
     try {
       localStorage.setItem(key, JSON.stringify(requestId));

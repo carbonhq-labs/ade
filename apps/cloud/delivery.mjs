@@ -49,7 +49,7 @@ function view(d, pr, change) {
   };
 }
 
-export function deliveries({ store, fleet, driver, models, publisher, authSecret, webhookSecret, activity }) {
+export function deliveries({ store, fleet, driver, models, publisher, authSecret, webhookSecret, activity, hosted }) {
   const { one, run, all } = store;
   const key = hkdfSync("sha256", authSecret, "", "carbon/delivery/v1", 32);
   const busy = new Set();
@@ -92,7 +92,8 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
     });
     d.revision++;
   }
-  async function access(id, workspace, uid) {
+  async function access(id, workspace, uid, starting) {
+    if (hosted) return hosted.access(id, workspace, uid, starting);
     const w = await store.access(workspace, uid);
     store.paid(w);
     const m = await one("SELECT * FROM machines WHERE id=? AND workspace=?", id, workspace);
@@ -115,13 +116,14 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
       if (row) m.pull = { number: row.pr, status: row.held ? "On hold" : row.status };
     }
   }
-  async function session(id, workspace, uid, d) {
+  async function session(id, workspace, uid, d, authorize) {
     const token = await models.read(uid, "github");
     requireThat(token, "Connect GitHub first.", 403);
-    const check = async () => {
-      const ctx = await access(id, workspace, uid);
+    const check = async (starting = false) => {
+      const ctx = await access(id, workspace, uid, starting);
+      await authorize?.();
       const row = await one("SELECT held,revision FROM task_delivery WHERE machine=?", id);
-      requireThat(ctx.project.repo === d.repo && !row?.held && row?.revision === d.revision &&
+      requireThat(ctx.project.repo === d.repo && !row?.held && row?.revision === d.revision && !await hosted?.paused?.(id) &&
         await models.read(uid, "github") === token, "Publishing paused or access changed.", 409);
       return ctx;
     };
@@ -136,6 +138,7 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
     const { m } = await check();
     requireThat(m.state === "running" && m.deadline > now(), "Resume the task to inspect its changes.", 409);
     const { changes: files } = validateChanges(await driver.changes(m, d.baseSha));
+    hosted?.checkFiles(files);
     const edits = patches(d.files, files);
     if (files.length) await gh.verifyBase(d.baseSha, files);
     const diff = validateChanges({ changes: edits }).diff;
@@ -229,6 +232,7 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
   }
   async function follow(ctx, pr) {
     const { d, id, check, uid } = ctx;
+    if (hosted && d.job && now() - d.job.started >= 1200) return stop(d, "Follow-up timed out. Review changes manually.");
     const unseen = pr.feedback.filter(f => !d.seen.includes(f.id));
     if (!d.job && !unseen.length) return;
     if (!d.auto || d.hold || (d.rounds >= 2 && !d.job) || pr.conflict) {
@@ -242,14 +246,20 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
     const user = { id: uid, name: "GitHub" };
     if (m.state === "stopped") {
       if (d.job?.resumed) return stop(d, "Follow-up stopped. Resume manually.");
+      if (hosted?.available && !await hosted.available(w.id)) return;
       d.job ??= { id: randomUUID(), started: now() };
       d.job.resumed = true;
       await save(id, d);
-      await fleet.act(w, user, "resume", { id });
+      if (!hosted) await fleet.act(w, user, "resume", { id });
+      else if (!await hosted.resume(w, user, id, check)) {
+        delete d.job.resumed;
+        if (!d.job.sent) delete d.job;
+        return;
+      }
     }
     const chat = await fleet.act(w, user, "read", { id });
     if (d.job && now() - d.job.started >= 1200) return stop(d, "Follow-up timed out. Review changes manually.");
-    if (chat.working) return;
+    if (chat.working || (hosted && (chat.asks?.length || chat.queued?.length))) return;
     if (!d.job?.sent) {
       if (!unseen.length) { delete d.job; return; }
       if ((await changes(ctx)).edits.length) return stop(d, "Unpublished work found. Review it before continuing.");
@@ -261,7 +271,8 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
       log(d, `Started follow-up ${d.rounds} of 2.`);
       await save(id, d);
       await check();
-      await fleet.act(w, user, "send", { id, prompt });
+      if (hosted) await hosted.send(w, user, { id, prompt }, check);
+      else await fleet.act(w, user, "send", { id, prompt });
       return;
     }
     const outcome = chat.outcomes?.[d.job.id];
@@ -281,16 +292,18 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
     await save(id, d);
     await commit(ctx);
   }
-  async function handle(action, w, user, data) {
+  async function handle(action, w, user, data, authorize) {
     const id = field(data.id, "task");
     const uid = user.id;
-    await access(id, w.id, uid);
+    const { project } = await access(id, w.id, uid);
     const row = await one("SELECT * FROM task_delivery WHERE machine=?", id);
     requireThat(row, "Start a new GitHub task to publish changes.", 409);
     const d = decode(row);
+    if (hosted) requireThat(project.repo === d.repo, "The repository changed.", 403);
     if (action === "deliveryHold" && data.hold === true) {
       d.hold = true;
       stop(d, "Owner paused publication.");
+      await authorize?.();
       await save(id, d);
     }
     if (d.hold) {
@@ -298,7 +311,7 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
       d.auto = false;
       if (d.pending) { d.pending.auto = false; delete d.pending.testCommand; }
     }
-    const ctx = await session(id, w.id, uid, d);
+    const ctx = await session(id, w.id, uid, d, authorize);
     const { gh, check } = ctx;
     if (action === "deliveryHold" && data.hold !== true) {
       requireThat(typeof data.hold === "boolean", "Choose a hold setting.");
@@ -307,6 +320,7 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
       d.hold = false;
       if (!d.finished) d.status = "Open";
       log(d, "Owner resumed manual publication.");
+      await authorize?.();
       await save(id, d);
     }
     requireThat(!d.pending || d.hold, "Confirming the last push. Refresh shortly.", 409);
@@ -337,14 +351,18 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
     await save(id, d);
     return view(d, pr);
   }
-  async function dispatch(action, w, user, data) {
-    if (action === "deliveryHold" && data.hold === true) return handle(action, w, user, data);
+  async function dispatch(action, w, user, data, authorize) {
+    if (action === "deliveryHold" && data.hold === true) return handle(action, w, user, data, authorize);
     requireThat(!busy.has(data.id), "Delivery in progress. Try again shortly.", 409);
     busy.add(data.id);
-    try { return await handle(action, w, user, data); } finally { busy.delete(data.id); }
+    try { return await handle(action, w, user, data, authorize); } finally { busy.delete(data.id); }
   }
-  async function tick() {
-    const due = await all(`SELECT t.*,m.workspace,m.creator FROM task_delivery t JOIN machines m ON m.id=t.machine
+  async function pending(id) {
+    const row = await one("SELECT * FROM task_delivery WHERE machine=? AND held=0 AND status='Fixing'", id);
+    return !!row && decode(row).job?.started > now() - 1200;
+  }
+  async function tick(claimed) {
+    const due = hosted ? [claimed] : await all(`SELECT t.*,m.workspace,m.creator FROM task_delivery t JOIN machines m ON m.id=t.machine
       WHERE t.due<=? AND t.held=0 AND m.state IN ('running','stopped') ORDER BY t.due LIMIT 10`, now());
     for (const row of due) {
       const id = row.machine;
@@ -352,11 +370,17 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
       busy.add(id);
       try {
         const d = decode(row);
-        if (!(await run("UPDATE task_delivery SET due=? WHERE machine=? AND revision=? AND held=0", now() + 90, id, d.revision)).changes) continue;
+        if (!hosted && !(await run("UPDATE task_delivery SET due=? WHERE machine=? AND revision=? AND held=0", now() + 90, id, d.revision)).changes) continue;
         try {
-          await access(id, row.workspace, row.creator);
+          const { project } = await access(id, row.workspace, row.creator);
+          if (hosted) requireThat(project.repo === d.repo, "The repository changed.", 403);
           const ctx = await session(id, row.workspace, row.creator, d);
-          if (d.pending) await commit(ctx, "recover");
+          if (d.pending && hosted) {
+            stop(d, "Publication interrupted. Confirm the branch before publishing again.");
+            d.pending.auto = false;
+            delete d.pending.testCommand;
+            await commit(ctx, "inspect");
+          } else if (d.pending) await commit(ctx, "recover");
           else {
             const pr = await current(ctx);
             if (d.job?.testing) stop(d, "Testing was interrupted. Review manually.");
@@ -373,9 +397,10 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
             stop(d, "Delivery paused. Check access and the current branch before continuing.");
           }
         }
-        if (d.job && !d.failures) await run("UPDATE task_delivery SET due=? WHERE machine=?", now() + 10, id);
+        if (d.job && !d.failures) await run("UPDATE task_delivery SET due=? WHERE machine=? AND revision=?", now() + 10, id, d.revision);
         await save(id, d);
       } catch (error) {
+        if (hosted) throw error;
         if (!(error instanceof Refusal)) console.error("Could not reconcile a task delivery.");
       } finally { busy.delete(id); }
     }
@@ -398,5 +423,5 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
         repo.toLowerCase(), Number.isSafeInteger(number) ? number : null, typeof sha === "string" ? sha : null);
     });
   }
-  return { dispatch, checkout, pause, tick, webhook, annotate };
+  return { dispatch, checkout, pause, tick, webhook, annotate, pending };
 }

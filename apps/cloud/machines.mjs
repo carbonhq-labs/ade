@@ -258,12 +258,12 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         const repo = p?.repo;
         if (p) {
           m.config = await configApi.boot(m, p, fresh, data, review);
-          if (!fresh && tools && driver.previewPort) {
+          if (!fresh && (tools || workerGuard) && driver.previewPort) {
             m.config.restartPorts = (await all("SELECT port FROM port_previews WHERE machine=?", m.id)).map(row => row.port);
           }
           m.branch ||= m.config.repositories[0].branch || undefined;
         } else requireThat(!data.repositories?.length && !data.variables, "Choose a project for setup.");
-        if (!review && fresh && repo && checkout && m.kind === "task" && m.audience === "private") {
+        if (!review && fresh && repo && checkout && !(workerGuard && automation) && m.kind === "task" && m.audience === "private") {
           m.onCheckout = info => checkout(m, repo, info);
         }
         if (fresh && m.kind === "atom" && api) m.beforeInitialSend = () => api.check();
@@ -409,7 +409,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         await atomic(async () => {
           await workerGuard?.();
           await lease.accepted(record, result.queuedId);
-          if (!beforeSend) await activity?.record(id, result.queuedId ? "queued" : "message", { actor: user.id });
+          if (!beforeSend) await activity?.record(id, result.queuedId ? "queued" : "message", { actor: api?.actor ?? user.id });
           await api?.accept(m, result);
         });
       } else {

@@ -15,7 +15,7 @@ fetch("/_carbon/redeem",{method:"POST",body:code}).then(async r=>{
 }).catch(()=>document.querySelector("p").textContent="Open the preview again from Carbon.");
 </script>`;
 
-export function previews({ domain, url, store, fleet, driver, environment }) {
+export function previews({ domain, url, store, fleet, driver, environment, sharing }) {
   const api = new URL(url).hostname;
   if (!/^(?:[a-z0-9][a-z0-9-]{0,62}\.)+[a-z]{2,63}$/.test(domain) ||
       api === domain || api.endsWith("." + domain) || domain.endsWith("." + api)) {
@@ -23,6 +23,11 @@ export function previews({ domain, url, store, fleet, driver, environment }) {
   }
   const tickets = new Map();
   const origin = id => `https://${id}.${domain}`;
+  const scope = sharing?.scope ?? ((m, p) => !!p.shared);
+  async function signedIn(session, uid) {
+    const login = await store.one(`SELECT "expiresAt" FROM "session" WHERE id=? AND "userId"=?`, session, uid);
+    requireThat(new Date(login?.expiresAt).getTime() > Date.now(), signIn, 401);
+  }
   function grant(details, ttl) {
     for (const [key, value] of tickets) if (value.until <= now()) tickets.delete(key);
     requireThat(tickets.size < 10000, "Too many preview sessions.", 429);
@@ -43,8 +48,14 @@ export function previews({ domain, url, store, fleet, driver, environment }) {
     requireThat(m.project && ["atom","task"].includes(m.kind) && !["deleting","deleted"].includes(m.state), "No project machine.", 404);
     if (action === "previewList") {
       const rows = await store.all("SELECT * FROM port_previews WHERE machine=? ORDER BY port", m.id);
-      return rows.filter(p => p.shared || m.creator === user.id).map(p =>
-        ({ id: p.id, port: p.port, shared: !!p.shared, url: origin(p.id) }));
+      const links = [];
+      for (const p of rows) {
+        const shared = !!await scope(m, p, user.id);
+        if (!shared && m.creator !== user.id) continue;
+        checkPort(p.port);
+        links.push({ id: p.id, port: p.port, shared, url: origin(p.id) });
+      }
+      return links;
     }
     if (action === "previewCreate") {
       running(m);
@@ -59,17 +70,21 @@ export function previews({ domain, url, store, fleet, driver, environment }) {
       return;
     }
     const p = await store.one("SELECT * FROM port_previews WHERE machine=? AND id=?", m.id, field(data.preview, "preview"));
-    requireThat(p && (p.shared || user.id === m.creator), "Preview unavailable.", 403);
+    const audience = p && await scope(m, p, user.id);
+    requireThat(p && (audience || user.id === m.creator), "Preview unavailable.", 403);
     if (action === "previewOpen") {
       running(m);
+      checkPort(p.port);
       const expires = Math.floor(new Date(session.expiresAt).getTime() / 1000);
       requireThat(expires > now(), signIn, 401);
-      const code = grant({ id: p.id, workspace: w.id, uid: user.id, session: session.id, expires, once: true }, 60);
+      await signedIn(session.id, user.id);
+      const code = grant({ id: p.id, workspace: w.id, uid: user.id, session: session.id, expires, audience, once: true }, 60);
       return { url: origin(p.id) + "/_carbon/open#" + code };
     }
     if (action === "previewShare") {
       requireThat(typeof data.shared === "boolean", "Choose who can use this preview.");
-      await store.run("UPDATE port_previews SET shared=? WHERE id=?", Number(data.shared), p.id);
+      if (sharing) await sharing.change(m, p, data.shared, data.grant);
+      else await store.run("UPDATE port_previews SET shared=? WHERE id=?", Number(data.shared), p.id);
     } else {
       requireThat(action === "previewRevoke", "Unknown preview action.");
       await store.run("DELETE FROM port_previews WHERE id=?", p.id);
@@ -105,11 +120,12 @@ export function previews({ domain, url, store, fleet, driver, environment }) {
       requireThat(t?.id === id && t.once === redeem, signIn, 401);
       if (redeem) tickets.delete(key);
       const authorize = async () => {
-        requireThat(t.until > now() && (redeem || tickets.has(key)) &&
-          await store.one(`SELECT 1 FROM "session" WHERE id=? AND "userId"=?`, t.session, t.uid), signIn, 401);
+        requireThat(t.until > now() && (redeem || tickets.has(key)), signIn, 401);
+        await signedIn(t.session, t.uid);
         const p = await store.one("SELECT * FROM port_previews WHERE id=?", id);
         requireThat(p, "Preview revoked.", 403);
-        const m = await fleet.access(t.workspace, t.uid, p.machine, !p.shared);
+        const m = await fleet.access(t.workspace, t.uid, p.machine, !t.audience);
+        requireThat(t.audience === await scope(m, p, t.uid), "Preview revoked.", 403);
         await fleet.requireSettled(m.id);
         running(m);
         requireThat(!await environment.invalid(m.id), "Resume to reload this environment.", 409);

@@ -1,11 +1,12 @@
-import { memo, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { ArrowUpRight, Check, GitPullRequest, RefreshCw } from "lucide-react";
 import { Dialog as Primitive } from "radix-ui";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input, inputClassName } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { external, request } from "@/lib/workspaceCloud";
+import { external, request, type Overview } from "@/lib/workspaceCloud";
+import { useTaskWorkflow } from "./PrivateWorkflow";
 
 type Delivery = {
   repo: string; base: string; baseSha: string; branch: string; author: string; login: string; head: string;
@@ -28,18 +29,39 @@ function mergeBlocker(pr: Delivery) {
   if (pr.mergeable !== true || !pr.head) return "GitHub hasn’t cleared this pull request to merge.";
 }
 
-export function TaskDelivery({ workspace, id, repo, running }: {
-  workspace: string; id: string; repo: string; running: boolean;
+export function TaskDelivery({ workspace, id, repo, running, hosted, weight }: {
+  workspace: string; id: string; repo: string; running: boolean; hosted?: Overview; weight?: number;
 }) {
   const [open, setOpen] = useState(false);
   const [pr, setPr] = useState<Delivery>();
   const [pending, setPending] = useState<Action>();
   const [error, setError] = useState("");
   const [review, setReview] = useState(false);
+  const superseded = useRef(false);
+  function show(result?: Delivery) {
+    if (result?.repo?.toLowerCase() !== repo.toLowerCase()) return setError("This task no longer matches the repository.");
+    setPr(result);
+    setReview(!!result.change);
+  }
+  const flow = useTaskWorkflow<Delivery>(hosted, workspace, id, "delivery", result => {
+    if (!superseded.current) show(result);
+  });
+  const hold = useTaskWorkflow<Delivery>(hosted, workspace, id, "hold", result => {
+    superseded.current = true;
+    show(result);
+  });
   async function run(action: Action, data?: object) {
-    if (pending) return;
-    setPending(action);
+    if (pending || hold.pending) return;
+    const pause = hosted && action === "deliveryHold" && data && "hold" in data && data.hold === true;
+    if (flow.pending && !pause) return;
     setError("");
+    if (hosted) {
+      setPr(undefined);
+      if (pause) return hold.send(action, data);
+      superseded.current = false;
+      return flow.send(action, data);
+    }
+    setPending(action);
     try {
       const result = await request<Delivery>(action, { workspace, id, ...data });
       if (result.repo.toLowerCase() !== repo.toLowerCase()) throw new Error("This task no longer matches the repository.");
@@ -64,7 +86,7 @@ export function TaskDelivery({ workspace, id, repo, running }: {
     <Primitive.Trigger asChild>
       <Button size="sm" variant="outline"><GitPullRequest />Pull request</Button>
     </Primitive.Trigger>
-    <DialogContent dismissible={!pending} showClose={!pending} className="flex max-h-[90dvh] w-[94vw] max-w-2xl flex-col gap-4 overflow-y-auto text-ui wrap-anywhere select-text motion-reduce:animate-none">
+    <DialogContent dismissible={!pending} showClose={!pending} className={`flex max-h-[90dvh] w-[94vw] max-w-2xl flex-col gap-4 overflow-y-auto text-ui wrap-anywhere select-text motion-reduce:animate-none ${hosted ? "bg-background" : ""}`}>
       <header className="grid gap-1 pr-8">
         <DialogTitle className="flex flex-wrap items-center gap-2 text-sm">
           <GitPullRequest className="size-4" /><span>{repo}</span>
@@ -80,16 +102,18 @@ export function TaskDelivery({ workspace, id, repo, running }: {
       {pending && <p role="status" className="text-muted-foreground">{
         pending === "deliveryDiff" ? "Reading changes…" : pending === "deliveryStatus" ? "Checking GitHub…" : "Updating pull request…"
       }</p>}
-      {error && <>
-        <p role="alert" className="text-destructive">{error}</p>
+      {flow.notice}
+      {hold.notice}
+      {(error || (hosted && !pr && !hold.pending)) && <>
+        {error && <p role="alert" className="text-destructive">{error}</p>}
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" onClick={status}>Refresh status</Button>
+          {!flow.pending && <Button variant="outline" size="sm" onClick={status}>Refresh status</Button>}
           <Button variant="outline" size="sm" onClick={() => run("deliveryHold", { hold: true })}>Hold publishing</Button>
         </div>
       </>}
-      {pr && <fieldset disabled={!!pending} className="grid min-w-0 gap-4">
+      {pr && <fieldset disabled={!!pending || flow.pending || hold.pending} className="grid min-w-0 gap-4">
         {review && running && writable && !pr.hold && pr.change?.digest && pr.change.files.length && pr.change.diff ?
-          <Publish pr={pr} change={pr.change} run={run} /> : <>
+          <Publish key={weight} pr={pr} change={pr.change} run={run} hosted={!!hosted} weight={weight} /> : <>
           {pr.state === "stale" && <p role="alert">The branch or base changed outside Carbon. GitHub writes are blocked.</p>}
           {pr.conflict && <p className="text-destructive">This branch has merge conflicts.</p>}
           {writable && <>
@@ -130,7 +154,9 @@ const Patch = memo(function Patch({ change, head }: { change: NonNullable<Delive
   </section>;
 });
 
-function Publish({ pr, change, run }: { pr: Delivery; change: NonNullable<Delivery["change"]>; run: Run }) {
+function Publish({ pr, change, run, hosted, weight }: {
+  pr: Delivery; change: NonNullable<Delivery["change"]>; run: Run; hosted: boolean; weight?: number;
+}) {
   const creating = pr.state === "unpublished";
   const [title, setTitle] = useState("");
   const [draft, setDraft] = useState(creating || !!pr.draft);
@@ -143,9 +169,10 @@ function Publish({ pr, change, run }: { pr: Delivery; change: NonNullable<Delive
     </label>
     <div className="grid gap-3">
       {creating && <label className="flex items-center justify-between gap-3">Open as draft<Switch checked={draft} onCheckedChange={setDraft} /></label>}
-      {pr.rounds < 2 && <div className="grid gap-1">
+      {(!hosted || !!weight) && pr.rounds < 2 && <div className="grid gap-1">
         <label className="flex items-center justify-between gap-3">Fix feedback automatically<Switch checked={auto} onCheckedChange={setAuto} /></label>
-        <p className="text-xs text-muted-foreground">Allow up to two rounds of fixes, tests and pushes. Carbon may resume this machine at normal rates.</p>
+        <p className="text-xs text-muted-foreground">Allow up to two rounds of fixes, tests and pushes. Carbon may resume this machine
+          {hosted ? ` at ${weight}× workspace minutes. Anthropic bills your API key separately.` : " at normal rates."}</p>
         {auto && <label className="mt-2 grid gap-1.5">Test command before each automatic push
           <Input value={command} onChange={e => setCommand(e.target.value)} autoComplete="off" className="font-mono" placeholder="pnpm test" />
           <span className="text-xs text-muted-foreground">Tests run untrusted code in the Cloud checkout. Don’t include secrets.</span>

@@ -1,6 +1,9 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { createServer } from "node:http";
+import { dirname } from "node:path";
 import pg from "pg";
 import { boatPolarFixture } from "./boatPolarFixture.mjs";
 import { runStep } from "./boatSetupGuest.mjs";
@@ -13,7 +16,7 @@ import { setupService } from "./splitSetup.mjs";
 import { privateBoatWorker } from "./splitWorker.mjs";
 import { secret } from "./store.mjs";
 
-export async function hostedFixture({ mail, manual = true, workflows = false, upgrade = false, createGuest = local }) {
+export async function hostedFixture({ mail, manual = true, workflows = false, upgrade = false, delivery, createGuest = local }) {
   const socket = process.env.CARBON_TEST_PG_SOCKET;
   if (!socket?.startsWith("/") || process.env.BOAT_API_KEY) throw new Error("Use a disposable local cluster without live credentials.");
   const name = "host" + randomUUID().replaceAll("-", "");
@@ -26,7 +29,7 @@ export async function hostedFixture({ mail, manual = true, workflows = false, up
   const polar = boatPolarFixture();
   const url = "https://hosted.example.test";
   const common = { profile: "boat", deployment: name, url, proofKeys: { publicKey }, organizationId: polar.organizationId,
-    polar: { products: polar.products }, approveHosted: name, workflows };
+    polar: { products: polar.products }, approveHosted: name, workflows, delivery: !!delivery, previewDomain: "apps.preview.test" };
   const dispatchSecret = secret(), workerSecret = secret(), identitySecret = secret(), encryptionSecret = secret();
   const services = [];
   async function listen(service) {
@@ -51,7 +54,7 @@ export async function hostedFixture({ mail, manual = true, workflows = false, up
     for (const role of roles) await admin.query(`CREATE ROLE ${role} LOGIN NOINHERIT`);
     const migration = { ...common, role: "migrate", databaseUrl: db(), dispatchSecret, workerSecret, identitySecret, encryptionSecret };
     if (upgrade) {
-      const previous = await deployment({ ...migration, workflows: false });
+      const previous = await deployment({ ...migration, workflows: !!delivery, delivery: false });
       await previous.close();
     }
     const owner = await deployment(migration);
@@ -71,7 +74,7 @@ export async function hostedFixture({ mail, manual = true, workflows = false, up
       if (endpoint === "https://api.github.com/repos/studio/demo/branches/main") return Response.json({ name: "main", commit: { sha: "a".repeat(40) } });
       return new Response(null, { status: 404 });
     }));
-    const guest = await createGuest();
+    const guest = await (delivery?.createGuest ?? createGuest)();
     services.push(guest);
     const machines = new Map();
     const github = [];
@@ -84,7 +87,7 @@ export async function hostedFixture({ mail, manual = true, workflows = false, up
     }
     const launches = [];
     const workerConfig = { ...common, role: "worker", databaseUrl: db("worker"), dispatchSecret,
-      workerSecret, encryptionSecret, manual, approveBoat: name };
+      workerSecret, encryptionSecret, manual, approveBoat: name, publisher: delivery?.publisher, approvePublishing: name };
     const transport = {
       async github(url, { method }) {
         github.push(method);
@@ -112,15 +115,33 @@ export async function hostedFixture({ mail, manual = true, workflows = false, up
           return JSON.stringify({ stdout: "e".repeat(64) + " " + await response.text() });
         }
         if (args.includes(probeServer)) return JSON.stringify({ stdout: "warm" });
+        if (args.some(a => a.includes("def missing(port)"))) return JSON.stringify({ stdout: "[]" });
         if (args.some(a => a.includes("refs/review/head"))) return JSON.stringify({ stdout: `${sha}\n${baseSha}` });
         if (args.some(a => a.includes("def patch("))) return page(["", [{ patch: "@@ -1 +1 @@\n-old\n+new\n" }]]);
         if (args.some(a => a.includes("files.append([path"))) return page([baseSha, [["demo.js", null, "M"]]]);
         if (args.includes(runStep)) return JSON.stringify({ processId: 1 });
         if (args.includes("--status")) return JSON.stringify({ running: false, exitCode: 0 });
-        if (args.some(arg => arg.includes("git remote set-url"))) return JSON.stringify({ stdout: `refs/heads/main\n${"a".repeat(40)}` });
+        if (args.some(arg => arg.includes("git remote set-url"))) return JSON.stringify({ stdout: `refs/heads/main\n${delivery?.baseSha ?? "a".repeat(40)}` });
+        if (delivery && args.at(-1) === delivery.baseSha && args.at(-4) === "python3") {
+          const stdout = execFileSync("python3", args.slice(-3), {
+            env: { HOME: dirname(delivery.projects.get(args[0])), PATH: process.env.PATH }, encoding: "utf8",
+          });
+          return JSON.stringify({ stdout });
+        }
+        if (delivery && args.at(-1) === "node check.cjs") {
+          execFileSync(process.execPath, ["check.cjs"], { cwd: delivery.projects.get(args[0]) });
+          return JSON.stringify({ stdout: "passed" });
+        }
       },
       openTunnel(vm, remote, port, reverse) {
         if (reverse) machines.get(vm).base = `http://127.0.0.1:${port}`;
+        if (delivery && !reverse && remote === 3000) {
+          const site = createServer((req, res) => {
+            const label = execFileSync(process.execPath, ["-p", "require('./label.cjs')(2)"], { cwd: delivery.projects.get(vm) });
+            res.end(label);
+          }).listen(port, "127.0.0.1");
+          return { exitCode: null, kill() { site.close(); this.exitCode = 0; } };
+        }
         return { exitCode: null, kill() { this.exitCode = 0; } };
       },
       forward: async () => new Response(null, { status: 403 }),
@@ -130,7 +151,7 @@ export async function hostedFixture({ mail, manual = true, workflows = false, up
           if (m.session) return m.session;
           launches.push({ repo: m.config.repositories[0].repo, branch: m.branch, setup: m.config.repositories[0].scripts?.initialize,
             variables: m.config.variables });
-          return guest.start(m, null, m.deadline, null, async () => {});
+          return guest.start(delivery ? { ...m, onCheckout: undefined } : m, null, m.deadline, null, async () => {});
         },
         async chat(_, m, ...args) {
           const result = await guest.chat(m, ...args);
@@ -149,6 +170,10 @@ export async function hostedFixture({ mail, manual = true, workflows = false, up
       await worker?.close();
       worker = await privateBoatWorker(workerConfig, transport);
       services.push(worker);
+      if (delivery) {
+        worker.previewServer.listen(0, "127.0.0.1");
+        await once(worker.previewServer, "listening");
+      }
     }
     await restart();
     return { api, billing, setup, url, db, owner, get worker() { return worker; }, restart, github, launches, polar, transport,
