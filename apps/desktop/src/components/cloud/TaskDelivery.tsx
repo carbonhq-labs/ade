@@ -14,7 +14,7 @@ type Delivery = {
   checks: { name: string; state: string }[];
   reviews: { author: string; body: string; state: string; comment?: number }[];
   conflict: boolean; mergeable: boolean; hold: boolean; auto: boolean; rounds: number; activity: string[];
-  change?: { digest: string; diff: string; files: string[] };
+  change?: { digest: string; diff: string; files: string[]; openOnly?: boolean };
 };
 type Action = "deliveryStatus" | "deliveryDiff" | "deliveryPublish" | "deliveryHold" | "deliveryReply" | "deliveryMerge";
 type Run = (action: Action, data?: object) => void;
@@ -142,8 +142,8 @@ export function TaskDelivery({ workspace, id, repo, running, hosted, weight }: {
 const Patch = memo(function Patch({ change, head }: { change: NonNullable<Delivery["change"]>; head: string }) {
   return <section className="grid min-w-0 gap-2">
     <details>
-      <summary className="cursor-pointer font-medium">{change.files.length} {change.files.length === 1 ? "file" : "files"} to push
-        {head && <> on <code>{head.slice(0, 8)}</code></>}</summary>
+      <summary className="cursor-pointer font-medium">{change.files.length} {change.files.length === 1 ? "file" : "files"} {change.openOnly ? "already pushed" : "to push"}
+        {head && <> {change.openOnly ? "in" : "on"} <code>{head.slice(0, 8)}</code></>}</summary>
       <ul className="mt-1 max-h-28 overflow-auto font-mono text-xs">{change.files.map(file => <li key={file}>{file}</li>)}</ul>
     </details>
     <pre aria-label="Changes to publish" tabIndex={0} className="max-h-[36dvh] overflow-auto rounded-lg border border-border bg-background py-2 font-mono text-ui leading-5">
@@ -179,13 +179,13 @@ function Publish({ pr, change, run, hosted, weight }: {
         </label>}
       </div>}
     </div>
-    <p>As <strong>@{pr.login}</strong>, you authorize <strong>{pr.author}</strong> to commit and push to <code>{pr.branch}</code>. Anyone with repository access can see these changes.</p>
+    <p>As <strong>@{pr.login}</strong>, you authorize <strong>{pr.author}</strong> to {change.openOnly ? "open a pull request from" : "commit and push to"} <code>{pr.branch}</code>. Anyone with repository access can see these changes.</p>
     <div className="flex flex-wrap justify-end gap-2">
       {!creating && pr.auto && <Button size="sm" className="mr-auto" variant="outline" onClick={() => run("deliveryHold", { hold: true })}>Hold publishing</Button>}
       <Button size="sm" variant="ghost" onClick={() => run("deliveryStatus")}>Cancel</Button>
       <Button size="sm" disabled={!pr.author || !pr.login || !title.trim() || (auto && !command.trim())}
         onClick={() => run("deliveryPublish", { digest: change.digest, head: pr.head, title: title.trim(), draft, auto, ...(auto && { testCommand: command.trim() }) })}>
-        {creating ? draft ? "Push and open draft PR" : "Push and open ready PR" : "Push update"}
+        {creating ? `${change.openOnly ? "Open" : "Push and open"} ${draft ? "draft" : "ready"} PR` : "Push update"}
       </Button>
     </div>
   </>;

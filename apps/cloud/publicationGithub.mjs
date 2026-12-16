@@ -106,8 +106,8 @@ async function ci(get, head) {
     if (state === "failure") feedback.push({ id: `${head.sha}:${id}`, text: `Failed check: ${name}. ${details ?? ""}`.trim() });
   }
   for (const run of runs) {
-    const success = ["success", "neutral", "skipped"].includes(run.conclusion);
-    check(`check:${run.id}`, run.name, run.status !== "completed" ? "pending" : success ? "success" : "failure", run.output?.summary);
+    const state = ["success", "neutral", "skipped"].includes(run.conclusion) ? run.conclusion : "failure";
+    check(`check:${run.id}`, run.name, run.status === "completed" ? state : "pending", run.output?.summary);
   }
   for (const row of statuses) {
     check(`status:${row.id}`, row.context, ["success", "pending"].includes(row.state) ? row.state : "failure", row.description);
@@ -321,6 +321,7 @@ export function githubPublisher(env, fetcher = fetch) {
         const result = await write({ contents: "write" }, `${path}/pulls/${number}/merge`, { sha: head }, async () => {
           const current = await target(number, head, branch, base);
           requireThat(ready(current) && current.base.sha === pr.base.sha, "Pull request changed.", 409);
+          requireThat((await ci(checks, current.head)).green, "Pull request is not ready to merge.", 409);
         }, "PUT");
         requireThat(result.merged === true, "GitHub declined the merge.", 409);
       },

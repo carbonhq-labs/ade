@@ -51,7 +51,13 @@ export function teamAccess(app) {
   }
   async function overview(workspaces, uid) {
     for (const w of workspaces) {
-      if (!w.owner || !w.plan) continue;
+      if (!w.owner) continue;
+      if (!w.plan) {
+        w.handoffs = await all(`SELECT m.id,h.grant_id AS "grant",u.email FROM hosted_handoffs h
+          JOIN machines m ON m.id=h.machine JOIN "user" u ON u.id=h.recipient
+          WHERE m.workspace=? AND m.creator=? ORDER BY m.id`, w.id, uid);
+        continue;
+      }
       const rows = await all(`SELECT m.id,m.handoff_revision,t.pr,t.status,t.held,t.machine,h.grant_id,u.email FROM machines m
         LEFT JOIN task_delivery t ON t.machine=m.id LEFT JOIN hosted_handoffs h ON h.machine=m.id
         LEFT JOIN "user" u ON h.recipient=u.id WHERE m.workspace=? AND m.creator=? AND m.kind='task'`, w.id, uid);

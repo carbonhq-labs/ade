@@ -64,6 +64,7 @@ export type Workspace = {
   admin?: boolean; workflow?: { prefix: string; states: string[]; labels: string[] };
   id: string; name: string; owner: boolean; plan: string | null; billing: boolean; portalAvailable?: boolean;
   verifiedUntil?: number;
+  handoffs?: { id: string; grant: string; email: string }[];
   transcripts?: Transcript[];
   sources: { id: string; name: string; tracker: "linear" | "github" }[];
   defaultSharing: "private" | "workspace"; mySharing: "private" | "workspace" | "inherit";

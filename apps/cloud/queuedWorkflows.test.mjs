@@ -6,6 +6,7 @@ import test from "node:test";
 import pg from "pg";
 import { deliveryGithub } from "./fixture-delivery-github.mjs";
 import { hostedFixture } from "./fixture-hosted.mjs";
+import { checkHostedRestore } from "./fixture-hosted-restore.mjs";
 import { deployment } from "./splitDeployment.mjs";
 import { now, secret } from "./store.mjs";
 
@@ -349,6 +350,46 @@ test("hosted v7 scopes live preview, transcript and replies to one revocable han
   assert(!await store.one('SELECT 1 FROM usage WHERE "end">?', now()));
 });
 
+test("hosted backup restores v7 access, queues, billing and monitoring without replaying work", options, async t => {
+  const { f, id, call, teammate, command, submit, github } = await deliveryTask(t);
+  const { head, change } = await call("deliveryDiff");
+  await call("deliveryPublish", { head, digest: change.digest, title: "Edit", draft: true, auto: false });
+  await call("previewCreate", { port: 3000 });
+  const [link] = await call("previewList");
+  const email = "teammate@example.test";
+  await teammate(email);
+  const { grant } = await call("teamGrant", { email, confirm: true, size: "small", weight: 1, accessRevision: 0 });
+  await call("previewShare", { preview: link.id, shared: true, grant });
+  await submit(command("previewList", { id }));
+  await checkHostedRestore(f);
+  assert.equal(github.state.pushes.length, 1);
+  assert.equal(github.state.opens, 1);
+});
+
+test("owners can revoke a suspended handoff without renewing or exposing a transcript", options, async t => {
+  const { post, id, scope, call, teammate, workspace, store } = await deliveryTask(t);
+  const email = "teammate@example.test";
+  const guest = await teammate(email);
+  const { grant } = await call("teamGrant", { email, confirm: true, size: "small", weight: 1, accessRevision: 0 });
+  const { expires } = await store.one("SELECT expires FROM workspaces WHERE id=?", workspace);
+  for (const end of [expires - 1, now() - 1]) {
+    await store.run("UPDATE workspaces SET expires=? WHERE id=?", end, workspace);
+    const [owner] = (await post("overview", {})).workspaces;
+    assert.equal(owner.plan, null);
+    assert.deepEqual(owner.machines, []);
+    assert.deepEqual(owner.handoffs, [{ id, grant, email }]);
+    assert.deepEqual((await guest("overview", {})).workspaces, []);
+    await guest("desktop/read", scope, 402);
+  }
+  await guest("team/revoke", { workspace, id, grant }, 403);
+  await post("team/revoke", { workspace, id, grant });
+  assert.deepEqual((await post("overview", {})).workspaces[0].handoffs, []);
+  await store.run("UPDATE workspaces SET expires=? WHERE id=?", expires, workspace);
+  assert.equal((await post("overview", {})).workspaces[0].plan, "plus");
+  await guest("desktop/read", scope, 403);
+  assert.equal((await call("deliveryStatus")).hold, true);
+});
+
 test("hosted delivery: the queued task runs a real checkout test once and cannot publish, preview or share", options, async t => {
   const github = await deliveryGithub(t);
   const { f, post, desktop, store, command, submit } = await fixture(t, github.createGuest);
@@ -649,6 +690,24 @@ test("full workspaces defer new machines but can still run an interval on a live
   await f.worker.drain();
   assert.equal((await store.one("SELECT state FROM review_rounds")).state, "Cancelled");
   assert.equal(f.launches.length, 2);
+});
+
+test("hosted sign-out confirms deletion and withdraws outstanding billing links", options, async t => {
+  const { f, workspace, post, store, desktop } = await fixture(t);
+  const { url } = await post("portal", { workspace });
+  const { verifiedUntil } = (await post("overview", {})).workspaces[0];
+  await post("desktop/create", { ...desktop, requestId: randomUUID(), prompt: "Check the deadline" }, 202);
+  const claim = await f.owner.queue.claim("drill");
+  assert.equal(claim.job.expires, verifiedUntil);
+  await f.owner.queue.finish(claim, { status: 409 });
+  await store.exec(`CREATE FUNCTION preserve_login() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
+    CREATE TRIGGER preserve_login BEFORE DELETE ON session FOR EACH ROW EXECUTE FUNCTION preserve_login()`);
+  await post("api/auth/sign-out", {}, 503);
+  await post("overview", {});
+  await store.run("DROP TRIGGER preserve_login ON session");
+  await post("api/auth/sign-out", {});
+  await post("overview", {}, 401);
+  assert.equal((await fetch(f.billing + new URL(url).pathname, { redirect: "manual" })).status, 404);
 });
 
 test("workflow receipts bind the session and pending work cannot outlive access", options, async t => {

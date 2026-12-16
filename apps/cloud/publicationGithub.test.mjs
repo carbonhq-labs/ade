@@ -264,6 +264,35 @@ test("status reads both forms of CI and shows only human reviews, with trusted s
   assert.equal((await client.status(8)).state, "merged");
 });
 
+test("skipped and neutral runs block merge without reporting a failure to fix", async () => {
+  const { connect, routes, writes } = setup();
+  const client = await connect();
+  for (const conclusion of ["skipped", "neutral"]) {
+    routes[`/commits/${after}/check-runs`].check_runs[0].conclusion = conclusion;
+    const result = await client.status(8);
+    assert.deepEqual(result.checks, [{ name: "test", state: conclusion }, { name: "build", state: "success" }]);
+    assert.equal(result.mergeable, false);
+    assert.deepEqual(result.feedback, []);
+    await assert.rejects(client.merge(8, after, branch, base), /not ready/);
+  }
+  assert.deepEqual(writes, []);
+});
+
+test("merge rechecks both CI sources after write authorization, even with an unchanged PR", async () => {
+  for (const [source, changed] of [
+    ["check-runs", { total_count: 1, check_runs: [{ name: "test", status: "queued" }] }],
+    ["status", { total_count: 1, statuses: [{ context: "build", state: "failure" }] }],
+  ]) {
+    const { connect, routes, writes, calls } = setup();
+    const client = await connect();
+    const path = `/commits/${after}/${source}`;
+    const green = routes[path];
+    routes[path] = () => calls.includes("guard") ? changed : green;
+    await assert.rejects(client.merge(8, after, branch, base), /changed|not ready/);
+    assert.deepEqual(writes, []);
+  }
+});
+
 test("inline replies verify membership on the PR and current head, and reply to the thread root", async () => {
   const { connect, routes, writes } = setup();
   const client = await connect();

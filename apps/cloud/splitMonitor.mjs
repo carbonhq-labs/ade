@@ -23,7 +23,7 @@ function compareInventory(inventory, deployment, at, machines, alert) {
   }
 }
 
-export async function fleetReport(store, deployment, inventory) {
+export async function fleetReport(store, deployment, inventory, delivery = false) {
   return store.atomic(async () => {
     await store.run("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
     await store.run("SET LOCAL statement_timeout = '10s'");
@@ -46,6 +46,15 @@ export async function fleetReport(store, deployment, inventory) {
       FROM dispatch_jobs`, at, at, at - 300, at);
     alert("lostClaims", queue.lostClaims);
     alert("overdueJobs", queue.overdue);
+    if (delivery) {
+      const { overdue } = await store.one("SELECT count(*)::int AS overdue FROM task_delivery WHERE held=0 AND due<=?", at - 300);
+      alert("overdueDeliveries", overdue);
+      const { unverified } = await store.one(`SELECT count(*)::int AS unverified FROM machines m
+        LEFT JOIN machine_leases l ON l.machine=m.id LEFT JOIN split_entitlements e ON e.workspace=m.workspace
+        WHERE m.state NOT IN ('stopped','deleted') AND (e.verified IS NULL OR e.verified>? OR
+          e.verified<=? OR coalesce(l.extending,m.deadline)>e.verified::bigint+86400)`, at, at - 86400);
+      alert("proofDeadlineMismatch", unverified);
+    }
     const billing = await store.one(`SELECT
       (SELECT count(*)::int FROM split_billing_retries WHERE due<=?) AS retries,
       (SELECT count(*)::int FROM split_entitlements WHERE verified<=?) AS proofs,
@@ -106,7 +115,7 @@ export async function fleetReport(store, deployment, inventory) {
       if (!limit || Number(reserved) > limit.minutes * 60) alert("overBudget");
     }
     if (inventory !== undefined) compareInventory(inventory, deployment, at, machines, alert);
-    else if (providers.size) alert("missingInventory");
+    else if (delivery || providers.size) alert("missingInventory");
     return { at, workerOnline, heartbeat, activeMachines, queue, inventoryChecked: inventory !== undefined, alerts };
   });
 }

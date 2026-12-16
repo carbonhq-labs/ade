@@ -1,0 +1,31 @@
+[Unit]
+Description=Carbon hosted %i
+After=network-online.target
+ConditionPathExists=/etc/carbon/approved/%i.env
+
+[Service]
+Type=exec
+User=carbon-%i
+StateDirectory=carbon-%i
+StateDirectoryMode=0700
+WorkingDirectory=/opt/carbon/apps/cloud
+Environment=HOME=/var/lib/carbon-%i PATH=/opt/carbon/bin:/usr/bin:/bin
+EnvironmentFile=/etc/carbon/hosted.env
+EnvironmentFile=/etc/carbon/roles/%i.env
+EnvironmentFile=/etc/carbon/approved/%i.env
+ExecStart=/usr/bin/env node split.mjs %i
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0
+KillMode=mixed
+TimeoutStopSec=20min
+Restart=no

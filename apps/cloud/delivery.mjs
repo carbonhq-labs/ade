@@ -11,6 +11,10 @@ export const deliverySchema = `
   CREATE INDEX IF NOT EXISTS delivery_due ON task_delivery(due);
   CREATE TABLE IF NOT EXISTS github_receipts(id TEXT PRIMARY KEY, received INTEGER NOT NULL);`;
 
+function tip(d) {
+  return d.prepared ?? { sha: d.head, files: d.files };
+}
+
 function patches(previous, current) {
   const before = new Map(previous.map(f => [f.path, f]));
   const edits = [];
@@ -40,9 +44,9 @@ function matches(d, pr) {
 }
 
 function view(d, pr, change) {
-  const { repo, base, baseSha, branch, head, number, author, login, hold, auto, rounds, activity } = d;
+  const { repo, base, baseSha, branch, number, author, login, hold, auto, rounds, activity } = d;
   return {
-    repo, base, baseSha, branch, head, number, author, login, hold, auto, rounds, activity, change,
+    repo, base, baseSha, branch, head: tip(d).sha, number, author, login, hold, auto, rounds, activity, change,
     state: pr ? matches(d, pr) ? pr.state : "stale" : "unpublished",
     checks: pr?.checks ?? [], reviews: pr?.reviews ?? [], url: pr?.url, draft: pr?.draft,
     conflict: !!pr?.conflict, mergeable: !!pr?.mergeable,
@@ -82,7 +86,7 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
     await store.atomic(async () => {
       const result = await run(`UPDATE task_delivery SET data=?,head=?,pr=?,status=?,held=?,revision=revision+1,
         due=CASE WHEN ?=1 THEN NULL WHEN due IS NULL THEN ? ELSE due END WHERE machine=? AND revision=?`,
-        encode(id, d), d.head, d.number ?? null, d.job ? "Fixing" : d.status ?? null, Number(d.hold), d.finished || (!d.number && !d.pending) ? 1 : 0,
+        encode(id, d), tip(d).sha, d.number ?? null, d.job ? "Fixing" : d.status ?? null, Number(d.hold), d.finished || (!d.number && !d.pending) ? 1 : 0,
         now() + 90, id, d.revision);
       requireThat(result.changes, "Delivery changed. Refresh the task.", 409);
       if (d.number) {
@@ -137,13 +141,16 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
   async function changes({ id, d, gh, check }) {
     const { m } = await check();
     requireThat(m.state === "running" && m.deadline > now(), "Resume the task to inspect its changes.", 409);
-    const { changes: files } = validateChanges(await driver.changes(m, d.baseSha));
+    const { changes: files, diff: taskDiff } = validateChanges(await driver.changes(m, d.baseSha));
     hosted?.checkFiles(files);
-    const edits = patches(d.files, files);
+    const edits = patches(tip(d).files, files);
     if (files.length) await gh.verifyBase(d.baseSha, files);
-    const diff = validateChanges({ changes: edits }).diff;
-    const digest = hash(JSON.stringify([id, d.repoId, d.userId, d.installationId, d.login, d.author, d.base, d.head, d.prepared?.sha, edits]));
-    return { files, edits, change: { digest, diff, files: edits.map(f => f.path) } };
+    const openOnly = !!d.prepared && !edits.length && files.length > 0;
+    const reviewed = openOnly ? files : edits;
+    const diff = openOnly ? taskDiff : validateChanges({ changes: edits }).diff;
+    const digest = hash(JSON.stringify([id, d.repoId, d.userId, d.installationId, d.login, d.author,
+      d.base, d.head, d.prepared?.sha, openOnly, reviewed]));
+    return { files, edits, change: { digest, diff, files: reviewed.map(f => f.path), openOnly } };
   }
   async function current({ d, gh }) {
     if (!d.number) return;
@@ -162,8 +169,8 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
   async function commit(ctx, mode = "publish") {
     const { d, gh, id, check } = ctx;
     const p = d.pending;
-    const parent = d.prepared?.sha ?? d.head;
-    const edits = patches(d.prepared?.files ?? d.files, p.files);
+    const { sha: parent, files } = tip(d);
+    const edits = patches(files, p.files);
     let sha = await gh.ref(d.branch);
     requireThat(d.number || d.prepared || mode !== "publish" || !sha, "The task branch already exists.", 409);
     if (mode === "inspect" && (!sha || sha === parent)) {
@@ -226,7 +233,7 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
       requireThat(await ctx.gh.ref(d.branch) === (d.prepared?.sha ?? null), "The task branch changed.", 409);
     }
     d.pending = { title, files, draft: data.draft, auto, testCommand };
-    log(d, `${d.login} approved ${change.digest.slice(0, 12)} on ${d.head.slice(0, 12)}.`);
+    log(d, `${d.login} approved ${change.digest.slice(0, 12)} on ${tip(d).sha.slice(0, 12)}.`);
     await save(id, d);
     return commit(ctx);
   }
@@ -332,7 +339,7 @@ export function deliveries({ store, fleet, driver, models, publisher, authSecret
     }
     requireThat(!d.hold && !d.finished && !d.job, "Publishing is paused, closed or busy.", 409);
     if (action === "deliveryDiff") return view(d, pr, (await changes(ctx)).change);
-    requireThat(data.head === d.head, "Head changed. Refresh the task.", 409);
+    requireThat(data.head === tip(d).sha, "Head changed. Refresh the task.", 409);
     await check();
     if (action === "deliveryPublish") return view(d, await publish(ctx, data));
     requireThat(pr && matches(d, pr) && pr.state === "open", "No open pull request.", 409);

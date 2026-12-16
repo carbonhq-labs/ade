@@ -117,19 +117,25 @@ export function splitCheckout(store, config) {
     return w;
   }
 
-  async function issue(action, workspace, member, plan) {
+  async function issue(action, workspace, member, plan, session) {
     requireThat(!boat || config.role === "api", "Only the API issues billing links.", 403);
     await owner(action, workspace, member, plan);
     const token = secret();
     await store.atomic(async () => {
       if (store.postgres) await store.one("SELECT pg_advisory_xact_lock(hashtext('split_checkout'))");
       const at = now();
+      let expires = at + lifetime;
+      if (boat && (config.delivery || session !== undefined)) {
+        const login = await store.one(`SELECT "expiresAt" FROM session WHERE id=? AND "userId"=?` + store.lock, session, member);
+        expires = Math.min(expires, Math.floor(new Date(login?.expiresAt).getTime() / 1000));
+        requireThat(expires > now(), "Sign in again.", 403);
+      }
       await store.run("DELETE FROM split_checkout_tickets WHERE expires<=?", at);
       const counts = await store.one(`SELECT COUNT(*) AS total, COUNT(CASE WHEN workspace=? THEN 1 END) AS requests
         FROM split_checkout_tickets`, workspace);
       requireThat(Number(counts.total) < 100 && Number(counts.requests) < 5, "Try billing again in a minute.", 429);
       await store.run("INSERT INTO split_checkout_tickets VALUES(?,?,?,?,?,?)", hash(token), workspace, member,
-        action, plan ?? null, at + lifetime);
+        action, plan ?? null, expires);
     });
     return { url: `${billingUrl}/handoff/${token}` };
   }

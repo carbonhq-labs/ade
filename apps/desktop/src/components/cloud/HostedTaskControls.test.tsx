@@ -55,9 +55,9 @@ function fixture(owner = true) {
     projects: [{ id: "site", repo: pr.repo, creator: "sam", audience: "private", users: [] }] };
   const overview = { user: { id: owner ? "sam" : "ada", name: "Sam" }, hosted: { enrollment: true, setup: true, checkout: true },
     privateTasks: true, workflows: true, delivery: true, publishing: true, compute: false, portPreviews: true, workspaces: [w],
-    versions: owner ? { anthropic: "model", github: "git" } : {}, plans: [{ id: "plus", name: "Plus" }], sizes: [{ id: price.size, weight: price.weight }],
+    versions: owner ? { anthropic: "model", github: "git" } : {}, plans: [{ id: "plus", name: "Plus", minutes: 30000, dollars: 20 }], sizes: [{ id: price.size, weight: price.weight }],
   } as cloud.Overview;
-  vi.spyOn(cloud, "useCloudAccount").mockReturnValue({ w, overview, ready: false, signup: null, hasSession: true, plan: owner ? overview.plans[0] : undefined });
+  vi.spyOn(cloud, "useCloudAccount").mockImplementation(() => ({ w, overview, ready: false, signup: null, hasSession: true, plan: overview.plans.find(p => p.id === w.plan) }));
   vi.spyOn(cloud, "signedIn").mockReturnValue(true);
   const refresh = vi.spyOn(cloud, "loadOverview").mockResolvedValue(overview);
   const external = vi.spyOn(cloud, "external").mockReturnValue(undefined);
@@ -314,6 +314,76 @@ it("lets a verified recipient continue without buying a plan and switch workspac
   const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent?.startsWith("Personal"));
   await act(async () => option!.click());
   expect(select).toHaveBeenCalledWith("mine");
+});
+
+it("shows suspended task access only to unpaid hosted delivery owners with handoffs", async () => {
+  const { overview, w, request } = fixture();
+  overview.hosted!.checkout = false;
+  const render = () => act(async () => root.render(<WorkspaceSetup />));
+  const handoffs = [{ id: "task", grant, email }];
+  w.handoffs = handoffs;
+  await render();
+  expect(document.body.textContent).not.toContain(email);
+  w.plan = null;
+  w.owner = false;
+  await render();
+  expect(document.body.textContent).not.toContain(email);
+  w.owner = true;
+  overview.delivery = false;
+  await render();
+  expect(document.body.textContent).not.toContain(email);
+  overview.delivery = true;
+  w.handoffs = [];
+  await render();
+  expect(document.body.textContent).not.toContain("Shared tasks");
+  w.handoffs = handoffs;
+  await render();
+  expect(document.body.textContent).toContain("Hosted checkout is unavailable");
+  expect(document.body.textContent).toMatch(/access is suspended.*renew.*revoke/);
+  expect(document.body.textContent).toContain(email);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("confirms the exact suspended handoff, revokes directly and refreshes before renewal", async () => {
+  const { overview, w, request, refresh, external } = fixture();
+  w.billing = true;
+  w.plan = null;
+  w.machines = [];
+  w.projects = [];
+  w.handoffs = [{ id: "first", grant, email }, { id: "second", grant: "old-grant", email }];
+  const render = () => act(async () => root.render(<WorkspaceSetup />));
+  await render();
+  refresh.mockClear();
+  expect(button("Manage subscription")).toBeDefined();
+  const revoke = `Revoke access for ${email} to task second`;
+  await click(revoke);
+  expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(`${email} won’t regain access to task second`);
+  await click("Cancel");
+  await click(revoke);
+  w.handoffs[1].grant = "replacement-grant";
+  await render();
+  expect(button("Revoke access")).toBeUndefined();
+  expect(request).not.toHaveBeenCalled();
+  await click(revoke);
+  expect(document.body.innerHTML).not.toContain("replacement-grant");
+  request.mockRejectedValueOnce(new Error("replacement-grant"));
+  await click("Revoke access");
+  expect(document.body.textContent).toContain("Couldn’t confirm revocation");
+  expect(document.body.innerHTML).not.toContain("replacement-grant");
+  expect(refresh).toHaveBeenCalledTimes(1);
+  await click(revoke);
+  refresh.mockImplementationOnce(async () => {
+    w.handoffs = w.handoffs!.slice(0, 1);
+    return overview;
+  });
+  await click("Revoke access");
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenLastCalledWith("team/revoke", { workspace: w.id, id: "second", grant: "replacement-grant" });
+  expect(refresh).toHaveBeenCalledTimes(2);
+  expect(button(revoke)).toBeUndefined();
+  expect(button(`Revoke access for ${email} to task first`)).toBeDefined();
+  expect(external).not.toHaveBeenCalled();
+  expect(localStorage.length).toBe(0);
 });
 
 it("removes a virtual workspace at verification expiry even with an unpaid personal workspace selected", async () => {

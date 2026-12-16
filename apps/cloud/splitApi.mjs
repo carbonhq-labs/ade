@@ -93,7 +93,17 @@ export async function hostedApi(config) {
         await billing.webhook((await read(req)).toString("utf8"), req.headers);
         return json({});
       }
-      if (path === "/api/auth/sign-in/email" || path === "/api/auth/sign-out") return await handleAuth(req, res);
+      if (path === "/api/auth/sign-in/email" || (!hosted && path === "/api/auth/sign-out")) return await handleAuth(req, res);
+      if (path === "/api/auth/sign-out") {
+        const login = await auth.api.getSession({ headers: new Headers({ authorization: req.headers.authorization ?? "" }) });
+        requireThat(login?.session, "Sign in again.", 401);
+        await store.atomic(async () => {
+          const result = await store.run(`DELETE FROM session WHERE id=? AND "userId"=?`, login.session.id, login.user.id);
+          requireThat(result.changes === 1, "Could not confirm sign-out.", 503);
+          await store.run("DELETE FROM split_checkout_tickets WHERE member=? AND digest IS NOT NULL", login.user.id);
+        });
+        return json({ success: true });
+      }
       const data = async (limit = 16384) => {
         requireThat(/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? ""), "Send JSON.", 415);
         return JSON.parse((await read(req, limit)).toString("utf8"));
@@ -156,7 +166,7 @@ export async function hostedApi(config) {
         const pending = task[1] !== "receipt" && ["queued","claimed"].includes(result.state);
         return json(result, pending ? 202 : 200);
       }
-      if (handoff) return json(await app.checkout.issue(action, workspace, id, body.plan));
+      if (handoff) return json(await app.checkout.issue(action, workspace, id, body.plan, session.session.id));
       const result = await api.manage(action, workspace, id, body);
       await recordActivity(store, action, id, { workspace });
       json(result);

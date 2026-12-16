@@ -127,7 +127,7 @@ export function apiKeys(store, models, catalog, verify) {
         granted.includes(scope), "Scope not granted.", 403);
       const w = await access(workspace, member, false, lock);
       paid(w);
-      await verify?.(w, member);
+      const verified = await verify?.(w, member);
       const project = key.project && await projectFor(workspace, member, key.project);
       const policy = JSON.parse(key.policy);
       if (scope === "tasks:create" || scope === "tasks:reply") await approve(w, member, project, policy);
@@ -137,13 +137,13 @@ export function apiKeys(store, models, catalog, verify) {
       } else {
         requireThat(await one("SELECT 1 FROM api_keys WHERE id=? AND expires>?", key.id, now()), unauthorized, 401);
       }
-      return { key, policy, w, member };
+      return { key, policy, w, member, verifiedUntil: verified?.verifiedUntil };
     };
   }
   async function desktop(workspace, member, { session, project, size, consent }, lock, readOnly = false) {
     const w = await access(workspace, member, false, lock);
     paid(w);
-    await verify(w, member);
+    const verified = await verify(w, member);
     const login = await one(`SELECT "expiresAt" FROM session WHERE id=? AND "userId"=?`, session, member);
     const expires = login && Math.floor(new Date(login.expiresAt).getTime() / 1000);
     requireThat(expires > now(), "This sign-in has ended.", 403);
@@ -153,7 +153,7 @@ export function apiKeys(store, models, catalog, verify) {
     if (readOnly) return { w, member, key };
     const policy = { harness: "claude_code", modelProvider: "anthropic", size: field(size, "size"), dailyLimit: 100 };
     policy.consent = await approve(w, member, p, { ...policy, consent }, "The connection or project changed. Refresh before sending.");
-    return { w, member, policy, key };
+    return { w, member, policy, key, verifiedUntil: verified?.verifiedUntil };
   }
   return { manage, authenticate, desktop, byId: (id, scope) => authorize("id", id, scope) };
 }

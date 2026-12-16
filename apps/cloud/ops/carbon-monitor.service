@@ -1,0 +1,21 @@
+[Unit]
+Description=Read the Carbon fleet and inventory without claiming work
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=carbon-monitor
+WorkingDirectory=/opt/carbon/apps/cloud
+Environment=PATH=/opt/carbon/bin:/usr/bin:/bin
+EnvironmentFile=/etc/carbon/hosted.env
+EnvironmentFile=/etc/carbon/roles/monitor.env
+ExecStart=/usr/bin/env node split.mjs monitor
+TimeoutStartSec=25s
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0
