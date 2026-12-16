@@ -53,6 +53,18 @@ Open `/demo/workspace-cloud.html` at the desktop origin. Enter the preview code 
 
 To run the entire API test suite against a disposable local Postgres cluster, set `CARBON_TEST_PG_SOCKET` to its absolute socket directory and set `PGPORT` before running `pnpm test`. Use matching `pg_dump` and `pg_restore` tools. The test role needs permission to create databases and disposable login roles. Each test drops its own database and roles at the end. Without the socket setting the suite uses SQLite and skips the Postgres role test.
 
+## Check a fully discounted subscription without compute
+
+This is separate from sign-in staging and the Boat service below. From `apps/cloud`, run `node --test polarDiscount.test.mjs` for the offline checks. They use the Polar SDK with simulated HTTP responses.
+
+For a provider check, use a disposable [Polar sandbox](https://sandbox.polar.sh) organization, not the production dashboard. In a clean Node 24 environment, inject only a temporary `CARBON_SPLIT_SANDBOX_TOKEN` with `products:write`, `discounts:write`, `checkouts:write`, `subscriptions:write`, `customers:read` and `orders:read`. Run `node check-polar-discount.mjs` **once**. It does not need a card, a webhook, a running service, a database URL or a Boat login.
+
+The script creates a private $20 monthly Plus product and a single-use [100% forever discount](https://polar.sh/docs/features/discounts) restricted to that product. It applies the discount by ID with code entry disabled and uses a unique [test inbox](https://resend.com/docs/dashboard/emails/send-test-emails). It confirms only a sandbox checkout showing $0 due and no payment or card setup.
+
+Polar reports $0 on the subscription and customer state, but $20 on the catalog price. The normal billing check would not grant Plus for that $0 amount. Only this script, after verifying the price ID, discount, subscription and paid $0 order, supplies the catalog amount to Carbon's in-memory plan lookup. It then revokes the subscription immediately and checks that access ends. This does not test webhook delivery, an actual renewal or a production entitlement. Hosted billing continues to reject discounts.
+
+The script deletes the discount and archives the product. Polar retains sandbox history, including the synthetic customer and order. If interrupted or uncertain, use the printed run ID to find `Carbon Plus test <id>` in the sandbox. Check for a subscription, revoke it if still active, delete the discount and archive the product before another run. Retire the test token. Do not reuse the token in hosted services.
+
 ## Run Polar sandbox with real Boat
 
 **Boat and model providers bill real usage.** Keep this service private. Anyone who can reach the API can sign up and use sandbox payment details to start billable machines. Bind the reverse proxy to a trusted test network. Expose only the signed POST /polar route and, if configured below, POST /github/events and specific POST /automation-events/{id} endpoints for webhook delivery. Never pass provider secrets to Vite.
