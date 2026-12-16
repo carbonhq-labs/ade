@@ -27,7 +27,7 @@ async function run() {
   if (env.BOAT_API_KEY || env.POLAR_ACCESS_TOKEN || env.POLAR_WEBHOOK_SECRET || env.PREVIEW_CODE || env.DATABASE_URL ||
       !["rehearsal","isolated","boat"].includes(config.profile)) throw new Error("Use a dedicated deployment.");
   if (boat) {
-    if (!["boat-check","boat-worker","migrate","status","monitor","grant-monitor","erase"].includes(role) ||
+    if (!["boat-check","boat-worker","migrate","status","monitor","grant-monitor"].includes(role) ||
         env.CARBON_PROOF_PUBLIC_KEY || env.CARBON_SPLIT_BILLING_PORT || env.CARBON_SPLIT_SENDMAIL ||
         plans.some(p => env[`CARBON_SPLIT_${p.id.toUpperCase()}_PRODUCT`])) throw new Error("Keep rehearsal settings separate.");
     config.proofKeys = { publicKey: env.CARBON_BOAT_PROOF_PUBLIC_KEY };

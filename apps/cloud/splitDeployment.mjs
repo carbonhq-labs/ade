@@ -28,6 +28,7 @@ function binding(config, mode) {
   const isolated = profile === "isolated" || boat;
   requireThat(profile === "rehearsal" || isolated, "Production activation is disabled.", 503);
   if (boat) {
+    requireThat(role !== "erase", "Boat workspace deletion requires confirmed disk cleanup.", 409);
     requireThat(!["api","billing"].includes(role) && !config.billingUrl, "Hosted Boat admission is disabled.", 503);
     requireThat(role !== "worker" || !identitySecret, "Keep sign-in credentials off workers.", 503);
     requireThat(typeof url === "string" && url.startsWith("https://") && new URL(url).origin === url,
@@ -166,7 +167,7 @@ export async function deployment(config) {
     }
     async function verify(w, member) {
       await verified(member);
-      await billing.verify(w);
+      return billing.verifiedAccess(w);
     }
     async function stats() {
       const { heartbeat, expires } = await store.one("SELECT heartbeat,expires FROM split_runtime WHERE id=1");
@@ -174,7 +175,7 @@ export async function deployment(config) {
       return { version, workerOnline: expires > now(), heartbeat, activeMachines: Number(count), queue: await queue.stats() };
     }
     async function erase(workspace, confirm) {
-      requireThat(config.role === "erase" && workspace && confirm, "Use the offline erase command.", 403);
+      requireThat(!boat && config.role === "erase" && workspace && confirm, "Use the offline erase command.", 403);
       await store.atomic(async () => {
         const runtime = await store.one("SELECT expires FROM split_runtime WHERE id=1" + store.lock);
         requireThat(runtime?.expires === 0, "Shut the worker down cleanly first.", 409);

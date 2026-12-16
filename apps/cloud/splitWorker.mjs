@@ -38,7 +38,8 @@ async function runWorker(config, connect) {
       async access(workspace, member, ...options) {
         await owner.guard();
         const w = await store.access(workspace, member, ...options);
-        await app.verify(w, member);
+        const { verifiedUntil } = await app.verify(w, member);
+        if (config.profile === "boat") w.verifiedUntil = verifiedUntil;
         return w;
       },
     };
@@ -105,6 +106,7 @@ async function runWorker(config, connect) {
     async function maintain() {
       await owner.guard();
       await fleet.sweep(false, true);
+      await owner.guard();
       await activity.tick();
       if (app.chats) {
         const tasks = await store.all(`SELECT id,workspace,creator FROM machines WHERE state='running'
@@ -141,6 +143,7 @@ async function runWorker(config, connect) {
     try {
       await owner.guard();
       await fleet.sweep(!driver.reconnect);
+      await owner.guard();
       await activity.tick();
     }
     catch (error) { clearInterval(heartbeat); throw error; }

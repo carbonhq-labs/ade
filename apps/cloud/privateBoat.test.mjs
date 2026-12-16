@@ -8,6 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import pg from "pg";
 import { apiKeys } from "./apiKeys.mjs";
+import { availableFleet } from "./boat.mjs";
 import { agents, connections } from "./connections.mjs";
 import { dispatchQueue } from "./dispatchQueue.mjs";
 import { local } from "./local.mjs";
@@ -74,13 +75,14 @@ async function fixture(t) {
   const job = (machine = null) => ({ workspace, member, keyId, requestId: randomUUID(), machine,
     action: machine ? "reply" : "create", desktop: structuredClone(context), prompt: machine ? "Second note" : "First note", expires });
 
-  const calls = [], sends = [], upstream = [];
+  const calls = [], sends = [], upstream = [], ttls = [];
   let gateway, base, stopped = false;
   const transport = {
     async boat(op, ...args) {
       calls.push(op);
       assert(!args.some(v => [key, config.dispatchSecret, config.workerSecret, config.encryptionSecret].some(s => v.includes(s))));
       if (op === "limits") return JSON.stringify({ machineTypes: [{ type: "small", available: true }] });
+      if (op === "new" || op === "extend") ttls.push(Number(args[args.indexOf("--ttl") + 1]));
       if (op === "new") {
         assert.equal(args[args.indexOf("--visibility") + 1], "private");
         assert.equal(args[args.indexOf("--type") + 1], "small");
@@ -96,6 +98,7 @@ async function fixture(t) {
       assert.equal(args[0], "bx_test");
       if (op === "info") return JSON.stringify({ sandbox: { state: stopped ? "stopped" : "running",
         archiveAfter: new Date(Date.now() + 1800000).toISOString() } });
+      if (op === "extend") return;
       if (op === "stop") { stopped = true; return; }
       assert.equal(op, "exec");
       if (args.includes(checkGateway)) {
@@ -140,8 +143,18 @@ async function fixture(t) {
     workers.push(worker);
     return worker;
   }
-  return { config, owner, app, job, authorize, calls, sends, upstream, post, start, transport };
+  return { config, owner, app, job, authorize, calls, sends, upstream, post, start, transport, ttls };
 }
+
+test("fleet discovery requires explicit availability for a locally enabled size", async () => {
+  const fleet = machineTypes => availableFleet(async () => JSON.stringify({ machineTypes }));
+  const malformed = { type: "small", available: "false" };
+  const disabled = { type: "xxlarge", available: true };
+  await assert.rejects(fleet([malformed]), /No supported/);
+  await assert.rejects(fleet([disabled]), /No supported/);
+  const mixed = await fleet([malformed, disabled, { type: "large", available: true }]);
+  assert.deepEqual(mixed.sizes.filter(s => s.available).map(s => s.id), ["large"]);
+});
 
 test("private Boat workers reject rehearsal grants and check configuration before provider access", { skip: !socket }, async t => {
   const { config, owner, app, job, authorize, calls, start, transport } = await fixture(t);
@@ -165,6 +178,7 @@ test("private Boat workers reject rehearsal grants and check configuration befor
   await assert.rejects(deployment({ ...config, profile: "isolated", url: "http://127.0.0.1:4719" }), /Wrong database profile/);
   await assert.rejects(deployment({ ...owner, role: "billing" }), /admission is disabled/);
   await assert.rejects(deployment({ ...owner, role: "api" }), /admission is disabled/);
+  await assert.rejects(deployment({ ...owner, role: "erase" }), /disk cleanup/);
   for (const patch of [{ profile: "isolated" }, { approveBoat: "other" }, { workerSecret: secret() },
     { databaseUrl: owner.databaseUrl }, { polar: { products: ["test-plus","test-pro","test-max"] } },
     { url: "http://127.0.0.1:4719" }, { identitySecret: owner.identitySecret }]) {
@@ -255,4 +269,92 @@ test("a private Boat worker reattaches to one guest, fences the old gateway and 
   assert.equal((await machine()).state, "stopped");
   assert.equal(calls.filter(c => c === "stop").length, 1);
   assert((await app.store.one('SELECT "end" AS until FROM usage')).until <= now());
+});
+
+test("signed proof bounds allocation, renewal and interrupted extensions", { skip: !socket }, async t => {
+  const { app, job, authorize, start, ttls } = await fixture(t);
+  const worker = await start();
+  const submit = async () => {
+    const body = job();
+    await app.queue.enqueue(body);
+    await worker.drain();
+    return app.queue.lookup(body);
+  };
+  const cutoff = now() + 120;
+  await authorize(undefined, now() - 86400 + 20);
+  assert.equal((await submit()).status, 402);
+  assert.deepEqual(ttls, []);
+  await authorize(undefined, cutoff - 86400);
+  assert.equal((await submit()).status, 201);
+  const deadline = async () => (await app.store.one("SELECT deadline FROM machines")).deadline;
+  assert.equal(await deadline(), cutoff);
+  assert(ttls[0] > 0 && ttls[0] <= 120);
+  await authorize(undefined, cutoff + 300 - 86400);
+  await worker.maintain();
+  assert.equal(await deadline(), cutoff + 300);
+  assert.equal(ttls.length, 2);
+  assert(ttls[1] > 0 && ttls[1] <= 420);
+  await app.store.run("UPDATE machine_leases SET extending=?", cutoff + 301);
+  await app.store.run('UPDATE usage SET "end"=?', cutoff + 301);
+  await worker.maintain();
+  assert.equal(ttls.length, 2);
+  assert.equal((await app.store.one("SELECT state FROM machines")).state, "stopped");
+});
+
+for (const damage of ["missing", "short", "duplicate", "oversized"]) {
+  test(`replacement refuses to reconnect when the reservation is ${damage}`, { skip: !socket }, async t => {
+    const { app, job, calls, start, post } = await fixture(t);
+    const worker = await start();
+    await app.queue.enqueue(job());
+    await worker.drain();
+    assert.equal(await post(), 200);
+    if (damage === "missing") await app.store.run("DELETE FROM usage");
+    if (damage === "short") await app.store.run('UPDATE usage SET "end"="end"-60');
+    if (damage === "duplicate") await app.store.run(`INSERT INTO usage(machine,workspace,period,started,"end",weight)
+      SELECT machine,workspace,period,started,"end",weight FROM usage`);
+    if (damage === "oversized") {
+      const until = now() + 3600;
+      await app.store.run('UPDATE usage SET "end"=?', until);
+      await app.store.run("UPDATE machine_leases SET extending=?", until);
+    }
+    assert.notEqual(await post(), 200);
+    await app.store.run("UPDATE split_runtime SET expires=0");
+    await worker.close();
+    const prior = calls.length;
+    await start();
+    assert(!calls.slice(prior).some(op => op === "exec" || op === "extend"));
+    assert.equal((await app.store.one("SELECT state FROM machines")).state, "stopped");
+  });
+}
+
+test("losing ownership during the gateway probe prevents incoming forwarding and guest startup", { skip: !socket }, async t => {
+  const { app, job, transport, start, sends } = await fixture(t);
+  const { boat, openTunnel } = transport;
+  const ports = [];
+  transport.boat = async (...args) => {
+    const result = await boat(...args);
+    if (args.includes(checkGateway)) await app.store.run("UPDATE split_runtime SET expires=0");
+    return result;
+  };
+  transport.openTunnel = (...args) => { ports.push(args[1]); return openTunnel(...args); };
+  const worker = await start();
+  await app.queue.enqueue(job());
+  await worker.drain();
+  assert.deepEqual(ports, [7412]);
+  assert.deepEqual(sends, []);
+});
+
+test("a delayed pulse cannot clear the next worker's pins or update its heartbeat", { skip: !socket }, async t => {
+  const { app, job, transport, start } = await fixture(t);
+  const worker = await start();
+  await app.queue.enqueue(job());
+  await worker.drain();
+  await app.store.run("UPDATE machine_leases SET heartbeat=0");
+  transport.api.pulse = async () => {
+    await app.store.run("UPDATE split_runtime SET expires=0");
+    return { working: false, waiting: false, queued: [] };
+  };
+  await assert.rejects(worker.maintain(), /lease lost/);
+  assert.equal((await app.store.one("SELECT heartbeat FROM machine_leases")).heartbeat, 0);
+  assert.equal((await app.store.all("SELECT machine FROM api_pins")).length, 1);
 });

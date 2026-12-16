@@ -12,7 +12,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
   const busy = new Map();
   const changingAccess = new Set();
   const testing = new Set();
-  const lease = leases(store, driver, authSecret, clock);
+  const lease = leases(store, driver, authSecret, clock, workerGuard);
   const work = jobs(store, driver, authSecret, clock, activity);
   const jobEnabled = !!driver.startJob && !driver.disabled && !driver.simulated;
 
@@ -31,6 +31,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       const p = await project(workspace, uid, m.project);
       requireThat(await allowed(p, m.creator), "The machine owner lost project access.", 403);
     }
+    if (driver.requiresVerifiedLease && ["starting","running"].includes(m.state)) await lease.confirm(w, m, await lease.read(m.id));
     return m;
   }
   function credential(m, provider = m.modelProvider) {
@@ -448,6 +449,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     if (!l) return "Resume this machine to enable renewable reservations.";
     if ((l.extending ?? m.deadline) <= at) return "Reservation expired. Check the workspace allowance before resuming.";
     const w = await store.access(m.workspace, m.creator);
+    await lease.confirm(w, m, l);
     if (m.project) await project(w.id, m.creator, m.project);
     if (m.project && await configApi.invalid(m.id)) return "Environment changed or expired. Resume to load the current variables.";
     if (w.period !== l.period || await lease.available(w, m) < 0) return "Workspace allowance changed or exhausted.";
@@ -477,6 +479,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       await driver.reconnect(m, credential(m));
       pulse = await driver.pulse(m);
     }
+    await workerGuard?.();
     if (pulse.working === false && !pulse.waiting && !pulse.queued?.length) {
       await run("DELETE FROM api_pins WHERE machine=?", m.id);
     }
