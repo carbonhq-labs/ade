@@ -132,17 +132,56 @@ The [scoped API](README.md) request bodies stay the same. In this profile writes
 
 ## Backup, rollback and deletion
 
-Stop both roles and record the revision, schema version, queue counts and secret versions. Store backups encrypted, separately from secrets, with restricted access and an explicit expiry. For local Postgres, use a private client service file or socket credentials:
+Stop admission, drain and stop the worker, then stop billing. Record the revision, schema and secret versions, queue counts and last accepted writes. Confirm `split_runtime.expires=0`. Store backups encrypted, separately from secrets, with restricted access and an explicit expiry. For SQLite use the online backup API (`node:sqlite` `backup` as in the test), not a copy of the main file with a live WAL.
+
+For Postgres use a private service file or socket credentials and database names, never credential-bearing URLs. Take a **full** custom archive as the source owner. Use a private encrypted volume for the archive and any temporary files. Verify backup integrity before restoring.
 
 ```sh
 umask 077
 pg_dump -Fc -f "$BACKUP" "$SOURCE_DB"
-createdb "$RESTORE_DB"
-pg_restore --exit-on-error --no-owner -d "$RESTORE_DB" "$BACKUP"
 ```
 
-Use database names, not credential-bearing URLs. For SQLite use the online backup API (`node:sqlite` `backup` as in the test), not a copy of the main file with a live WAL. Restore to a **new** location. Verify the matching revision and secrets with `status` in isolation. Do not run two workers against divergent copies. Before rollback reconcile accepted writes, revocations, billing receipts and deletion records since the backup. Never replay an old queue blindly. Keep admission off if reconciliation is uncertain. Roll back code and schema together, not by changing version numbers.
+Create a **new** database from `template0` with a dedicated owner on an isolated destination. For the isolated profile, provision the same three restricted login names. Restoring into a database you created does not restore database-level privileges. As the destination owner, revoke all database privileges from `PUBLIC` and grant only `CONNECT` to the three logins. For example, for `team-drill`:
 
-To delete a rehearsal workspace, shut both processes down cleanly. Confirm the workspace ID and exact name independently. Set `CARBON_ERASE_WORKSPACE` and `CARBON_ERASE_CONFIRM` for `node split.mjs erase` only. Verify the workspace, jobs, proofs, scoped keys and usage are gone. Hashed billing delivery IDs remain to reject replays. Account identities, personal provider connections and backups are separate; destroy the disposable database, residual homes, backups and keys at the end of the drill. For a suspected secret leak isolate the installation, revoke affected keys and rebuild the rehearsal with fresh secrets. There is no in-place rekey.
+```sql
+REVOKE ALL ON DATABASE restored FROM PUBLIC;
+GRANT CONNECT ON DATABASE restored TO carbon_team_drill_api, carbon_team_drill_worker, carbon_team_drill_billing;
+```
+
+Restore as that owner with `pg_restore --exit-on-error --single-transaction --no-owner -d "$RESTORE_DB" "$BACKUP"`. For Neon to stock Postgres use the procedure below **instead**. Do not use `--no-acl` or grant elevated permissions to get past restore errors.
+
+### Neon 17 to standard PostgreSQL 17
+
+The full archive tested here included `pg_attver` column settings and two `cloud_admin` default grants to `neon_superuser`. Stock Postgres rejects them. Inspect `pg_restore --schema-only --no-owner -f - "$BACKUP"` privately first. Proceed only if the two default ACL entries contain just those provider grants. Limiting the dump to `-n public` can also try to recreate `public`; use the full archive above.
+
+Run in Bash with `PRIVATE_DIR` on the encrypted volume. Filter only the archive list and pre-data DDL. Never filter row data. Keep application grants, policies and constraints. Discard the destination on any error.
+
+```bash
+(
+set -euo pipefail
+umask 077
+work=$(mktemp -d "${PRIVATE_DIR:?}/restore.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+pg_restore --list "$BACKUP" > "$work/list"
+provider='^[0-9]+; [0-9]+ [0-9]+ DEFAULT ACL public DEFAULT PRIVILEGES FOR (SEQUENCES|TABLES) cloud_admin$'
+test "$(grep -Ec "$provider" "$work/list")" = 2
+grep -Ev "$provider" "$work/list" > "$work/keep"
+restore=(pg_restore --exit-on-error --no-owner --use-list "$work/keep")
+"${restore[@]}" --section=pre-data -f - "$BACKUP" |
+  grep -Ev '^ALTER TABLE ONLY public\.[a-zA-Z0-9_"]+ ALTER COLUMN [a-zA-Z0-9_"]+ SET \(pg_attver=[0-9]+\);$' > "$work/pre"
+"${restore[@]}" --section=data -f "$work/data" "$BACKUP"
+"${restore[@]}" --section=post-data -f "$work/post" "$BACKUP"
+psql -X -w -v ON_ERROR_STOP=1 --single-transaction -d "$RESTORE_DB" \
+  -f "$work/pre" -f "$work/data" -f "$work/post"
+)
+```
+
+### Check before restarting
+
+1. Keep both workers off. Compare row counts and contents in every application table and check sequence positions. Use the same time zone (UTC) for timestamp comparisons. Verify all three runtime grants and row policies. `status` checks the owner configuration, not those logins, and can reconcile expired claims. Inspect the queue and audit records first.
+2. Reconcile accepted writes, revocations, billing receipts and deletions since the backup. Keep admission and workers off if anything is uncertain. Never replay an old queue blindly. Roll back code and schema together by restoring the pre-upgrade backup into another fresh database with its matching revision and secrets, not by editing version numbers.
+3. Run `status` in isolation. Start only the chosen copy. In a disposable rehearsal, stop the worker after one completed task, queue a second task, then stop the API and billing before the backup. Verify the first receipt and saved conversation survive, the queued task runs once, and another restart produces no new sends or reservations.
+
+To delete a rehearsal workspace, shut all roles down cleanly. Confirm the workspace ID and exact name independently. Set `CARBON_ERASE_WORKSPACE` and `CARBON_ERASE_CONFIRM` for `node split.mjs erase` only. Verify the workspace, jobs, proofs, scoped keys and usage are gone. Hashed billing delivery IDs remain to reject replays. Account identities, personal provider connections and backups are separate; destroy the disposable database, residual homes, backups and keys at the end of the drill. For a suspected secret leak isolate the installation, revoke affected keys and rebuild the rehearsal with fresh secrets. There is no in-place rekey.
 
 **Before production:** provision and audit real infrastructure, transport security and independent monitoring. The basic rehearsal still shares a proof secret; use the isolated profile to test role boundaries. Verify a production mail transport, checkout and live-only product binding, provider inventory reconciliation, secure rekey and recovery drills. Move the remaining compute routes behind the queue and test each workflow. Require separate explicit approval before deployment, billing activation or any paid provider test.
