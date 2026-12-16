@@ -10,7 +10,8 @@ export const queueSchema = `
     id TEXT PRIMARY KEY REFERENCES schedule_runs ON DELETE CASCADE,
     schedule TEXT NOT NULL REFERENCES schedules ON DELETE CASCADE,
     delivery TEXT NOT NULL, source TEXT NOT NULL, context TEXT, received INTEGER NOT NULL,
-    ready INTEGER NOT NULL, attempt INTEGER NOT NULL, reason TEXT, approval TEXT, UNIQUE(schedule,delivery)
+    ready INTEGER NOT NULL, attempt INTEGER NOT NULL, deferrals INTEGER NOT NULL DEFAULT 0,
+    reason TEXT, approval TEXT, UNIQUE(schedule,delivery)
   );
   CREATE INDEX IF NOT EXISTS automation_ready ON schedule_events(ready,received) WHERE context IS NOT NULL;
   CREATE INDEX IF NOT EXISTS automation_active ON schedule_runs(machine) WHERE finished IS NULL;`;
@@ -18,7 +19,7 @@ export const queueSchema = `
 const waiting = "('Queued','Retrying')";
 const active = "('Checking','Starting','Sending','Running','Failed')";
 
-export function automationQueue(store, authSecret) {
+export function automationQueue(store, authSecret, { privateWorkflows, ingressOnly } = {}) {
   const { one, all, run, atomic } = store;
   const key = authSecret && hkdfSync("sha256", authSecret, "", "carbon/automation/v1", 32);
   function seal(id, text) {
@@ -62,7 +63,7 @@ export function automationQueue(store, authSecret) {
     return Number(n) >= job.cap;
   }
   async function busy(job) {
-    if (job.atom) await one("SELECT id FROM machines WHERE id=?" + store.lock, job.atom);
+    if (job.atom && !ingressOnly) await one("SELECT id FROM machines WHERE id=?" + store.lock, job.atom);
     return !!await one(`SELECT 1 FROM schedule_runs WHERE (schedule=? OR machine=?) AND finished IS NULL
       AND state IN ${active} LIMIT 1`, job.id, job.atom);
   }
@@ -83,23 +84,30 @@ export function automationQueue(store, authSecret) {
     return { id, status: reason ? "skipped" : "accepted", reason };
   }
   function ready() {
-    return all(`SELECT r.schedule,r.id FROM schedule_runs r JOIN schedule_events e ON r.id=e.id JOIN schedules s ON s.id=r.schedule
-      WHERE r.state IN ${waiting} AND e.ready<=? AND e.context IS NOT NULL AND NOT EXISTS
+    return all(`SELECT s.workspace,s.runner AS member,r.schedule,r.id,e.attempt FROM schedule_runs r
+      JOIN schedule_events e ON r.id=e.id AND r.schedule=e.schedule JOIN schedules s ON s.id=r.schedule
+      WHERE s.state='Active' AND r.state IN ${waiting} AND r.finished IS NULL AND e.ready<=? AND e.context IS NOT NULL AND NOT EXISTS
       (SELECT 1 FROM schedule_runs prior WHERE prior.schedule=r.schedule AND prior.finished IS NULL
         AND (prior.state IN ${active} OR (prior.state IN ${waiting} AND prior.rowid<r.rowid)))
       AND NOT EXISTS (SELECT 1 FROM schedule_runs a WHERE a.machine=s.atom AND a.finished IS NULL AND a.state IN ${active})
       ORDER BY e.ready,r.rowid LIMIT 50`, now());
   }
-  async function claim(job, policy, id) {
+  async function expire({ schedule, id, attempt }) {
+    const pending = await one(`SELECT 1 FROM schedule_events e JOIN schedule_runs r ON r.id=e.id AND r.schedule=e.schedule
+      WHERE e.id=? AND e.schedule=? AND e.attempt=? AND r.state IN ${waiting} AND r.finished IS NULL`, id, schedule, attempt);
+    if (pending) await finish(id, "Cancelled", "The dispatch request expired or failed.");
+  }
+  async function claim(job, policy, id, attempt) {
     const event = await one(`SELECT e.* FROM schedule_events e JOIN schedule_runs r ON r.id=e.id
-      WHERE e.id=? AND e.schedule=? AND r.state IN ${waiting} AND e.ready<=? AND NOT EXISTS
+      WHERE e.id=? AND e.schedule=? AND r.schedule=e.schedule AND r.state IN ${waiting} AND r.finished IS NULL AND e.ready<=? AND NOT EXISTS
       (SELECT 1 FROM schedule_runs prior WHERE prior.schedule=r.schedule AND prior.state IN ${waiting} AND prior.rowid<r.rowid)`,
       id, job.id, now());
-    if (!event) return;
+    if (!event || (attempt !== undefined && event.attempt !== attempt)) return;
     if (event.received + 86400 <= now()) return finish(id, "Skipped", "Queued event expired.");
     if (await capped(job, now())) return finish(id, "Skipped", "Daily run limit reached.");
     if (await busy(job)) {
       if (policy.concurrency === "skip") return finish(id, "Skipped", "Already running.");
+      if (privateWorkflows) await run("UPDATE schedule_events SET attempt=attempt+1,deferrals=deferrals+1 WHERE id=?", id);
       return;
     }
     let text;
@@ -123,13 +131,14 @@ export function automationQueue(store, authSecret) {
       if (job?.state !== "Active" || current?.generation !== policy.generation) {
         return finish(event.id, "Cancelled", "Automation paused or authorization changed.");
       }
-      if (event.attempt >= policy.retries) return finish(event.id, "Skipped", reason);
+      const retries = privateWorkflows ? event.attempt - event.deferrals : event.attempt;
+      if (retries >= policy.retries) return finish(event.id, "Skipped", reason);
       const result = await run("UPDATE schedule_runs SET state='Retrying',machine=NULL WHERE id=? AND state IN ('Checking','Starting')", event.id);
       if (result.changes) await run("UPDATE schedule_events SET approval=NULL,reason=?,ready=? WHERE id=?",
-        reason, now() + 15 * 2 ** event.attempt, event.id);
+        reason, now() + 15 * 2 ** retries, event.id);
     });
   }
   const history = schedule => all(`SELECT r.id,r.started,r.finished,r.state,e.source,e.reason,e.attempt
     FROM schedule_runs r LEFT JOIN schedule_events e ON e.id=r.id WHERE r.schedule=? ORDER BY r.rowid DESC LIMIT 20`, schedule);
-  return { seal, open, finish, cancel, recover, offer, ready, claim, start, retry, history, queued };
+  return { seal, open, finish, cancel, recover, offer, ready, expire, claim, start, retry, history, queued };
 }

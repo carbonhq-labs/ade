@@ -54,6 +54,7 @@ export async function initialize(conn, machine, path) {
   }
   if (machine.session) return machine.session;
   if (machine.kind === "atom") {
+    await machine.beforeInitialSend?.();
     const id = await rpc(conn, "atom_create", { name: machine.name, harness });
     const { atoms } = await rpc(conn, "atom_list");
     return atoms.find(a => a.id === id).sessionId;

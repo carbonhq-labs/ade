@@ -11,6 +11,7 @@ import { deployment, signInConfig } from "./splitDeployment.mjs";
 import { taskApi } from "./taskApi.mjs";
 import { onboarding } from "./splitOnboarding.mjs";
 import { setupTicket } from "./splitSetup.mjs";
+import { workflowApi } from "./splitWorkflows.mjs";
 
 export async function hostedApi(config) {
   const hosted = config.profile === "boat";
@@ -45,6 +46,8 @@ export async function hostedApi(config) {
     return sizes.map(s => ({ ...s, available: s.available !== false && !!worker?.available_sizes?.includes(s.id) }));
   }
   const api = taskApi(store, { access }, models, { ...catalog, availableSizes }, config.identitySecret, app);
+  const workflows = config.workflows && await workflowApi(app, models, catalog, config.url);
+  if (workflows) Object.assign(catalog, { workflows: true, automationEvents: true, checkoutReviews: true });
 
   async function handle(req, res) {
     const json = (data, status = 200) => {
@@ -76,6 +79,11 @@ export async function hostedApi(config) {
       }
       if (path.startsWith("/api/v1/")) return await api.handle(req, res, path, read, json);
       requireThat(req.method === "POST", "Unknown route.", 404);
+      const event = workflows && /^\/automation-events\/([a-f0-9-]{36})$/.exec(path);
+      if (event) {
+        const result = await workflows.receive(event[1], req.headers, await read(req, 256 * 1024 + 1));
+        return json(result, result.challenge === undefined ? 202 : 200);
+      }
       if (path === "/polar") {
         await billing.webhook((await read(req)).toString("utf8"), req.headers);
         return json({});
@@ -90,8 +98,9 @@ export async function hostedApi(config) {
       }
       const action = path.slice(1);
       const task = app.chats && /^desktop\/(create|reply|receipt|read)$/.exec(action);
+      const workflow = workflows && /^workflows\/(submit|receipt)$/.exec(action);
       const handoff = app.checkout && ["checkout","portal"].includes(action);
-      requireThat(task || handoff || (hosted && action === "onboarding/setup") ||
+      requireThat(task || workflow || handoff || (hosted && action === "onboarding/setup") ||
         ["overview","apiKeyCreate","apiKeyList","apiKeyRevoke","onboarding/workspace"].includes(action), "Unknown route.", 404);
       const session = await auth.api.getSession({ headers: new Headers({ authorization: req.headers.authorization ?? "" }) });
       requireThat(session?.user, "Sign in again.", 401);
@@ -117,9 +126,13 @@ export async function hostedApi(config) {
         return json({ ...catalog, sizes: await availableSizes(), privateTasks: !!app.chats,
           user: { id, name, email }, workspaces, versions, connections: Object.keys(versions), providers: [] });
       }
-      const body = await data(task ? 100 * 1024 : undefined);
+      const body = await data(task || workflow ? 100 * 1024 : undefined);
       const workspace = field(body?.workspace, "workspace");
       if (action === "onboarding/setup") return json(await setupTicket(app, workspace, id, session.session.id));
+      if (workflow) {
+        const receipt = await workflows.request(workflow[1], id, session.session.id, body);
+        return json(receipt, ["queued","claimed"].includes(receipt.state) ? 202 : 200);
+      }
       if (task) {
         const result = await api.desktopTask(task[1], workspace, id, session.session.id, body);
         if (task[1] === "receipt" && ["queued","claimed"].includes(result.state)) {

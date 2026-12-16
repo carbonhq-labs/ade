@@ -24,12 +24,13 @@ export function taskApi(store, fleet, models, catalog, authSecret, split) {
   const { manage, authenticate, byId, desktop } = apiKeys(store, models, catalog, split?.verify);
   const events = apiEvents(store);
   const identity = hkdfSync("sha256", authSecret, "", "carbon/api-request/v1", 32);
+  const workflows = !!(split?.workflowSecret || split?.workflows);
 
   async function target({ key, w, member, policy }, id, write = false) {
     const m = await fleet.access(w.id, member, id, write);
     requireThat(m.project === key.project && ["task","atom"].includes(m.kind) &&
       !["deleted","deleting"].includes(m.state), unavailable, 403);
-    if (key.desktop) requireThat(m.kind === "task" && m.creator === member && m.audience === "private" &&
+    if (key.desktop) requireThat((m.kind === "task" || workflows) && m.creator === member && m.audience === "private" &&
       (!write || m.size === policy.size), unavailable, 403);
     if (write) {
       requireThat(m.harness === policy.harness && m.modelProvider === policy.modelProvider, unavailable, 403);
@@ -43,8 +44,9 @@ export function taskApi(store, fleet, models, catalog, authSecret, split) {
     const { key, member, w, policy } = await check();
     const user = await one(`SELECT id,name FROM "user" WHERE id=?`, member);
     requireThat(user, "Account unavailable.", 403);
+    const atom = workflows && key.desktop && claim?.job.desktop?.kind === "atom";
     const fingerprint = createHmac("sha256", identity)
-      .update(JSON.stringify([key.project, id, prompt, delivery])).digest("hex");
+      .update(JSON.stringify([key.project, id, prompt, delivery, ...atom ? ["atom"] : []])).digest("hex");
     const request = [w.id, member, requestId];
     const prior = await one("SELECT * FROM api_writes WHERE workspace=? AND member=? AND request=?", ...request);
     if (prior) {
@@ -53,7 +55,12 @@ export function taskApi(store, fleet, models, catalog, authSecret, split) {
       requireThat(prior.accepted, "Delivery is unconfirmed. Check the task in Carbon before sending anything else.", 409);
       return { taskId: prior.machine, requestId, deduped: true };
     }
-    if (id) await target({ key, member, w, policy }, id, true);
+    if (id) {
+      const m = await target({ key, member, w, policy }, id, true);
+      if (workflows && key.desktop && m.kind === "atom" && m.state === "stopped") {
+        await fleet.apiResume(w, user, id, check);
+      }
+    }
     const api = {
       check,
       async admit(m) {
@@ -87,7 +94,7 @@ export function taskApi(store, fleet, models, catalog, authSecret, split) {
       await fleet.apiReply(w, user, { id, prompt, delivery }, api);
     } else {
       const result = await fleet.apiCreate(w, user, {
-        name: prompt, kind: "task", audience: "private", project: key.project,
+        name: prompt, kind: atom ? "atom" : "task", audience: "private", project: key.project,
         harness: policy.harness, modelProvider: policy.modelProvider, size: policy.size,
         expectedSetup: policy.consent.setup, expectedCopy: policy.consent.copy,
       }, api);
@@ -127,14 +134,16 @@ export function taskApi(store, fleet, models, catalog, authSecret, split) {
 
   async function desktopTask(action, workspace, member, session, body) {
     requireThat(split?.chats, unavailable, 404);
-    const { workspace: _, project, id, size, consent, ...data } = body;
+    const { workspace: _, project, id, size, consent, kind, ...data } = body;
+    requireThat(kind === undefined || (workflows && action === "create" && kind === "atom"), "Invalid machine kind.");
     const reply = action === "reply";
     requireThat(reply || action === "read" ? typeof id === "string" && uuid.test(id) : id === undefined, unavailable);
     return atomic(async () => {
       if (reply || action === "create") {
         const input = message(data, reply);
+        if (kind === "atom") field(input.prompt, "Atom name");
         const context = await desktop(workspace, member, { session, project, size, consent }, true);
-        return enqueue(context, id, input, { session, project, size, consent: context.policy.consent });
+        return enqueue(context, id, input, { session, project, size, consent: context.policy.consent, kind });
       }
       const { w, key } = await desktop(workspace, member, { session, project }, false, true);
       if (action === "read") {

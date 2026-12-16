@@ -12,6 +12,7 @@ import { onboardingSchema, setupTicketSchema } from "./splitOnboarding.mjs";
 import { checkoutSchema, splitCheckout } from "./splitCheckout.mjs";
 import { chatSchema, splitChats } from "./splitChats.mjs";
 import { fleetReport } from "./splitMonitor.mjs";
+import { automations } from "./automations.mjs";
 
 const schema = `
   CREATE TABLE IF NOT EXISTS split_manifest(
@@ -135,7 +136,8 @@ export async function deployment(config) {
   const boat = config.profile === "boat";
   const isolated = config.profile === "isolated" || boat;
   const hosted = boat && !!config.organizationId;
-  const version = hosted ? 5 : isolated ? 4 : 2;
+  requireThat(!config.workflows || hosted, "Queued workflows require hosted Boat.", 503);
+  const version = config.workflows ? 6 : hosted ? 5 : isolated ? 4 : 2;
   const mode = `split-${config.profile}`;
   const fingerprint = binding(config, mode);
   requireThat(!!config.databaseUrl !== !!config.file, "Choose a dedicated database.");
@@ -167,7 +169,19 @@ export async function deployment(config) {
           await store.exec(setupTicketSchema);
           await store.exec("ALTER TABLE split_runtime ADD COLUMN IF NOT EXISTS available_sizes TEXT[]");
         }
-        await installRoles(store, config.deployment, hosted);
+        if (config.workflows) {
+          await automations(store, null, { automationEvents: true }, { authSecret: config.dispatchSecret });
+          await store.exec(`ALTER TABLE dispatch_jobs DROP CONSTRAINT IF EXISTS dispatch_jobs_action_check;
+            ALTER TABLE dispatch_jobs ADD CONSTRAINT dispatch_jobs_action_check
+              CHECK(action IN ('create','reply','workflow','automation','review'));
+            CREATE TABLE IF NOT EXISTS workflow_results(
+              job TEXT PRIMARY KEY REFERENCES dispatch_jobs ON DELETE CASCADE,
+              expires INTEGER NOT NULL, payload TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS workflow_expiry ON workflow_results(expires);
+            ALTER TABLE schedules ADD COLUMN IF NOT EXISTS split_guard BOOLEAN CHECK (split_guard IS NULL);`);
+        }
+        await installRoles(store, config.deployment, hosted, config.workflows);
         await store.run("UPDATE split_manifest SET billing=? WHERE id=1", config.billingUrl ?? null);
       }
       await store.run("UPDATE split_manifest SET version=? WHERE id=1", version);
@@ -180,6 +194,7 @@ export async function deployment(config) {
       ? createHmac("sha256", config.dispatchSecret).update(`carbon/boat/v1:${fingerprint}`).digest()
       : config.dispatchSecret;
     const queue = dispatchQueue(store, dispatchSecret, now, async row => {
+      if (!["create","reply"].includes(row.action)) return;
       const write = await store.one(`SELECT machine FROM api_writes WHERE workspace=? AND member=? AND request=?
         AND issuer=? AND accepted=1`, row.workspace, row.member, row.request, row.issuer);
       return write?.machine;
@@ -210,7 +225,8 @@ export async function deployment(config) {
       });
     }
     const chats = isolated ? splitChats(store, dispatchSecret) : null;
-    return { store, queue, billing, checkout, chats, verify, verified, stats, erase, close: store.close };
+    const workflowSecret = config.workflows && createHmac("sha256", dispatchSecret).update("carbon/workflows/v1").digest();
+    return { store, queue, billing, checkout, chats, verify, verified, stats, erase, workflowSecret, close: store.close };
   } catch (error) {
     await store.close();
     throw error;
@@ -234,11 +250,14 @@ export async function acquireWorker(store, hosted = false) {
   async function guard() {
     requireThat(await held(), "Worker lease lost.", 503);
   }
+  async function available(workspace) {
+    const rows = await store.all(`SELECT workspace FROM machines WHERE state NOT IN ('stopped','deleted')`);
+    return rows.length < 8 && rows.filter(row => row.workspace === workspace).length < 2;
+  }
   async function capacity(workspace) {
     await renew();
-    const rows = await store.all(`SELECT workspace FROM machines WHERE state NOT IN ('stopped','deleted')`);
-    requireThat(rows.length < 8 && rows.filter(row => row.workspace === workspace).length < 2, "Fleet capacity reached.", 429);
+    requireThat(await available(workspace), "Fleet capacity reached.", 429);
   }
   const release = () => store.run("UPDATE split_runtime SET owner=NULL,expires=0 WHERE id=1 AND owner=?", id);
-  return { id, renew, guard, held, capacity, release };
+  return { id, renew, guard, held, capacity, available, release };
 }

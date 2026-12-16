@@ -313,6 +313,8 @@ export function Conversation({ m, workspace, overview, close, access, full }: {
   const log = useRef<HTMLDivElement>(null);
   const id = m.id;
   const isolated = overview.privateTasks;
+  const atom = isolated && overview.hosted && m.kind === "atom";
+  const resume = atom && m.state === "stopped";
   const liveControls = !!overview.lifecycle && overview.compute !== false && m.state === "running";
   const owner = m.creator === overview.user.id;
   const working = liveControls && chat?.working;
@@ -379,7 +381,7 @@ export function Conversation({ m, workspace, overview, close, access, full }: {
       options={[{ value: "", label: "Atom" }, ...chat.tasks.map(t => ({ value: t.id, label: t.title }))]} />}
     <div role="log" ref={log} className={"flex flex-col gap-3 overflow-y-auto select-text " + (full ? "min-h-0 flex-1 py-4" : "h-[36dvh] rounded-xl bg-muted/50 p-3")}>
       {error || !chat ? <p>{error || "Loading…"}</p> : !chat.messages.length ?
-        <p className="text-muted-foreground">{isolated && m.state !== "running" ? "No saved messages." : "Waiting for a reply…"}</p> : chat.messages.map((msg, i) =>
+        <p className="text-muted-foreground">{atom ? "Send a message to start working in this Atom." : isolated && m.state !== "running" ? "No saved messages." : "Waiting for a reply…"}</p> : chat.messages.map((msg, i) =>
         msg.role === "tool" || msg.role === "output" ? <details key={i} className="rounded-xl border border-border px-3 py-2 text-xs">
           <summary className="cursor-pointer truncate text-muted-foreground">{msg.role === "tool" ? msg.text.split(" ")[0] : "Tool output"}</summary>
           <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap wrap-anywhere">{msg.text}</pre>
@@ -394,8 +396,8 @@ export function Conversation({ m, workspace, overview, close, access, full }: {
       }} />}
     </div>}
     {actionError && <p role="alert" className="text-destructive">{actionError}</p>}
-    {isolated ? <WorkerComposer overview={overview} workspace={workspace} machine={m} disabled={!chat || !!chat.pending || !!chat.stale}
-      working={chat?.working} /> : <form className={full || working ? "grid grid-cols-1 gap-2 rounded-2xl border border-border bg-card p-3 shadow-sm" : "flex gap-2"} onSubmit={event => {
+    {isolated ? <WorkerComposer overview={overview} workspace={workspace} machine={m} disabled={!chat || (!resume && (!!chat.pending || !!chat.stale))}
+      working={!resume && chat?.working} /> : <form className={full || working ? "grid grid-cols-1 gap-2 rounded-2xl border border-border bg-card p-3 shadow-sm" : "flex gap-2"} onSubmit={event => {
       event.preventDefault();
       send(false);
     }}>

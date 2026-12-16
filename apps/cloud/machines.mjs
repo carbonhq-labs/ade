@@ -7,7 +7,7 @@ import { leases } from "./leases.mjs";
 import { jobs } from "./jobs.mjs";
 import { checkPort, handoff, pendingHandoff, reconcileHandoff } from "./machineTools.mjs";
 
-export function machines(store, driver, models, configApi, { checkout, authSecret, clock = now, builds, pendingCompletion, tools, pauseDelivery, crewPins, removeCrew, activity, workerGuard }) {
+export function machines(store, driver, models, configApi, { checkout, authSecret, clock = now, builds, pendingCompletion, tools, pauseDelivery, crewPins, removeCrew, activity, workerGuard, workerCapacity }) {
   const { one, all, run, atomic, allowed } = store;
   const busy = new Map();
   const changingAccess = new Set();
@@ -49,7 +49,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       const pins = crewPins && ["task","atom"].includes(current.kind) ? await crewPins(m.id) : [];
       const apiPin = await one("SELECT model,github FROM api_pins WHERE machine=?", m.id);
       if (apiPin) pins.push(apiPin);
-      if (pendingCompletion && tools && current.kind !== "setup") {
+      if (pendingCompletion && (tools || workerCapacity) && current.kind !== "setup") {
         const event = await one(`SELECT e.approval FROM schedule_runs r JOIN schedule_events e ON e.id=r.id
           WHERE r.machine=? AND r.finished IS NULL AND r.state IN ('Starting','Sending','Running','Failed')`, m.id);
         if (event?.approval) pins.push(JSON.parse(event.approval));
@@ -139,7 +139,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
   function finishTask(workspace, uid, id) {
     return exclusive(id, async () => {
       const m = await access(workspace, uid, id, true);
-      if (m.state !== "running" || testing.has(id) || (await lease.read(id))?.awake > clock() || await work.active(id)) return;
+      if (m.state !== "running" || testing.has(id) || (await lease.read(id))?.awake > clock() || (jobEnabled && await work.active(id))) return;
       const live = await driver.pulse?.(m);
       if (!live?.working && !live?.waiting) await stop(m);
     });
@@ -207,6 +207,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
   async function start(w, uid, data, fresh, review = false, automation, api) {
     const { m, deadline } = await atomic(async () => {
       w = await store.access(w.id, uid, false, true);
+      if (!api || !fresh) await workerCapacity?.(w.id);
       const projectId = fresh ? data.project : (await access(w.id, uid, field(data.id, "machine"))).project;
       const projectRow = projectId ? await project(w.id, uid, field(projectId, "project")) : null;
       const details = projectRow && await one("SELECT * FROM project_details WHERE project=?", projectRow.id);
@@ -216,7 +217,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         requireThat((data.expectedSetup ?? 0) === version, "Project setup changed. Review it before starting.", 409);
       }
       if (fresh && details) data = { ...data, size: data.size ?? details.size, branch: data.branch ?? details.branch };
-      const id = fresh ? await create(w, uid, data) : field(data.id, "machine");
+      const id = fresh ? await create(w, uid, automation && data.scheduleName ? { ...data, name: data.scheduleName } : data) : field(data.id, "machine");
       const m = await access(w.id, uid, id);
       requireThat(m.kind !== "review", "Review machines are disposable.", 409);
       requireThat(m.state === "stopped" && !busy.has(id), "Machine already started.", 409);
@@ -245,7 +246,8 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         await data.linkMachine(id);
       }
       if (automation) await automation(id);
-      if (api) await api.admit(m);
+      if (api && fresh) await api.admit(m);
+      if (api && !fresh) await api.check(true);
       return { m, deadline: await lease.reserve(w, m) };
     });
     return exclusive(m.id, async () => {
@@ -265,6 +267,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         if (!review && fresh && repo && checkout && m.kind === "task" && m.audience === "private") {
           m.onCheckout = info => checkout(m, repo, info);
         }
+        if (fresh && m.kind === "atom" && api) m.beforeInitialSend = () => api.check();
         if (fresh && (m.kind === "task" || m.kind === "review")) {
           m.beforeInitialSend = async session => {
             initialPrompt = await atomic(async () => {
@@ -295,7 +298,8 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
           if (initialPrompt) await lease.accepted(initialPrompt);
           await lease.touch(m.id);
           await activity?.begin(m, session, fresh, uid);
-          await api?.accept(m);
+          if (!fresh || m.kind === "atom") await api?.check(true);
+          if (fresh) await api?.accept(m);
         });
         return { id: m.id };
       } catch (error) {
@@ -307,7 +311,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         if ((automation || api) && !m.provider && !initialPrompt && cancelled === "starting" && [502,503,504].includes(error.status)) {
           await atomic(async () => {
             await run('UPDATE usage SET "end"=started WHERE machine=?', m.id);
-            await api?.release(m.id);
+            if (fresh) await api?.release(m.id);
           });
           error.beforeDispatch = true;
         }
@@ -529,6 +533,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     })),
     backgroundTask: (w, user, data, check) => start(w, user.id, data, true, false, check),
     apiCreate: (w, user, data, api) => start(w, user.id, data, true, false, undefined, api),
+    apiResume: (w, user, id, check) => start(w, user.id, { id }, false, false, undefined, { check }),
     apiReply: (w, user, data, api) => act(w, user, "send", data, false, undefined, undefined, api),
     crewObserve: (w, user, id, turn) => act(w, user, "read", { id }, false, undefined, turn),
     crewSend: (w, user, data, check, turn) => act(w, user, "send", data, false, check, turn),

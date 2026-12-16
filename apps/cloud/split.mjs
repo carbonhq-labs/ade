@@ -38,6 +38,7 @@ async function run() {
     config.proofKeys = { publicKey: env.CARBON_BOAT_PROOF_PUBLIC_KEY };
     config.polar.products = plans.map(p => env[`CARBON_BOAT_${p.id.toUpperCase()}_PRODUCT`]);
     config.organizationId = env.CARBON_BOAT_POLAR_ORGANIZATION;
+    config.workflows = env.CARBON_BOAT_WORKFLOWS === "1";
     if (hosted) {
       config.approveHosted = env.CARBON_BOAT_HOSTED_APPROVE;
       if (role !== "boat-setup") config.billingUrl = config.url;
