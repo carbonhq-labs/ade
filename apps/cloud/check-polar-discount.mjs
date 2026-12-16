@@ -48,7 +48,7 @@ export async function checkDiscount(accessToken, report = console.log) {
     id = (await store.create("Sandbox", "tester")).id;
     const metadata = { carbon_rehearsal: id };
     const name = `Carbon Plus test ${id}`;
-    const email = `carbon-${id}@example.com`;
+    const email = `delivered+${id}@resend.dev`;
     report(`Sandbox run ${id}`);
     const created = await api.products.create({ name, metadata, visibility: "private", recurring_interval: "month",
       recurring_interval_count: 1, prices: [{ amount_type: "fixed", price_currency: "usd", price_amount: amount }] });
@@ -67,7 +67,6 @@ export async function checkDiscount(accessToken, report = console.log) {
       discount.products[0].id === product.id, "Expected a single-use 100% forever discount for this product.");
 
     const client = billing(store, { products: [product.id], api: {
-      customers: api.customers,
       checkouts: { get: api.checkouts.get, create: fields => api.checkouts.create({ ...fields, metadata,
         customer_email: email, customer_name: "Carbon Tester", discount_id: discount.id }) },
     } }, "http://localhost:4732");
@@ -76,7 +75,8 @@ export async function checkDiscount(accessToken, report = console.log) {
     const checkoutId = (await workspace()).checkout;
     check(polarId(checkoutId), "Missing checkout.");
     const matches = c => c.id === checkoutId && c.organization_id === org && c.metadata?.carbon_rehearsal === id &&
-      c.external_customer_id === id && c.product_id === product.id && c.products?.length === 1 && c.products[0].id === product.id &&
+      c.external_customer_id === id && c.product_id === product.id && c.product_price_id === price.id &&
+      c.products?.length === 1 && c.products[0].id === product.id &&
       c.discount_id === discount.id && c.discount?.id === discount.id && forever(c.discount) && c.amount === amount &&
       c.allow_trial === false && c.allow_discount_codes === false && c.is_free_product_price === false && zero(c) &&
       c.is_payment_required === false && c.is_payment_setup_required === false && c.is_payment_form_required === false;
@@ -98,8 +98,11 @@ export async function checkDiscount(accessToken, report = console.log) {
     });
     const sub = await settle(() => subscriptionFor(api, product, checkout, id));
     check(sub.customer_id === complete.customer_id && (complete.subscription_id == null || complete.subscription_id === sub.id) &&
-      sub.status === "active" && sub.amount === amount && sub.currency === "usd" && sub.recurring_interval === "month" &&
-      sub.recurring_interval_count === 1 && sub.discount_id === discount.id && forever(sub.discount), "Wrong renewal terms.");
+      sub.status === "active" && sub.amount === 0 && sub.currency === "usd" && sub.recurring_interval === "month" &&
+      sub.recurring_interval_count === 1 && sub.discount_id === discount.id && sub.discount?.id === discount.id &&
+      forever(sub.discount) && sub.prices?.length === 1 && sub.prices[0].id === price.id &&
+      sub.prices[0].product_id === product.id && sub.prices[0].price_amount === amount &&
+      sub.prices[0].price_currency === "usd" && sub.prices[0].amount_type === "fixed", "Wrong renewal terms.");
     const invoice = await settle(async () => {
       const { items } = await api.orders.list({ checkout_id: checkoutId, subscription_id: sub.id });
       check(items.length <= 1, "More than one order.");
@@ -107,17 +110,30 @@ export async function checkDiscount(accessToken, report = console.log) {
     });
     check(invoice.customer_id === sub.customer_id && invoice.product_id === product.id && invoice.checkout_id === checkoutId &&
       invoice.subscription_id === sub.id && invoice.discount_id === discount.id && invoice.subtotal_amount === amount &&
-      zero(invoice) && invoice.due_amount === 0, "Unexpected invoice.");
-    await client.sync(id);
+      invoice.items?.length === 1 && invoice.items[0].product_price_id === price.id &&
+      zero(invoice) && invoice.due_amount === 0 && invoice.paid === true, "Unexpected invoice.");
+    const sandbox = billing(store, { products: [product.id], api: { checkouts: api.checkouts, customers: {
+      async getStateExternal(workspaceId) {
+        const customer = await api.customers.getStateExternal(workspaceId);
+        check(customer.organization_id === org && customer.external_id === id && customer.id === sub.customer_id &&
+          customer.active_subscriptions?.length <= 1, "Wrong sandbox customer.");
+        const [state] = customer.active_subscriptions;
+        if (!state) return customer;
+        check(state.id === sub.id && state.product_id === product.id && state.status === "active" &&
+          state.discount_id === discount.id && state.amount === sub.amount, "Wrong sandbox customer terms.");
+        return { ...customer, active_subscriptions: [{ ...state, amount: sub.prices[0].price_amount }] };
+      },
+    } } }, "http://localhost:4732");
+    await sandbox.sync(id);
     const active = await workspace();
     check(store.active(active)?.id === plus.id && active.subscription === sub.id, "Carbon did not verify Plus.");
-    report("Verified a single $0 order and active Plus in the temporary Carbon workspace.");
+    report("Verified a single $0 order. Sandbox sync used the catalog price to identify Plus.");
     revokeSent = true;
     const revoked = await api.subscriptions.revoke(sub.id);
     check(revoked.id === sub.id && revoked.status === "canceled", "Check the sandbox subscription: cancellation not confirmed.");
     attempted = false;
     await settle(async () => {
-      await client.sync(id);
+      await sandbox.sync(id);
       return !store.active(await workspace());
     });
     report("Immediate cancellation removed access.");
