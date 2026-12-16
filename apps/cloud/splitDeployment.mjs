@@ -272,7 +272,7 @@ export async function deployment(config) {
   }
 }
 
-export async function acquireWorker(store, hosted = false) {
+export async function acquireWorker(store, hosted = false, maxMachines = 8) {
   const id = randomUUID();
   const at = now();
   const result = await store.run(`UPDATE split_runtime SET owner=?,heartbeat=?,expires=?${hosted ? ",available_sizes=NULL" : ""}
@@ -291,7 +291,7 @@ export async function acquireWorker(store, hosted = false) {
   }
   async function available(workspace) {
     const rows = await store.all(`SELECT workspace FROM machines WHERE state NOT IN ('stopped','deleted')`);
-    return rows.length < 8 && rows.filter(row => row.workspace === workspace).length < 2;
+    return rows.length < maxMachines && rows.filter(row => row.workspace === workspace).length < 2;
   }
   async function capacity(workspace) {
     await renew();

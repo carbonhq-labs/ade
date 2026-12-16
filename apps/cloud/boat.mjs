@@ -20,6 +20,7 @@ import { crewReader } from "./crewReader.mjs";
 import { screen } from "./screens.mjs";
 import { portRelay } from "./portRelay.mjs";
 import { hostedAllocation } from "./boatInventory.mjs";
+import { checkIncluded, checkTime, supervisedBoat } from "./boatWindow.mjs";
 
 export { checkout };
 
@@ -79,9 +80,12 @@ async function availablePort() {
   return port;
 }
 
-export async function availableFleet(boat = runBoat) {
-  const { machineTypes, features } = JSON.parse(await boat("limits", "--all", "--json"));
-  const available = sizes.filter(s => s.available !== false && machineTypes.some(m => m.type === s.id && m.available === true));
+export async function availableFleet(boat = runBoat, window) {
+  const limits = JSON.parse(await boat("limits", "--all", "--json"));
+  if (window) checkIncluded(limits, window);
+  const { machineTypes, features } = limits;
+  const available = sizes.filter(s => s.available !== false && (!window || s.id === "small") &&
+    machineTypes.some(m => m.type === s.id && m.available === true));
   requireThat(available.length, "No supported Boat machine sizes available.");
   return {
     sizes: sizes.map(s => ({ ...s, available: available.includes(s) })),
@@ -107,14 +111,18 @@ function processId(pid) {
 }
 
 export async function privateTaskDriver(guard, { boat = runBoat, forward = fetch, openTunnel = tunnel, api, github = fetch } = {}, config) {
-  const fenced = fn => async (...args) => {
+  const window = config.boatWindow;
+  const fenced = (fn, cleanup = false) => async (...args) => {
     await guard();
+    if (window && !cleanup) checkTime(window);
     return fn(...args);
   };
-  const command = fenced(boat);
-  const { sizes } = await availableFleet(command);
+  const owned = fenced(boat, true);
+  const allocation = hostedAllocation(owned, config);
+  const command = window ? supervisedBoat(boat, guard, allocation, window) : owned;
+  const { sizes } = await availableFleet(command, window);
   const { start, stop, reconnect, connected, providerInfo, renew, forget, pulse, taskSignals, chat, close, changes, testTask, previewPort } =
-    boatDriver(fenced(forward), command, fenced(openTunnel), api, hostedAllocation(command, config));
+    boatDriver(fenced(forward), command, fenced(openTunnel), api, allocation);
   return { start, stop, reconnect, connected, providerInfo, renew, forget, pulse, taskSignals, chat, close,
     ...config.delivery && { changes, testTask, previewPort },
     github: fenced(async (url, init) => {
@@ -122,7 +130,7 @@ export async function privateTaskDriver(guard, { boat = runBoat, forward = fetch
         "Private GitHub access is read-only.", 403);
       return github(url, init);
     }),
-    sizes, requiresModel: true, requiresVerifiedLease: true, setup: true, reviewCheckout: true, savedSnapshots: false };
+    sizes, operatingUntil: window?.end, requiresModel: true, requiresVerifiedLease: true, setup: true, reviewCheckout: true, savedSnapshots: false };
 }
 
 export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = carbon, allocation) {

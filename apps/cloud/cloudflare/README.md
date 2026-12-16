@@ -17,7 +17,7 @@ Four independent Workers expose a named `PrivateRole` entrypoint through service
 
 Postgres remains authoritative. Only Boat runs user projects. The service image has no Boat CLI. The worker logs in with a dedicated credential over stdin, in a temporary home that is discarded on replacement. Do not mount a developer home or snapshot a running container.
 
-Billing and the worker have one-minute Cron Triggers, independent of incoming requests. Containers idle out after three minutes without activity. The two background roles normally stay running and incur usage even with no customers. API and setup can sleep. One named object and `max_instances: 1` limit concurrency; the database lease still controls which worker can act. Only readiness probes retry, never customer writes. If the running instance has different settings, it receives SIGTERM and the request fails closed. Reconcile ambiguous writes by request ID.
+The invite-only generator removes Cron Triggers. Check the deployed schedules too: a previously installed trigger can outlive a local configuration change. Containers have a three-minute inactivity timeout. A one-minute trigger keeps a background role running even without customers, and polling Postgres prevents it from sleeping. One named object and `max_instances: 1` limit controller concurrency; the database lease still controls which worker can act. Only readiness probes retry, never customer writes. If the running instance has different settings, it receives SIGTERM and the request fails closed. Reconcile ambiguous writes by request ID.
 
 Drain background roles before rollouts. Cloudflare can activate the Worker before its image. The build context and both Dockerfiles determine a fingerprint checked before role startup and again at readiness. An unready process gets 90 seconds of startup grace, then SIGTERM. If it remains stuck for another 30 seconds the next probe destroys it. Replacement after forced shutdown waits at least 30 seconds.
 
@@ -42,6 +42,20 @@ done
 
 This builds five Workers and two image variants. For a bundle check without Docker, add `--containers-rollout=none` to the **dry run**. For the network-isolated, four-role Postgres test see [image instructions](image/README.md). No production secrets are needed. Generated configurations have no routes, `workers.dev`, previews, logs or activation values. Never run an unqualified deploy from `apps/cloud`.
 
+### Rehearse the compiled edge
+
+Build `carbon-serve` with `pnpm run build:serve`. Use a disposable local PostgreSQL cluster and clean environment with no real credentials. After generating the configs above with **fixture** pins, run:
+
+```sh
+../web/node_modules/.bin/wrangler deploy --dry-run --no-autoconfig \
+  --config .wrangler/hosted/edge.json --outdir .wrangler/hosted/bundle
+CARBON_TEST_PG_SOCKET=/absolute/path/to/test-socket \
+  CARBON_TEST_BETA_EDGE="$PWD/.wrangler/hosted/bundle/edge.js" \
+  node --test betaJourney.test.mjs boatWindow.test.mjs
+```
+
+Require zero skips. This uses the built Worker with loopback role servers, a fresh v7 database, a local Git checkout and a fixture agent. It checks verified enrollment, stage restrictions, one-use checkout, duplicate payment and task delivery, worker restart, preview revocation and cancellation. No real mail, subscriptions, model calls, Boat machines or repository writes are involved. It does not test Cloudflare scheduling or provider billing.
+
 ## Prepare a separate deployment
 
 **Not part of the build.** Require approval before provisioning, migrating, uploading, changing DNS or enabling each live integration. Follow [hosted readiness](../HOSTED-READINESS.md) and the [v7 runbook](../SPLIT-RUNBOOK.md#hosted-task-delivery). Use new databases, identities, keys and accounts. Never promote staging, preview or demo data.
@@ -59,9 +73,28 @@ Each private Worker takes a `ROLE_ENV` secret containing a JSON object of **stri
 | `boat-api` | `CARBON_IDENTITY_SECRET`, `CARBON_DISPATCH_SECRET` | `MAIL_TOKEN` for Resend (sending only, verified sender `verify@carbonhq.sh`), `BETA_EMAILS`, `BETA_MODE` |
 | `boat-setup` | `CARBON_ENCRYPTION_SECRET` | None |
 | `boat-billing` | `CARBON_BOAT_POLAR_TOKEN`, `CARBON_BOAT_POLAR_WEBHOOK`, `CARBON_BOAT_PROOF_PRIVATE_KEY` | None |
-| `boat-worker` | `CARBON_DISPATCH_SECRET`, `CARBON_WORKER_SECRET`, `CARBON_ENCRYPTION_SECRET` | `BOAT_CREDENTIAL` dedicated to this fleet |
+| `boat-worker` | `CARBON_DISPATCH_SECRET`, `CARBON_WORKER_SECRET`, `CARBON_ENCRYPTION_SECRET` | `BOAT_CREDENTIAL` restricted to this organization and `BOAT_WINDOW` |
 
-For approved activation only, add `CARBON_BOAT_HOSTED_APPROVE` equal to the deployment name inside the API, setup and billing objects. The worker instead requires `CARBON_BOAT_APPROVE` equal to the deployment name. That secret starts the background controller on the next cron even if the edge is closed. Leave all GitHub App and publishing settings absent. A catalog-management token is not a runtime billing token.
+For approved activation only, add `CARBON_BOAT_HOSTED_APPROVE` equal to the deployment name inside the API, setup and billing objects. The worker instead requires `CARBON_BOAT_APPROVE` equal to the deployment name. A scheduled worker can start even if the edge is closed. Leave all GitHub App and publishing settings absent. A catalog-management token is not a runtime billing token.
+
+## Supervised Boat check
+
+Use a dedicated organization, not a personal wallet. In [Boat's extra-start settings](https://docs.boat.dev/limits), `off` only disables invoicing. Require `fail`, an empty wallet, no packs and auto top-up off. Changing these settings affects the whole organization and needs its owner's approval. Keep the operator and runtime credentials separate. Never use the operator's home in the container.
+
+Prepare a private JSON file with exactly `deployment`, `teamId` (the intended Boat organization ID), `start` and `end` (absolute Unix seconds, at most one hour apart). Validate the same file during the approved window using the owner's CLI login. Run from `apps/cloud` without runtime credentials:
+
+```sh
+env -i HOME="$HOME" PATH="$PATH" CARBON_SPLIT_NAME="$deployment" \
+  node ops/check-boat-window.mjs < "$private_window"
+```
+
+This only reads billing and unfiltered inventory. The operator must check auto top-up for every session; the runtime key cannot read that setting. A pass is not permission to spend. Before any live work, independently verify the provider's hard limits, cost ceiling, cleanup access and monitoring. Use the exact file as the worker-only `BOAT_WINDOW` secret. Keep the worker's key valid through cleanup. Never enable checkout to test compute or use test payments as entitlements.
+
+Only after approval, add `"triggers": {"crons":["* * * * *"]}` to the private worker config for the session. Neither task submission nor `/health` starts the worker. Verify a fresh lease and only `small` available before admission. Remove the trigger before the end of the window and verify the deployed schedule is empty. Keep billing refresh disabled until separately approved.
+
+Only one `small` machine can run at a time. The worker checks inventory and included time before start, resume and extension. Its reservation cannot exceed the operator cutoff. A restart does not reset that cutoff. These checks are not a monetary guarantee: provider conditions can change, the CLI's relative TTL is not an immediate stop, and model and infrastructure costs are separate.
+
+Close admission and drain **before** expiry. The process shuts down at the cutoff and rejects new spending, but cleanup can fail and a stopped disk remains. Reconcile every running and stopped provider ID against the signed allocation label and database. If the window has closed or a check fails, use the independent operator login for reconciliation. Never extend the window or delete by label to make the check pass. Verify the lease is released, schedules are absent and inventory is empty.
 
 ## Invite-only stages
 

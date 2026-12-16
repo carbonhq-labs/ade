@@ -16,7 +16,8 @@ import { setupService } from "./splitSetup.mjs";
 import { privateBoatWorker } from "./splitWorker.mjs";
 import { secret } from "./store.mjs";
 
-export async function hostedFixture({ mail, manual = true, workflows = false, upgrade = false, delivery, createGuest = local }) {
+export async function hostedFixture({ mail, manual = true, workflows = false, upgrade = false, delivery, createGuest = local,
+  betaEmails, wrapServer, deferWorker = false }) {
   const socket = process.env.CARBON_TEST_PG_SOCKET;
   if (!socket?.startsWith("/") || process.env.BOAT_API_KEY) throw new Error("Use a disposable local cluster without live credentials.");
   const name = "host" + randomUUID().replaceAll("-", "");
@@ -32,8 +33,9 @@ export async function hostedFixture({ mail, manual = true, workflows = false, up
     polar: { products: polar.products }, approveHosted: name, workflows, delivery: !!delivery, previewDomain: "apps.preview.test" };
   const dispatchSecret = secret(), workerSecret = secret(), identitySecret = secret(), encryptionSecret = secret();
   const services = [];
-  async function listen(service) {
+  async function listen(service, config) {
     services.push(service);
+    wrapServer?.(service.server, config);
     service.server.listen(0, "127.0.0.1");
     await once(service.server, "listening");
     return `http://127.0.0.1:${service.server.address().port}`;
@@ -66,8 +68,18 @@ export async function hostedFixture({ mail, manual = true, workflows = false, up
     const setupConfig = { ...common, role: "setup", databaseUrl: db("setup"), encryptionSecret };
     const billingConfig = { ...common, role: "billing", databaseUrl: db("billing"), proofKeys: { publicKey, privateKey },
       billingUrl: url, polar };
-    const api = await listen(await hostedApi(apiConfig));
-    const billing = await listen(await billingService(billingConfig));
+    let api, apiService;
+    async function startApi(betaMode) {
+      if (apiService) {
+        await apiService.close();
+        services.splice(services.indexOf(apiService), 1);
+      }
+      if (betaEmails !== undefined) Object.assign(apiConfig, { betaEmails, betaMode, automationEvents: false });
+      apiService = await hostedApi(apiConfig);
+      api = await listen(apiService, apiConfig);
+    }
+    await startApi("login");
+    const billing = await listen(await billingService(billingConfig), billingConfig);
     const setup = await listen(await setupService(setupConfig, async (endpoint, { headers }) => {
       if (endpoint === "https://api.anthropic.com/v1/models") {
         return new Response(null, { status: headers["x-api-key"] === "sk-ant-api-rejected" ? 401 : 200 });
@@ -76,7 +88,7 @@ export async function hostedFixture({ mail, manual = true, workflows = false, up
       if (endpoint === "https://api.github.com/repos/studio/demo") return Response.json({ full_name: "studio/demo", default_branch: "main" });
       if (endpoint === "https://api.github.com/repos/studio/demo/branches/main") return Response.json({ name: "main", commit: { sha: "a".repeat(40) } });
       return new Response(null, { status: 404 });
-    }));
+    }), setupConfig);
     const guest = await (delivery?.createGuest ?? createGuest)();
     services.push(guest);
     const machines = new Map();
@@ -186,12 +198,13 @@ export async function hostedFixture({ mail, manual = true, workflows = false, up
       worker = await privateBoatWorker(workerConfig, transport);
       services.push(worker);
       if (delivery) {
+        wrapServer?.(worker.previewServer, workerConfig);
         worker.previewServer.listen(0, "127.0.0.1");
         await once(worker.previewServer, "listening");
       }
     }
-    await restart();
-    return { api, billing, setup, url, db, owner, get worker() { return worker; }, restart, github, launches, polar, transport,
-      apiConfig, setupConfig, billingConfig, workerConfig, stop, close };
+    if (!deferWorker) await restart();
+    return { get api() { return api; }, startApi, billing, setup, url, db, owner, get worker() { return worker; }, restart,
+      github, launches, polar, transport, apiConfig, setupConfig, billingConfig, workerConfig, stop, close };
   } catch (error) { await close(); throw error; }
 }
