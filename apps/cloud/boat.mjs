@@ -105,6 +105,18 @@ function processId(pid) {
   return String(pid);
 }
 
+export async function privateTaskDriver(guard, { boat = runBoat, forward, openTunnel, api } = {}) {
+  const fenced = async (...args) => {
+    await guard();
+    return boat(...args);
+  };
+  const { sizes } = await availableFleet(fenced);
+  const { start, stop, reconnect, connected, providerInfo, renew, forget, pulse, taskSignals, chat, close } =
+    boatDriver(forward, fenced, openTunnel, api);
+  return { start, stop, reconnect, connected, providerInfo, renew, forget, pulse, taskSignals, chat, close,
+    sizes, requiresModel: true, setup: true, savedSnapshots: false };
+}
+
 export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = carbon) {
   const connections = new Map();
   const ports = portRelay(openTunnel, availablePort);

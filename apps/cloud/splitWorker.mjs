@@ -8,17 +8,31 @@ import { machines } from "./machines.mjs";
 import { taskActivity } from "./taskActivity.mjs";
 import { taskApi } from "./taskApi.mjs";
 import { Refusal, requireThat, sizes } from "./plans.mjs";
+import { privateTaskDriver } from "./boat.mjs";
 
 export async function privateWorker(config, driver) {
+  requireThat(config.profile !== "boat" && driver?.simulated === true && driver.requiresModel && !driver.disabled,
+    "Only simulated compute is enabled.", 503);
+  return runWorker(config, () => driver);
+}
+
+export async function privateBoatWorker(config, transport) {
+  requireThat(config.profile === "boat" && config.approveBoat === config.deployment && config.deployment,
+    "Boat needs explicit approval for this deployment.", 503);
+  return runWorker(config, guard => privateTaskDriver(guard, transport));
+}
+
+async function runWorker(config, connect) {
   requireThat(config.role === "worker" && !config.identitySecret && !config.polar?.api && !config.polar?.secret,
     "Keep sign-in and billing credentials off workers.", 503);
-  requireThat(driver?.simulated === true && driver.requiresModel && !driver.disabled, "Only simulated compute is enabled.", 503);
   const app = await deployment(config);
   const { store, queue } = app;
   const authSecret = config.encryptionSecret;
-  let owner;
+  let owner, driver;
   try {
     owner = await acquireWorker(store);
+    driver = await connect(owner.guard);
+    await owner.guard();
     const guarded = {
       ...store,
       async access(workspace, member, ...options) {
@@ -34,7 +48,8 @@ export async function privateWorker(config, driver) {
     const environment = environments(guarded, projectConfig(guarded, authSecret), recipe, builds, driver);
     const activity = taskActivity(guarded, driver, true);
     const fleet = machines(guarded, driver, models, environment, { activity, authSecret, builds, workerGuard: owner.guard });
-    const catalog = { apiAccess: true, agents: { claude_code: agents.claude_code }, sizes: driver.sizes ?? sizes, local: true };
+    const catalog = { apiAccess: true, agents: driver.simulated ? { claude_code: agents.claude_code } : agents,
+      sizes: driver.sizes ?? sizes, local: !!driver.simulated };
     const api = taskApi(store, fleet, models, catalog, authSecret, {
       verify: app.verify, capacity: owner.capacity, chats: app.chats,
       async validate(claim) {
@@ -145,6 +160,7 @@ export async function privateWorker(config, driver) {
       maintain, stats: app.stats, close: shutdown, failed: failure.promise,
     };
   } catch (error) {
+    await driver?.close?.();
     await owner?.release();
     await store.close();
     throw error;

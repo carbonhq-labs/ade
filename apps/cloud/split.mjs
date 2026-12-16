@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { deployment } from "./splitDeployment.mjs";
 import { grantMonitor } from "./splitRoles.mjs";
 import { hostedApi } from "./splitApi.mjs";
-import { privateWorker } from "./splitWorker.mjs";
+import { privateBoatWorker, privateWorker } from "./splitWorker.mjs";
 import { local } from "./local.mjs";
 import { plans } from "./plans.mjs";
 import { sandbox } from "./billing.mjs";
@@ -12,8 +12,10 @@ import { billingService, verificationMail } from "./splitProviders.mjs";
 process.umask(0o077);
 const env = process.env;
 const role = process.argv[2];
+const boat = env.CARBON_SPLIT_PROFILE === "boat";
 const config = {
-  role: role === "grant-monitor" ? "status" : role, deployment: env.CARBON_SPLIT_NAME, profile: env.CARBON_SPLIT_PROFILE,
+  role: role === "grant-monitor" ? "status" : ["boat-check","boat-worker"].includes(role) ? "worker" : role,
+  deployment: env.CARBON_SPLIT_NAME, profile: env.CARBON_SPLIT_PROFILE,
   databaseUrl: env.CARBON_SPLIT_DATABASE_URL, file: env.CARBON_SPLIT_FILE,
   url: env.CARBON_SPLIT_URL, dispatchSecret: env.CARBON_DISPATCH_SECRET,
   proofSecret: env.CARBON_PROOF_SECRET, identitySecret: env.CARBON_IDENTITY_SECRET,
@@ -23,7 +25,14 @@ const config = {
 
 async function run() {
   if (env.BOAT_API_KEY || env.POLAR_ACCESS_TOKEN || env.POLAR_WEBHOOK_SECRET || env.PREVIEW_CODE || env.DATABASE_URL ||
-      !["rehearsal","isolated"].includes(config.profile)) throw new Error("Use an isolated test environment.");
+      !["rehearsal","isolated","boat"].includes(config.profile)) throw new Error("Use a dedicated deployment.");
+  if (boat) {
+    if (!["boat-check","boat-worker","migrate","status","monitor","grant-monitor","erase"].includes(role) ||
+        env.CARBON_PROOF_PUBLIC_KEY || env.CARBON_SPLIT_BILLING_PORT || env.CARBON_SPLIT_SENDMAIL ||
+        plans.some(p => env[`CARBON_SPLIT_${p.id.toUpperCase()}_PRODUCT`])) throw new Error("Keep rehearsal settings separate.");
+    config.proofKeys = { publicKey: env.CARBON_BOAT_PROOF_PUBLIC_KEY };
+    config.polar.products = plans.map(p => env[`CARBON_BOAT_${p.id.toUpperCase()}_PRODUCT`]);
+  }
   if (config.profile === "isolated") {
     if (["api","billing","migrate"].includes(role) || env.CARBON_SPLIT_BILLING_PORT) {
       const port = Number(env.CARBON_SPLIT_BILLING_PORT);
@@ -57,16 +66,23 @@ async function run() {
     app.server.listen(port, "127.0.0.1");
     try { await once(app.server, "listening"); }
     catch (error) { await app.close(); throw error; }
+  } else if (boat && role === "boat-worker") {
+    app = await privateBoatWorker({ ...config, approveBoat: env.CARBON_BOAT_APPROVE });
+    app.failed.then(() => { process.exitCode = 1; });
   } else if (role === "worker") {
     const driver = await local();
     try { app = await privateWorker(config, driver); }
     catch (error) { await driver.close(); throw error; }
     app.failed.then(() => { process.exitCode = 1; });
   } else {
-    if (!["status","migrate","erase"].includes(role) &&
-        !(config.profile === "isolated" && ["monitor","grant-monitor"].includes(role))) throw new Error("Unknown role.");
+    if (!["status","migrate","erase"].includes(role) && !(boat && role === "boat-check") &&
+        !(config.profile !== "rehearsal" && ["monitor","grant-monitor"].includes(role))) throw new Error("Unknown role.");
     app = await deployment(config);
     try {
+      if (role === "boat-check") {
+        console.log("Private Boat worker configuration verified. No lease or provider access.");
+        return;
+      }
       if (role === "grant-monitor") {
         await grantMonitor(app.store, config.deployment);
         return;
@@ -88,10 +104,10 @@ async function run() {
   const shutdown = () => closing ??= app.close().catch(() => { process.exitCode = 1; });
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
-  console.log(`Rehearsal ${role} ready`);
+  console.log(`${boat ? "Private" : "Rehearsal"} ${role} ready`);
 }
 
 run().catch(() => {
-  console.error("Cannot start split rehearsal. Check role, isolated database, migration, secrets and worker ownership.");
+  console.error("Cannot start split service. Check role, dedicated database, migration, secrets and worker ownership.");
   process.exitCode = 1;
 });
