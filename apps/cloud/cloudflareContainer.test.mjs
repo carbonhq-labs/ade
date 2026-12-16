@@ -186,6 +186,24 @@ test("a stale image cannot serve a request even when it echoes the expected inst
   assert.equal(calls.length, 0);
 });
 
+test("a replacement gets its own boot grace after an unready container disappears", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const { process, container, port } = fixture();
+  port.fetch = async () => {
+    t.mock.timers.tick(20_000);
+    return new Response(null, { status: 503 });
+  };
+  const previous = globalThis.scheduler;
+  globalThis.scheduler = { wait: async () => {} };
+  t.after(() => { globalThis.scheduler = previous; });
+  assert.equal(await process.ready(), null);
+  container.running = false;
+  t.mock.timers.tick(240_000);
+  assert.equal(await process.ready(), null);
+  assert.equal(container.starts, 2);
+  assert.equal(container.stops, 0);
+});
+
 test("failed readiness survives object eviction, drains, escalates and backs off without replay", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   const bindings = service("boat-billing");

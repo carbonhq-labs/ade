@@ -68,15 +68,16 @@ export class RoleProcess {
   async start() {
     const container = this.container;
     const env = await environment(this.bindings).catch(() => null);
-    const state = this.health.get("health");
+    let state = this.health.get("health");
     if (!env || (state?.stopping && container.running)) return this.stop(state);
     if (state?.retry > Date.now()) return null;
-    const since = state?.since ?? Date.now();
     if (!container.running) {
-      this.health.put("health", { since: Date.now(), retry: Date.now() + 30_000 });
+      state = { since: Date.now(), retry: Date.now() + 30_000 };
+      this.health.put("health", state);
       container.start({ env, enableInternet: true });
       await container.setInactivityTimeout(180_000);
     }
+    const since = state?.since ?? Date.now();
     const port = container.getTcpPort(8080);
     const deadline = Date.now() + 20_000;
     while (container.running && Date.now() < deadline) {
