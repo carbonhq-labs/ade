@@ -297,6 +297,8 @@ export async function acquireWorker(store, hosted = false) {
     await renew();
     requireThat(await available(workspace), "Fleet capacity reached.", 429);
   }
-  const release = () => store.run("UPDATE split_runtime SET owner=NULL,expires=0 WHERE id=1 AND owner=?", id);
+  const release = () => store.run(`UPDATE split_runtime SET owner=NULL,expires=0${
+    hosted ? ",available_sizes=NULL,heartbeat=floor(extract(epoch FROM clock_timestamp()))::int" : ""}
+    WHERE id=1 AND owner=?`, id);
   return { id, renew, guard, held, capacity, available, release };
 }

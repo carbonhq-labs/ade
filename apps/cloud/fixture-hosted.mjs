@@ -80,6 +80,7 @@ export async function hostedFixture({ mail, manual = true, workflows = false, up
     const guest = await (delivery?.createGuest ?? createGuest)();
     services.push(guest);
     const machines = new Map();
+    let nextMachine = 0;
     const github = [];
     const sha = "b".repeat(40), baseSha = "a".repeat(40);
     const pr = { number: 1, title: "Example", state: "open", draft: false, labels: [], user: { login: "sam" },
@@ -103,9 +104,20 @@ export async function hostedFixture({ mail, manual = true, workflows = false, up
       async boat(op, ...args) {
         if (op === "limits") return JSON.stringify({ machineTypes: [{ type: "small", available: true }] });
         if (op === "new") {
-          const id = "bx_onboarding" + machines.size;
-          machines.set(id, {});
+          const id = "bx_onboarding" + nextMachine++;
+          const labels = Object.fromEntries(args.flatMap((arg, i) => arg === "--label" ? [args[i + 1].split("=")] : []));
+          machines.set(id, { labels });
           return JSON.stringify({ event: "ready", id });
+        }
+        if (op === "list") {
+          const sandboxes = [...machines].map(([id, { labels, stopped }]) =>
+            ({ id, labels, access: "owner", state: stopped ? "stopped" : "running" }));
+          const items = args[0] === "--all" ? sandboxes : sandboxes.filter(s => `carbon_cloud=${s.labels.carbon_cloud}` === args[1]);
+          return JSON.stringify({ sandboxes: items, pageInfo: { hasMore: false, nextCursor: null, limit: 200 } });
+        }
+        if (op === "delete") {
+          if (!machines.delete(args[0])) throw new Error("Unknown fixture machine");
+          return;
         }
         const vm = machines.get(args[op === "files" ? 1 : 0]);
         if (op === "files" && args[3] === "/home/user/.carbon-gateway") vm.gateway = await readFile(args[2], "utf8");

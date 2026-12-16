@@ -139,7 +139,7 @@ The manifest binds the mode, deployment name, HTTPS origin, ordered product IDs 
 
 The worker checks fleet availability and owns the lease before issuing Boat commands. It uses private machines, a bounded TTL, authenticated forwarding and the same reservation across reconnects. After a failure fence the old worker and compare provider inventory before takeover. Verify the machine ID, guest session, receipt and usage; never infer continuity from a successful reconnect alone. Version 4 and 5 handle task creation and replies. Version 6 adds [queued private workflows](#queued-private-workflows), not interactive jobs or snapshot builds.
 
-Reservations and renewals end no later than the signed proof's freshness cutoff or the subscription expiry, whichever comes first. A missing, conflicting or out-of-bounds reservation blocks reattachment. Stop retains a Boat disk. **Offline `erase` is disabled for Boat**: retain the workspace and its provider IDs until a provider-aware deletion flow can verify disk removal. For an approved disposable drill, independently match the exact machine ID and label to the dedicated inventory, confirm no pending work and verify deletion with the provider before discarding the test database.
+Reservations and renewals end no later than the signed proof's freshness cutoff or the subscription expiry, whichever comes first. A missing, conflicting or out-of-bounds reservation blocks reattachment. Stop retains a Boat disk. **Offline `erase` is disabled for Boat**. Keep the workspace and provider IDs until an independent operator verifies disk removal by ID and label and rules out pending work. For private v7 accounts see [offline removal](HOSTED-ACCOUNT-REMOVAL.md).
 
 `privateBoat.test.mjs` uses disposable Postgres, a test signing key, a real local `carbon-serve` with a fixture agent, and simulated Boat CLI, tunnels and model upstream. It checks the actual HTTP gateway, worker replacement, duplicate requests, revocation and stop. It does not prove live Boat, live payments or production readiness.
 
@@ -232,6 +232,22 @@ The JSON line contains counts, not IDs or prompts. Compare `queue.failed` and `q
 
 **Provider coverage:** `inventoryChecked:false` means database checks only. Recorded `bx_` machines require an inventory (`missingInventory`). To find a VM with no database row, supply `CARBON_SPLIT_INVENTORY` pointing to a private JSON file from a trusted collector scoped to just this deployment. This is a normalized snapshot, not raw CLI output. Set `deployment` to the exact split name, `capturedAt` to Unix seconds (at most two minutes old), `complete:true` only after all pages, and `items` to an array of `{id, machine, state}`. Use the exact `bx_` ID, the `carbon_cloud` label UUID or `null`, and `running`, `stopped` or `unknown`. Stale, incomplete or wrong-deployment input fails the check.
 
+For Boat, run the collector separately from the monitor. Use a dedicated account scoped to exactly one deployment. Verify its identity before collecting. From `apps/cloud`, with a private directory shared only with the monitor, run in Bash:
+
+```bash
+(
+set -euo pipefail
+umask 077
+tmp=$(mktemp "${CARBON_SPLIT_INVENTORY:?}.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+boat list --all --json --no-update |
+  env -i PATH="$PATH" CARBON_SPLIT_NAME="${CARBON_SPLIT_NAME:?}" node boatInventory.mjs > "$tmp"
+mv -f -- "$tmp" "$CARBON_SPLIT_INVENTORY"
+)
+```
+
+Arrange read access for the monitor via a protected handoff if the users differ. Run before each check and alert independently on collection failure. The adapter accepts one complete page only. It cannot tell whether the operator used a filter or the wrong account. Never pipe a subset or replay a saved response: the adapter timestamps capture. Don't store raw provider output. The v7 monitor also flags a missing machine label on a known ID. Use [the HTTPS wrapper](MONITOR-ALERTS.md) for count-only notifications and a separate receiver to detect missing checks.
+
 `orphanProvider`, `missingProvider`, `duplicateProvider`, `providerMismatch` and `providerState` need manual inventory reconciliation. A stopped disk alone is not an orphan. Never delete based on a count or an untrusted label. For worker loss follow the fencing procedure below. Check again after takeover: the replacement worker, not the monitor, retries interrupted cleanup and reconciles expired claims. Escalate persistent alerts.
 
 ## Dispatch and incident response
@@ -242,7 +258,9 @@ The [scoped API](README.md) request bodies stay the same. In this profile writes
 - **Backlog:** monitor status, oldest unfinished `dispatch_jobs.created`, and changes in failed and expired counts. Alert on a missed lease, work waiting five minutes, or machines stuck in `starting`, `stopping` or `deleting`. Limits: 256 ordinary jobs, 32 per workspace; four concurrent claims, one per workspace; eight active machines, two per workspace. At capacity, v7 reserves one owner hold per publishable task after the latest pending non-hold workflow, which could be a resume. The hold blocks writes immediately, even while its receipt is queued. Existing per-key and weighted usage limits still apply. A 429 is not permission to bypass them.
 - **Lost response:** compare `dispatch_audit` by job ID with `api_writes` by workspace, member and request. Never log prompts, headers, tokens, webhook bodies or database URLs. Claims last 45 seconds, with at most three attempts and a hard 15-minute or earlier authorization deadline. An accepted journal entry recovers a lost acknowledgement. Treat an unconfirmed send as potentially delivered. Inspect it before creating a new request. Never clear a journal entry to force a retry. Terminal transitions erase the queue payload, not the task or its history.
 - **Billing or access change:** the worker checks membership, verified email, scope, project, pinned settings, current plan and proof before sending. A proof expires after 24 hours or at paid expiry, whichever comes first. A signature alone is not enough: the customer, subscription, monthly price and currency must match authoritative state. Invalid signatures do not grant access. A processed event ID cannot be reused, including after a failed lookup. Fix the lookup and supply a **new** signed fixture event. Never edit plan fields to restore service.
-- **Orphan:** keep admission stopped. Match the recorded provider ID or exact `carbon_cloud=<machine UUID>` label to the isolated inventory. Check for a pending send and verify the stop or deletion before releasing capacity. The test injects a lost allocation response into the Boat adapter and confirms targeted deletion by label. It does not contact Boat or discover unrecorded production resources. Escalate any real resource to its owner; do not run a broad cleanup.
+- **Orphan:** keep admission stopped. Match the provider ID and `carbon_cloud=<machine UUID>` label to the isolated inventory. Rule out pending sends. For a private worker interrupted before saving an ID, cleanup requires one owned match with a valid `carbon_allocation` HMAC for this deployment and machine. It records the ID before deleting by ID. A retry checks the full inventory for both the saved ID and machine label, even after restart. A missing label on a known disk, a partial response, ambiguity or a remaining disk requires investigation. Recheck inventory for late allocations. Never run a broad cleanup.
+
+`CARBON_TEST_REAL_LEASE=1 node --test hostedCrash.test.mjs` with a disposable `CARBON_TEST_PG_SOCKET` kills a real child worker while the simulated Boat allocation is in flight. It waits for lease expiry, starts a replacement and checks the failed job, reservation and inventory. No Boat credentials or provider calls.
 
 ## Backup, rollback and deletion
 
@@ -262,11 +280,11 @@ REVOKE ALL ON DATABASE restored FROM PUBLIC;
 GRANT CONNECT ON DATABASE restored TO carbon_team_drill_api, carbon_team_drill_worker, carbon_team_drill_billing;
 ```
 
-If the source has a monitor login, also provision it and grant it `CONNECT` before restoring. Restore as the owner with `pg_restore --exit-on-error --single-transaction --no-owner -d "$RESTORE_DB" "$BACKUP"`. For Neon to stock Postgres use the procedure below **instead**. Do not use `--no-acl` or grant elevated permissions to get past restore errors.
+Also provision the setup and monitor logins if present and grant them `CONNECT` before restoring (five logins for monitored hosted v7). Restore as the owner with `pg_restore --exit-on-error --single-transaction --no-owner -d "$RESTORE_DB" "$BACKUP"`. For Neon to stock Postgres use the procedure below **instead**. Do not use `--no-acl` or grant elevated permissions to get past restore errors.
 
 ### Neon 17 to standard PostgreSQL 17
 
-The full archive tested here included `pg_attver` column settings and two `cloud_admin` default grants to `neon_superuser`. Stock Postgres rejects them. Inspect `pg_restore --schema-only --no-owner -f - "$BACKUP"` privately first. Proceed only if the two default ACL entries contain just those provider grants. Limiting the dump to `-n public` can also try to recreate `public`; use the full archive above.
+Neon archives can include `pg_attver` column settings and two `cloud_admin` default grants to `neon_superuser`. Stock Postgres rejects them. The v7 drill had the settings but no provider grants. Inspect `pg_restore --schema-only --no-owner -f - "$BACKUP"` privately first. Proceed only if the matching default ACLs are absent or contain just those two provider grants, one each for tables and sequences. Never discard application grants. Use the full archive above, not `-n public`.
 
 Run in Bash with `PRIVATE_DIR` on the encrypted volume. Filter only the archive list and pre-data DDL. Never filter row data. Keep application grants, policies and constraints. Discard the destination on any error.
 
@@ -278,7 +296,12 @@ work=$(mktemp -d "${PRIVATE_DIR:?}/restore.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 pg_restore --list "$BACKUP" > "$work/list"
 provider='^[0-9]+; [0-9]+ [0-9]+ DEFAULT ACL public DEFAULT PRIVILEGES FOR (SEQUENCES|TABLES) cloud_admin$'
-test "$(grep -Ec "$provider" "$work/list")" = 2
+if grep -E "$provider" "$work/list" > "$work/provider"; then
+  test "$(grep -c 'FOR SEQUENCES cloud_admin$' "$work/provider")" = 1
+  test "$(grep -c 'FOR TABLES cloud_admin$' "$work/provider")" = 1
+else
+  test "$?" = 1
+fi
 grep -Ev "$provider" "$work/list" > "$work/keep"
 restore=(pg_restore --exit-on-error --no-owner --use-list "$work/keep")
 "${restore[@]}" --section=pre-data -f - "$BACKUP" |
@@ -292,10 +315,12 @@ psql -X -w -v ON_ERROR_STOP=1 --single-transaction -d "$RESTORE_DB" \
 
 ### Check before restarting
 
-1. Keep both workers off. Compare row counts and contents in every application table and check sequence positions. Use the same time zone (UTC) for timestamp comparisons. Verify all three runtime grants and row policies. `status` checks the owner configuration, not those logins, and can reconcile expired claims. Inspect the queue and audit records first.
+1. Keep both workers off. Compare row counts and contents in every application table and check sequence positions. Use the same time zone (UTC) for timestamp comparisons. Verify every runtime login's grants and row policies. `status` checks the owner configuration, not those logins, and can reconcile expired claims. Inspect the queue and audit records first.
 2. Reconcile accepted writes, revocations, billing receipts and deletions since the backup. Keep admission and workers off if anything is uncertain. Never replay an old queue blindly. Roll back code and schema together by restoring the pre-upgrade backup into another fresh database with its matching revision and secrets, not by editing version numbers.
 3. Run `status` in isolation. Start only the chosen copy. In a disposable rehearsal, stop the worker after one completed task, queue a second task, then stop the API and billing before the backup. Verify the first receipt and saved conversation survive, the queued task runs once, and another restart produces no new sends or reservations.
 
-To delete a rehearsal workspace, shut all roles down cleanly. Confirm the workspace ID and exact name independently. Set `CARBON_ERASE_WORKSPACE` and `CARBON_ERASE_CONFIRM` for `node split.mjs erase` only. Verify the workspace, jobs, proofs, scoped keys and usage are gone. Hashed billing delivery IDs remain to reject replays. Account identities, personal provider connections and backups are separate; destroy the disposable database, residual homes, backups and keys at the end of the drill. For a suspected secret leak isolate the installation, revoke affected keys and rebuild the rehearsal with fresh secrets. There is no in-place rekey.
+To delete a non-Boat rehearsal workspace, shut all roles down cleanly. Confirm the workspace ID and exact name independently. Set `CARBON_ERASE_WORKSPACE` and `CARBON_ERASE_CONFIRM` for `node split.mjs erase` only. Verify the workspace, jobs, proofs, scoped keys and usage are gone. Hashed billing delivery IDs remain to reject replays. Account identities, personal provider connections and backups are separate; destroy the disposable database, residual homes, backups and keys at the end of the drill.
+
+For hosted v7 see [account removal](HOSTED-ACCOUNT-REMOVAL.md) and [offline rotation](SPLIT-ROTATION.md). Identity rotation revokes sessions. Encryption rotation requires a pre-compute database. For unsupported secrets or a suspected compromise, isolate the installation, revoke affected keys at their issuers and rebuild with fresh secrets. Never edit the manifest to bypass a refusal.
 
 **Before production:** provision and audit real infrastructure, transport security and independent monitoring. The basic rehearsal still shares a proof secret; use the isolated profile to test role boundaries. Verify a production mail transport, checkout and live-only product binding, provider inventory reconciliation, secure rekey and recovery drills. Move the remaining compute routes behind the queue and test each workflow. Require separate explicit approval before deployment, billing activation or any paid provider test.

@@ -133,6 +133,11 @@ test("bounded uploads and responses include chunked bodies, early closes and upg
     res.end("!");
   });
   const body = Buffer.alloc(1024 * 1024 + 1);
+  const early = await get("/", {
+    method: "POST", headers: { "content-length": String(body.length), connection: "keep-alive" },
+  });
+  assert.equal(early.status, 413);
+  assert.equal(early.headers.connection, "close");
   assert.equal((await get("/", { method: "POST", body })).status, 413);
   assert.equal((await get("/", { method: "POST", headers: { "transfer-encoding": "chunked" }, body })).status, 413);
   assert.equal((await get("/", { headers: { "content-length": "1" }, body: "x" })).status, 400);

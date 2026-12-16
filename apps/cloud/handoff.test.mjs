@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,7 +32,7 @@ async function serve(t, home) {
 }
 
 test("two real Carbon servers continue a task both ways without changing a dirty local checkout", async t => {
-  const root = await mkdtemp(join(tmpdir(), "handoff-"));
+  const root = await mkdtemp(join(await realpath(tmpdir()), "handoff-"));
   const local = join(root, "local");
   const vm = join(root, "machine");
   const source = join(local, "project");
@@ -85,7 +85,7 @@ test("two real Carbon servers continue a task both ways without changing a dirty
 });
 
 test("a managed install can be confirmed after losing its reply without replaying worktree setup", async t => {
-  const home = await mkdtemp(join(tmpdir(), "cloud-install-"));
+  const home = await mkdtemp(join(await realpath(tmpdir()), "cloud-install-"));
   const cwd = join(home, "project");
   await mkdir(cwd);
   const git = (...args) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();

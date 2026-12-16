@@ -88,7 +88,13 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     if (!remove && m.state === "running" && kind !== "halted") await activity?.beforeDisconnect(m);
     driver.forget?.(m.id);
     if (jobEnabled) await work.interrupt(m).catch(() => console.error("Could not interrupt job before stopping machine", m.id));
-    const expired = m.provider || m.state === "starting" || m.state === "deleting" ? await driver.stop(m, remove) : null;
+    async function remember(provider) {
+      await workerGuard?.();
+      const saved = await run(`UPDATE machines SET provider=? WHERE id=? AND state='deleting'
+        AND (provider IS NULL OR provider=?)`, provider, m.id, provider);
+      requireThat(saved.changes === 1, "Cannot record interrupted allocation.", 409);
+    }
+    const expired = m.provider || m.state === "starting" || m.state === "deleting" ? await driver.stop(m, remove, remember) : null;
     await atomic(async () => {
       await workerGuard?.();
       await lease.release(m, reason, remove, expired);
@@ -158,8 +164,9 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
   async function provision(m, repo, api) {
     const save = async provider => {
       await workerGuard?.();
+      const saved = await run("UPDATE machines SET provider=? WHERE id=?", provider, m.id);
+      requireThat(saved.changes === 1, "Cannot save machine allocation.", 503);
       m.provider = provider;
-      await run("UPDATE machines SET provider=? WHERE id=?", provider, m.id);
     };
     if (m.config) m.config.checkpoint = checkpoint(m, api);
     const launch = async () => {

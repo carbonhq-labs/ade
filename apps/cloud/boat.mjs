@@ -19,6 +19,7 @@ import { inspect } from "./inspection.mjs";
 import { crewReader } from "./crewReader.mjs";
 import { screen } from "./screens.mjs";
 import { portRelay } from "./portRelay.mjs";
+import { hostedAllocation } from "./boatInventory.mjs";
 
 export { checkout };
 
@@ -105,7 +106,7 @@ function processId(pid) {
   return String(pid);
 }
 
-export async function privateTaskDriver(guard, { boat = runBoat, forward = fetch, openTunnel = tunnel, api, github = fetch } = {}, delivery = false) {
+export async function privateTaskDriver(guard, { boat = runBoat, forward = fetch, openTunnel = tunnel, api, github = fetch } = {}, config) {
   const fenced = fn => async (...args) => {
     await guard();
     return fn(...args);
@@ -113,9 +114,9 @@ export async function privateTaskDriver(guard, { boat = runBoat, forward = fetch
   const command = fenced(boat);
   const { sizes } = await availableFleet(command);
   const { start, stop, reconnect, connected, providerInfo, renew, forget, pulse, taskSignals, chat, close, changes, testTask, previewPort } =
-    boatDriver(fenced(forward), command, fenced(openTunnel), api);
+    boatDriver(fenced(forward), command, fenced(openTunnel), api, hostedAllocation(command, config));
   return { start, stop, reconnect, connected, providerInfo, renew, forget, pulse, taskSignals, chat, close,
-    ...delivery && { changes, testTask, previewPort },
+    ...config.delivery && { changes, testTask, previewPort },
     github: fenced(async (url, init) => {
       requireThat(new URL(url).origin === "https://api.github.com" && init.method === "GET" && init.redirect === "error",
         "Private GitHub access is read-only.", 403);
@@ -124,7 +125,7 @@ export async function privateTaskDriver(guard, { boat = runBoat, forward = fetch
     sizes, requiresModel: true, requiresVerifiedLease: true, setup: true, reviewCheckout: true, savedSnapshots: false };
 }
 
-export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = carbon) {
+export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = carbon, allocation) {
   const connections = new Map();
   const ports = portRelay(openTunnel, availablePort);
   function taskVM(m) {
@@ -203,7 +204,8 @@ export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = c
     if (!vm) {
       const out = await boat("new", "--type", m.size, "--ttl", ttl, "--visibility", "private",
         ...(config?.restore ? ["--from", config.snapshot] : []),
-        "--no-monitoring", "--no-env", "--label", "carbon_cloud=" + m.id, "--json").catch(preflightFailed);
+        "--no-monitoring", "--no-env", "--label", "carbon_cloud=" + m.id,
+        ...allocation ? ["--label", allocation.label(m.id)] : [], "--json").catch(preflightFailed);
       vm = out.split("\n").map(line => JSON.parse(line)).find(event => event.event === "ready")?.id;
       requireThat(/^bx_[\w]+$/.test(vm), "Boat did not return a machine.", 502);
       await save(vm);
@@ -270,10 +272,11 @@ print(json.dumps([int(p) for p in sys.argv[1:] if missing(p)]))`;
     } catch {}
     return { state: "unknown" };
   }
-  async function stop(m, remove) {
+  async function stop(m, remove, remember) {
     disconnect(m.id);
     if (remove) {
-      if (m.provider) await boat("delete", machineId(m), "--yes");
+      if (allocation) await allocation.remove(m.id, m.provider, remember);
+      else if (m.provider) await boat("delete", machineId(m), "--yes");
       else await boat("delete", "--label", "carbon_cloud=" + m.id, "--yes");
     } else {
       const before = await providerInfo(m);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +15,7 @@ const browser = { op: "browser", port: 3000, path: "/" };
 const python = execFileSync("python3", ["-I", "-c", "import sys;print(sys.executable)"], { encoding: "utf8" }).trim();
 
 function guest(t) {
-  const dir = mkdtempSync(join(tmpdir(), "carbon-screen-"));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "carbon-screen-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const tool = (name, script) => writeFileSync(join(dir, name),
     `#!${python}\nimport base64,os,sys\nfrom pathlib import Path\nimage=base64.b64decode("${png}")\n${script}`, { mode: 0o700 });

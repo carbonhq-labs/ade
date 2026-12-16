@@ -1,0 +1,66 @@
+import { createHmac } from "node:crypto";
+import { now, requireThat } from "./plans.mjs";
+
+const machineId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+
+function page({ sandboxes, pageInfo }) {
+  requireThat(Array.isArray(sandboxes) && pageInfo?.hasMore === false && pageInfo.nextCursor === null &&
+    Number.isSafeInteger(pageInfo.limit) && pageInfo.limit > 0 && sandboxes.length <= pageInfo.limit,
+  "Incomplete Boat inventory.", 503);
+  const seen = new Set();
+  for (const { id, labels, state } of sandboxes) {
+    requireThat(typeof id === "string" && /^bx_\w+$/.test(id) && !seen.has(id) &&
+      typeof state === "string" && state && (labels === undefined ||
+        (labels && typeof labels === "object" && !Array.isArray(labels) &&
+          (labels.carbon_cloud === undefined || (typeof labels.carbon_cloud === "string" && machineId.test(labels.carbon_cloud))))),
+    "Invalid Boat inventory.", 503);
+    seen.add(id);
+  }
+  return sandboxes;
+}
+
+export function inventory(deployment, data, capturedAt) {
+  requireThat(typeof deployment === "string" && /^[a-z0-9][a-z0-9-]{2,44}$/.test(deployment), "Missing deployment.");
+  const items = page(data).map(({ id, labels, state }) => ({
+    id, machine: labels?.carbon_cloud ?? null,
+    state: ["ready", "idle", "running"].includes(state) ? "running" :
+      ["archived", "stopped"].includes(state) ? "stopped" : "unknown",
+  }));
+  return { deployment, complete: true, capturedAt, items };
+}
+
+export function hostedAllocation(boat, { deployment, workerSecret }) {
+  const proof = id => createHmac("sha256", workerSecret).update(JSON.stringify(["carbon/boat-allocation/v1", deployment, id])).digest("hex");
+  const fleet = async () => page(JSON.parse(await boat("list", "--all", "--json")));
+  return {
+    label: id => "carbon_allocation=" + proof(id),
+    async remove(id, provider, remember) {
+      requireThat(machineId.test(id) && (provider == null || /^bx_\w+$/.test(provider)), "Invalid machine identity.", 409);
+      const matches = vm => vm.id === provider || vm.labels?.carbon_cloud === id;
+      const rows = provider ? (await fleet()).filter(matches) :
+        page(JSON.parse(await boat("list", "--label", `carbon_cloud=${id}`, "--json")));
+      if (!rows.length) return;
+      const [row] = rows;
+      requireThat(rows.length === 1 && row.access === "owner" && row.labels?.carbon_cloud === id &&
+        (provider ? row.id === provider : row.labels.carbon_allocation === proof(id)), "Cannot verify the interrupted allocation.", 409);
+      if (!provider) await remember(row.id);
+      await boat("delete", row.id, "--yes");
+      requireThat(!(await fleet()).some(vm => vm.id === row.id || vm.labels?.carbon_cloud === id), "Boat cleanup still pending.", 503);
+    },
+  };
+}
+
+if (import.meta.main) {
+  try {
+    const capturedAt = now();
+    let input = "";
+    for await (const chunk of process.stdin.setEncoding("utf8")) {
+      input += chunk;
+      requireThat(input.length <= 4 * 1024 * 1024, "Inventory too large.");
+    }
+    console.log(JSON.stringify(inventory(process.env.CARBON_SPLIT_NAME, JSON.parse(input), capturedAt)));
+  } catch {
+    console.error("Unable to verify a complete Boat inventory.");
+    process.exitCode = 1;
+  }
+}

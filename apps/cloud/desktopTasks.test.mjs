@@ -68,7 +68,7 @@ test("a desktop session dispatches private work, recovers receipts and loses acc
       for (let i = 0; i < 30; i++) {
         await worker.maintain();
         const chat = await read();
-        if (chat.messages.filter(m => m.role === "assistant").length === count) return chat.messages;
+        if (!chat.working && chat.messages.filter(m => m.role === "assistant").length === count) return chat.messages;
         await wait(100);
       }
       assert.fail("Guest transcript did not arrive");

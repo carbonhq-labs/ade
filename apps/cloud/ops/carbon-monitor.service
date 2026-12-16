@@ -1,5 +1,5 @@
 [Unit]
-Description=Read the Carbon fleet and inventory without claiming work
+Description=Check the Carbon fleet and deliver a count-only heartbeat
 After=network-online.target
 
 [Service]
@@ -9,7 +9,8 @@ WorkingDirectory=/opt/carbon/apps/cloud
 Environment=PATH=/opt/carbon/bin:/usr/bin:/bin
 EnvironmentFile=/etc/carbon/hosted.env
 EnvironmentFile=/etc/carbon/roles/monitor.env
-ExecStart=/usr/bin/env node split.mjs monitor
+EnvironmentFile=/etc/carbon/roles/monitor-alerts.env
+ExecStart=/usr/bin/env node monitorAlerts.mjs --log-queue
 TimeoutStartSec=25s
 UMask=0077
 NoNewPrivileges=yes

@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { boatDriver } from "./boat.mjs";
+import { guestPath } from "./boatGuestFixture.mjs";
+import { runStep } from "./boatSetupGuest.mjs";
 import { proxy } from "./proxy.mjs";
 import { checkGateway, probeServer } from "./runtime.mjs";
 import { now, secret } from "./store.mjs";
@@ -18,8 +20,10 @@ function recipe(repo, initialize = "", refresh = "") {
     startup: [], lazy: false, commands: [] };
 }
 
-function fixture(t) {
-  const dir = mkdtempSync(join(tmpdir(), "boat-setup-"));
+function fixture(t, arch) {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "boat-setup-"));
+  const PATH = guestPath(dir, arch);
+  const mac = process.platform === "darwin";
   const image = join(dir, "snapshot");
   const processes = new Map();
   const tunnels = new Set();
@@ -85,8 +89,10 @@ function fixture(t) {
       return JSON.stringify({ event: "ready", id: "bx_" + count });
     }
     const HOME = state.home;
-    const env = { HOME, PATH: process.env.PATH };
-    const guest = arg => arg.replaceAll("/tmp/", HOME + "/tmp/").replace("/home/user/", HOME + "/");
+    const env = { HOME, PATH };
+    const proc = mac ? join(HOME, "tmp/proc") : "/proc";
+    const guest = arg => arg.replaceAll("/tmp/", HOME + "/tmp/").replace("/home/user/", HOME + "/")
+      .replace('"/proc"', JSON.stringify(proc));
     if (op === "files") {
       assert.equal(vm, "put");
       return copyFileSync(id, guest(args[4]));
@@ -123,11 +129,24 @@ function fixture(t) {
       const child = spawn(bin, argv, { env, stdio: ["ignore", "pipe", "pipe"] });
       const status = { child, running: true, stdout: "" };
       processes.set(String(child.pid), status);
+      if (mac && args.includes(runStep) && args.at(-1)) {
+        const entry = join(proc, String(child.pid));
+        mkdirSync(entry, { recursive: true });
+        child.once("exit", () => rmSync(entry, { recursive: true, force: true }));
+        writeFileSync(join(entry, "environ"), `CARBON_BOOT=${args.at(-1)}\0`);
+      }
       child.stdout.on("data", chunk => { status.stdout += chunk; });
       child.on("close", code => Object.assign(status, { running: false, exitCode: code }));
       return JSON.stringify({ processId: child.pid });
     }
     const result = await promisify(execFile)(bin, argv, { env, timeout: 10000 });
+    if (mac && bin === "sh" && argv.at(-4) === "fresh") {
+      const cwd = join(HOME, argv.at(-3));
+      for (const key of ["core.ignorecase", "core.precomposeunicode"]) {
+        try { execFileSync("git", ["config", "--local", "--unset-all", key], { cwd, env }); }
+        catch (e) { if (e.status !== 5) throw e; }
+      }
+    }
     return args.includes("--json") ? JSON.stringify(result) : result.stdout.trim();
   }
   const driver = boatDriver(forward, boat, tunnel, { initialize: () => "session", async rpc() {} });
@@ -150,6 +169,12 @@ function fixture(t) {
   });
   return Object.assign(state, { source, start, driver, userKey, read: file => readFileSync(join(state.home, file), "utf8") });
 }
+
+test("an unsupported guest architecture is rejected before setup", async t => {
+  const f = fixture(t, "aarch64");
+  await assert.rejects(f.start([recipe("")]), /Machine architecture/);
+  assert(!existsSync(join(f.home, "project")));
+});
 
 test("bake, inspect an independent restore, and update only the repositories that moved", async t => {
   const f = fixture(t);
