@@ -1,0 +1,177 @@
+/* The home page's light look: white paper, near-black ink, one blue, the atoms' own. */
+.deck {
+  --ink: #0c0c0d;
+  --paper: #ffffff;
+  --accent: #286dff;
+  --muted: #6b6b70;
+  --faint: #a3a3a8;
+  --line: #0c0c0d1a;
+  --wash: #f4f4f2;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  /* Cards take depth from a layered shadow; borders stay for dividers and dashed placeholders. */
+  --shadow-border:
+    0px 0px 0px 1px oklch(0 0 0 / 0.06),
+    0px 1px 2px -1px oklch(0 0 0 / 0.06),
+    0px 2px 4px 0px oklch(0 0 0 / 0.04);
+  --ring-accent: 0 0 0 2px var(--accent);
+  position: fixed;
+  inset: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 56px minmax(0, 1fr) 64px;
+  color: var(--ink);
+  background: var(--paper);
+  color-scheme: light;
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.deck :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding-inline: 28px;
+}
+
+.brand { display: flex; color: var(--ink); }
+.brand svg { width: 96px; height: auto; }
+.barLabel, .count { font: 500 12px/1 var(--font-sans); color: var(--muted); }
+.count { min-width: 96px; text-align: right; font-variant-numeric: tabular-nums; }
+
+.deck[data-fullscreen] .bar { opacity: 0; transition: opacity 150ms ease-out; }
+.deck[data-fullscreen] .bar:hover, .deck[data-fullscreen] .bar:focus-within { opacity: 1; }
+
+/* The slide is sized from the stage, so the stage must never be sized from the slide. */
+.stage { position: relative; display: grid; place-items: center; min-width: 0; min-height: 0; overflow: hidden; padding: 4px 28px 8px; }
+.frame { position: relative; overflow: hidden; border-radius: 14px; box-shadow: 0 0 0 1px var(--line), 0 24px 60px -30px #0c0c0d40; }
+
+.slide {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1600px;
+  height: 900px;
+  padding: 64px 88px 72px;
+  display: flex;
+  flex-direction: column;
+  transform: scale(var(--scale));
+  transform-origin: 0 0;
+  background: var(--paper);
+  visibility: hidden;
+  opacity: 0;
+}
+/* Arrow keys drive this, so the old slide leaves at once and only the new one fades, briefly. */
+.slide[data-active] { visibility: visible; opacity: 1; transition: opacity 150ms ease-out; }
+
+.slideHead {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 40px;
+  font: 500 14px/1 var(--font-sans);
+  color: var(--muted);
+}
+.slideHead span:first-child::before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: 1px;
+}
+
+.rail { display: flex; flex: 1; gap: 6px; min-width: 0; }
+.chapter {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 70px;
+  flex-basis: 0;
+  padding: 6px 0;
+  border: 0;
+  background: none;
+  color: var(--faint);
+  text-align: left;
+  cursor: pointer;
+  transition: color 150ms ease-out;
+}
+.chapter[data-on] { color: var(--ink); }
+.ticks { display: flex; gap: 3px; }
+.ticks i { flex: 1; height: 3px; border-radius: 2px; background: var(--line); }
+.ticks i[data-done] { background: var(--ink); }
+.chapter[data-on] .ticks i[data-done] { background: var(--accent); }
+.chapterName { overflow: hidden; font: 500 11px/1 var(--font-sans); white-space: nowrap; text-overflow: ellipsis; }
+
+.controls { display: flex; gap: 6px; flex: none; }
+.control {
+  display: inline-grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--paper);
+  box-shadow: var(--shadow-border);
+  color: var(--ink);
+  cursor: pointer;
+  transition-property: scale, background-color;
+  transition-duration: 150ms;
+  transition-timing-function: ease-out;
+}
+.control svg { width: 16px; height: 16px; }
+.control:active:not(:disabled) { scale: 0.96; }
+.control:disabled { opacity: 0.35; cursor: default; }
+.controls .control:last-child { background: var(--ink); box-shadow: 0 1px 2px oklch(0 0 0 / 0.2); color: var(--paper); }
+@media (hover: hover) and (pointer: fine) {
+  .chapter:hover { color: var(--ink); }
+  .control:hover:not(:disabled) { background: var(--wash); }
+  .controls .control:last-child:hover:not(:disabled) { background: #2a2a2d; }
+}
+
+/* Fullscreen icon swap: both icons stay mounted and cross-fade. */
+.swap { position: relative; display: grid; }
+.swapIcon {
+  grid-area: 1 / 1;
+  display: grid;
+  opacity: 0;
+  scale: 0.25;
+  filter: blur(4px);
+  transition-property: opacity, filter, scale;
+  transition-duration: 300ms;
+  transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+}
+.swapIcon[data-on] { opacity: 1; scale: 1; filter: blur(0px); }
+
+@media (prefers-reduced-motion: reduce) {
+  .control:active:not(:disabled) { scale: none; }
+  .swapIcon { scale: 1; filter: none; }
+}
+
+@media (max-width: 760px) {
+  .barLabel, .chapterName { display: none; }
+  .stage { padding-inline: 10px; }
+}
+
+/* Print: every slide on its own 16:9 page, full size. */
+@media print {
+  @page { size: 1600px 900px; margin: 0; }
+  :global(html), :global(body) { background: white !important; }
+  .deck { position: static; display: block; }
+  .bar { display: none; }
+  .stage { display: block; padding: 0; }
+  .frame { width: auto !important; height: auto !important; overflow: visible; border-radius: 0; box-shadow: none; }
+  .slide {
+    position: relative;
+    transform: none;
+    visibility: visible;
+    opacity: 1;
+    transition: none;
+    break-after: page;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}
