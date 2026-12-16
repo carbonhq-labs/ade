@@ -5,7 +5,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { initialize, chat, control, pulse, taskSignals } from "./carbon.mjs";
 
-export async function local(agent = new URL("fixture-agent.mjs", import.meta.url)) {
+export async function local(agent = new URL("fixture-agent.mjs", import.meta.url), prepare) {
   const root = await mkdtemp("/tmp/carbon-cloud-");
   const live = new Map();
   const binary = fileURLToPath(new URL("../desktop/src-tauri/target/debug/carbon-serve", import.meta.url));
@@ -33,6 +33,7 @@ export async function local(agent = new URL("fixture-agent.mjs", import.meta.url
       const home = root + "/" + m.id;
       const path = home + "/project";
       await mkdir(path, { recursive: true });
+      if (!m.session) await prepare?.(m, path);
       for (const file of m.session ? [] : m.config?.files ?? []) {
         const target = path + "/" + file.path;
         await mkdir(target.slice(0, target.lastIndexOf("/")), { recursive: true });

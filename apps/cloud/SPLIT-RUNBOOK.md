@@ -179,6 +179,26 @@ To rehearse locally, build `carbon-serve` and use a disposable Postgres socket a
 
 `schedule_events` and `review_rounds` retain the workflow history. A worker-generated dispatch identifies the exact run attempt or review round. `dispatch_audit` tracks claim delivery, not model success. A queued launch can wait for capacity; the claim deadline still applies. Existing Atom work and commands can proceed without a free machine slot. Check run history for the final outcome. On takeover, reconcile interrupted sends and review passes without repeating an ambiguous external action.
 
+## End-to-end delivery rehearsal
+
+Run both paths from `apps/cloud` on a disposable machine with Node 24, Git, Python 3, Rust, pnpm and a local PostgreSQL cluster. Use the Unix socket directory of a **test** cluster where your login can create databases and roles. Keep real provider credentials out of the environment. The fixtures start their own loopback listeners and remove their databases, roles and checkouts. They do not use an existing deployment.
+
+```sh
+unset BOAT_API_KEY
+export CARBON_TEST_PG_SOCKET=/absolute/path/to/test-socket-directory
+pnpm run build:serve
+node --test --test-name-pattern='(private|hosted) delivery:' deliveryRehearsal.test.mjs queuedWorkflows.test.mjs
+```
+
+Expect **two passed, zero skipped**. An unset socket runs the private path on SQLite and skips hosted validation. A skip is not a hosted pass.
+
+1. **Private machine service.** A teammate files a workspace issue. The owner copies its number, title and instructions into a private task. A scripted agent edits a local Git clone through `carbon-serve` and runs the singular-label test. The authenticated HTTP preview shows the bug: `2 item`. The owner approves the exact diff and opts into follow-up. The GitHub App client opens one fixture PR. The simulated check runs a second assertion against the published Git tree and fails on the plural.
+2. **Recovery.** Deliver the same signed failure twice. Restart the machine service and guest after the fix turn, before retesting or pushing. A fresh delivery ID for the same failure wakes the saved work. Expect one repair prompt, one follow-up test, two commits on the same branch, one PR and no merge. The stable preview URL needs a new sign-in and now returns `2 items`. Revoking GitHub write access blocks the next review reply.
+3. **Handoff.** The owner records the PR, head and preview on the issue and shares the test report, task, project and preview. A teammate with no provider connections continues the same conversation and verifies the fix without a new checkout. This does not transfer publishing rights. The task still uses the creator's model account. Removing project access blocks chat, the artifact and the existing preview cookie. After the owner stops the task, the two reservations must not overlap or retain unused time.
+4. **Hosted v6, separate database.** The owner completes verified signup, checkout and project setup. Submit the same task twice, restart the worker before dispatch, then restart again after saving the answer. Expect one job, one launch, one reservation and a readable test result. Both direct and queued requests for issue creation, publication, previews and sharing must fail. The issue text here is supplied in the prompt, not synced from the private service.
+
+This tests HTTP, session and permission checks, real local Git trees, Node assertions and guest processes. GitHub, the model, provider networking, Boat, mail and billing are fixtures. The private restart is orderly, not uninterrupted execution or a power-loss test. **The full journey is not available on the split worker.** Do not bridge the databases, forward a personal write token or route hosted traffic to the private service. Before launch, add and verify separately authorized publication, preview and team access on the split path. Live drills require separate approval.
+
 ## Read-only fleet check (isolated Postgres v4)
 
 Use `node split.mjs monitor` from an independent runner, not `status`: `status` can reconcile the very claim you want to inspect. The monitor takes a read-only, repeatable-read snapshot using database time. It never claims work, extends leases, changes usage or contacts Boat.
