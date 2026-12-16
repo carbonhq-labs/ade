@@ -65,7 +65,8 @@ function Results({ query, onPick, hasTracker }: { query: string; onPick: PickRes
   const { w, overview } = useCloudAccount();
   const results = useVisibleTabs().flatMap(page => {
     const rows: string[] = page.id === "cloudAccount" && !overview ? ["Sign in"] : page.rows.filter(row =>
-      (row !== "Issue tracker" || hasTracker) && (row !== "Browser" || chromium)
+      (row !== "Issue tracker" || hasTracker) && (row !== "Browser" || chromium) &&
+      !(page.id === "cloudAccount" && (overview?.sandbox || overview?.hosted) && (row === "Password" || row === "Sessions"))
     );
     if (page.id === "workspace") {
       if (overview?.apiAccess && !overview.preview) rows.push("API keys");

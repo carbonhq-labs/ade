@@ -28,13 +28,14 @@ export function projectConfig(store, secret) {
     cipher.setAuthTag(tag);
     return JSON.parse(Buffer.concat([cipher.update(body), cipher.final()]).toString());
   }
-  async function save(project, member, config) {
+  async function save(project, member, config, insertOnly = false) {
     const nonce = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", key, nonce);
     cipher.setAAD(Buffer.from(JSON.stringify([project, member])));
     const body = Buffer.concat([cipher.update(JSON.stringify(config)), cipher.final()]);
     const data = JSON.stringify([nonce, cipher.getAuthTag(), body].map(s => s.toString("base64")));
-    await store.run("INSERT INTO project_config VALUES(?,?,?) ON CONFLICT(project,member) DO UPDATE SET data=excluded.data", project, member, data);
+    const conflict = insertOnly ? "" : " ON CONFLICT(project,member) DO UPDATE SET data=excluded.data";
+    await store.run("INSERT INTO project_config VALUES(?,?,?)" + conflict, project, member, data);
   }
   async function dispatch(w, uid, data) {
     const id = field(data.project, "project");

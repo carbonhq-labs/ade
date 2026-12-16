@@ -312,7 +312,7 @@ export function Conversation({ m, workspace, overview, close, access, full }: {
   const composer = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const id = m.id;
-  const isolated = overview.sandbox && overview.privateTasks;
+  const isolated = overview.privateTasks;
   const liveControls = !!overview.lifecycle && overview.compute !== false && m.state === "running";
   const owner = m.creator === overview.user.id;
   const working = liveControls && chat?.working;

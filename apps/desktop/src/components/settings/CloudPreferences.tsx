@@ -19,13 +19,14 @@ export function AccountSettings() {
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const user = overview?.user;
+  const onboarding = !!(overview?.hosted || overview?.sandbox);
   useEffect(() => {
     let current = true;
-    if (user && !overview?.sandbox) request<Account>("accountDetails", {}).then(data => {
+    if (user && !onboarding) request<Account>("accountDetails", {}).then(data => {
       if (current) setAccount(data);
     }).catch(e => { if (current) setStatus(e.message); });
     return () => { current = false; };
-  }, [user?.id, overview?.sandbox]);
+  }, [user?.id, onboarding]);
   if (!user) return managedCloud ? <div data-setting="Sign in"><SignIn /></div> : null;
   async function update(path: string, form?: HTMLFormElement, revoke?: string) {
     setBusy(true);
@@ -43,7 +44,7 @@ export function AccountSettings() {
   return <fieldset disabled={busy} className="settings-section min-w-0 text-ui">
     <h2>Profile</h2>
     <div className="settings-card settings-rows">
-      {overview.sandbox ? <div data-setting="Display name" className="flex items-center justify-between gap-2"><span>Display name</span>
+      {onboarding ? <div data-setting="Display name" className="flex items-center justify-between gap-2"><span>Display name</span>
         <span className="truncate text-muted-foreground">{user.name}</span></div>
         : <form className="flex items-center gap-2" data-setting="Display name" onSubmit={e => { e.preventDefault(); void update("update-user", e.currentTarget); }}>
         <label className="mr-auto" htmlFor="account-name">Display name</label>
@@ -55,7 +56,7 @@ export function AccountSettings() {
         <Button variant="outline" size="sm" onClick={() => update("logout")}>Log out</Button></div>
     </div>
     <div data-setting="Plans and workspaces" className="mt-5">
-      {overview.sandbox ? <WorkspaceSetup /> : <><Button variant="outline" size="sm" aria-expanded={showPlans} onClick={() => setShowPlans(!showPlans)}>
+      {onboarding ? <WorkspaceSetup key={user.id} /> : <><Button variant="outline" size="sm" aria-expanded={showPlans} onClick={() => setShowPlans(!showPlans)}>
         Plans and workspaces
       </Button>
       {showPlans && <div className="mt-4"><WorkspaceSetup /></div>}</>}

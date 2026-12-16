@@ -6,6 +6,7 @@ import { SelectField } from "@/components/ui/select-field";
 import { readLocalStorage } from "@/hooks/useLocalStorage";
 import { sizeAllowed } from "@/lib/taskOptions";
 import { loadOverview, openCloudTask, request, type Machine, type Overview, type Workspace } from "@/lib/workspaceCloud";
+import { PrivateProjectSetup } from "./PrivateProjectSetup";
 
 type Pending = { requestId: string; project: string };
 type Receipt = { requestId: string; action: "create" | "reply"; state: "queued" | "claimed" | "failed" | "expired" | "succeeded";
@@ -13,20 +14,26 @@ type Receipt = { requestId: string; action: "create" | "reply"; state: "queued" 
 const storage = (overview: Overview, workspace: string, id?: string) =>
   `carbon.dispatch.${import.meta.env.VITE_CARBON_CLOUD_URL}.${overview.user.id}.${workspace}.${id ?? "new"}`;
 
-export function NewWorkerTask({ w, overview }: { w: Workspace; overview: Overview }) {
+export function NewWorkerTask({ w, overview, setupOnly }: { w: Workspace; overview: Overview; setupOnly?: boolean }) {
   const [open, setOpen] = useState(false);
   useEffect(() => openCloudTask.subscribe(() => setOpen(false)), []);
   const pending = readLocalStorage<Pending | null>(storage(overview, w.id), null);
+  const setup = overview.hosted && (setupOnly || !pending) && !w.projects.some(p => !p.archived);
+  const available = overview.hosted?.setup && w.owner && w.plan;
+  if (setupOnly && !setup) return null;
   return <Dialog open={open} onOpenChange={setOpen}>
-    <Button variant="ghost" size="sm" className="justify-start rounded-full" onClick={() => setOpen(true)}>
-      <Plus />{pending ? "Check task delivery" : "New private task"}
-    </Button>
-    <DialogContent className="grid gap-4 text-ui">
-      <div className="grid gap-1">
-        <DialogTitle>New private task</DialogTitle>
-        <DialogDescription>{w.name} · Sandbox worker. Test agent only, no real charges.</DialogDescription>
+    {setupOnly ? <Button onClick={() => setOpen(true)}>Set up private project</Button> :
+      <Button variant="ghost" size="sm" className="justify-start rounded-full" onClick={() => setOpen(true)}>
+        <Plus />{pending ? "Check task delivery" : "New private task"}
+      </Button>}
+    <DialogContent className="grid max-h-[90dvh] w-[94vw] gap-4 overflow-y-auto text-ui motion-reduce:animate-none">
+      <div className="grid gap-1 pr-6 wrap-anywhere">
+        <DialogTitle>{setup ? "Set up private project" : "New private task"}</DialogTitle>
+        <DialogDescription>{w.name} · {overview.hosted ? overview.user.email ?? overview.user.name : "Sandbox worker. Test agent only, no real charges."}</DialogDescription>
       </div>
-      <WorkerComposer workspace={w.id} overview={overview} />
+      {setup ? available ? open && <PrivateProjectSetup workspace={w.id} overview={overview} /> :
+        <p>{w.owner ? "Private project setup is unavailable." : "Ask the workspace owner to set up a private project."}</p>
+        : <WorkerComposer workspace={w.id} overview={overview} />}
     </DialogContent>
   </Dialog>;
 }
@@ -40,7 +47,7 @@ export function WorkerComposer({ overview, workspace, machine, disabled, working
   const sizes = overview.sizes.filter(s => w && sizeAllowed(w, s));
   const [pending, setPending] = useState(() => readLocalStorage<Pending | null>(key, null));
   const [selected, setSelected] = useState("");
-  const [sizeId, setSize] = useState("small");
+  const [sizeId, setSize] = useState(sizes[0]?.id ?? "");
   const [prompt, setPrompt] = useState("");
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -49,6 +56,7 @@ export function WorkerComposer({ overview, workspace, machine, disabled, working
   const sending = useRef(false);
   const project = projects.find(p => p.id === (machine?.project ?? (selected || projects[0]?.id)));
   const size = sizes.find(s => s.id === (machine?.size ?? sizeId));
+  const hosted = !!overview.hosted;
   const action = machine ? "reply" : "create";
 
   function clear(item: Pending) {
@@ -67,7 +75,7 @@ export function WorkerComposer({ overview, workspace, machine, disabled, working
         setError("");
         if (r.state === "queued" || r.state === "claimed") {
           setStatus(r.workerOnline === false ? "Worker offline. You can close this view and check delivery later." :
-            r.state === "queued" ? "Queued for the private worker…" : "Delivering to the test agent…");
+            r.state === "queued" ? "Queued for the private worker…" : hosted ? "Delivering to Claude Code…" : "Delivering to the test agent…");
           timer = window.setTimeout(check, r.workerOnline === false ? 5000 : 1500);
           return;
         }
@@ -94,7 +102,7 @@ export function WorkerComposer({ overview, workspace, machine, disabled, working
     };
     void check();
     return () => { live = false; clearTimeout(timer); };
-  }, [pending, checking, submitting, action, key, workspace, machine?.id, overview.user.id]);
+  }, [pending, checking, submitting, action, key, workspace, machine?.id, overview.user.id, hosted]);
 
   async function send(queue: boolean) {
     if (pending || sending.current || disabled || !project || !size || !prompt.trim()) return;
@@ -128,8 +136,11 @@ export function WorkerComposer({ overview, workspace, machine, disabled, working
     } finally { sending.current = false; setSubmitting(false); }
   }
 
+  const plan = hosted && overview.plans.find(p => p.id === w?.plan);
   const blocked = machine && machine.state !== "running" ? `Machine ${machine.state}.` :
-    !project || !overview.versions.anthropic ? "Waiting for a sandbox project and test connection." :
+    !project || !overview.versions.anthropic || (hosted && !overview.versions.github) ? hosted
+      ? "Check your private project and connections in My account." : "Waiting for a sandbox project and test connection." :
+    hosted && (!plan || !size) ? "No machine is available for this plan." :
     disabled ? "Waiting for the worker to update this conversation…" : "";
   return <div className="grid gap-3">
     {status && <p role="status" className="text-muted-foreground">{status}</p>}
@@ -145,6 +156,10 @@ export function WorkerComposer({ overview, workspace, machine, disabled, working
           <SelectField label="Machine size" value={sizeId} onChange={setSize}
             options={sizes.map(s => ({ value: s.id, label: `${s.cpu} CPU / ${s.ram} GB · ${s.weight}×` }))} />
         </div>}
+        {plan && size && <p className="text-xs text-pretty wrap-anywhere text-muted-foreground">
+          Private Boat machine · Each minute uses {size.weight} {size.weight === 1 ? "minute" : "minutes"} from {w?.name}’s {plan.name} allowance.
+          {" "}Anthropic bills model usage separately to the account behind your API key.
+        </p>}
         <div className="grid gap-2 rounded-2xl border border-border bg-card p-3 shadow-sm">
           <textarea aria-label={machine ? "Message" : "Task"} rows={3} autoFocus required maxLength={16000} value={prompt}
             placeholder={machine ? "Send a message" : "Describe the task…"} className="min-w-0 resize-none px-1 outline-none"

@@ -33,7 +33,8 @@ export default function SignIn({ next, skip }: { next?: () => void; skip?: () =>
 function Auth({ catalog, run, done, clear }: { catalog: Catalog; run: Run; done: () => Promise<void>; clear: () => void }) {
   const [signup, setSignup] = useState(false);
   const [exchange, setExchange] = useState<(code: string) => Promise<void>>();
-  if (signup && catalog.sandbox?.enrollment) {
+  const onboarding = catalog.hosted ?? catalog.sandbox;
+  if (signup && onboarding?.enrollment) {
     return <VerifyAccount run={run} done={done} clear={clear} back={() => setSignup(false)} />;
   }
   return <form className="mx-auto grid max-w-xs gap-3 py-5" onSubmit={event => {
@@ -59,7 +60,7 @@ function Auth({ catalog, run, done, clear }: { catalog: Catalog; run: Run; done:
       <Input required name="email" type="email" aria-label="Email" placeholder="Email" autoComplete="email" />
       <Input required minLength={8} name="password" type="password" aria-label="Password" placeholder="Password" autoComplete={signup ? "new-password" : "current-password"} />
       <Button>{signup ? "Create account" : "Sign in"}</Button>
-      {(!catalog.sandbox || catalog.sandbox.enrollment) &&
+      {(!onboarding || onboarding.enrollment) &&
         <Button type="button" variant="ghost" onClick={() => { clear(); setSignup(!signup); }}>{signup ? "Use an existing account" : "Create an account"}</Button>}
     </>}
   </form>;

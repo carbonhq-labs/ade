@@ -9,7 +9,7 @@ From `apps/cloud`, with Node 24, the workspace dependencies and Rust installed:
 ```sh
 unset BOAT_API_KEY POLAR_ACCESS_TOKEN POLAR_WEBHOOK_SECRET PREVIEW_CODE DATABASE_URL
 pnpm run build:serve
-node --test split*.test.mjs dispatchQueue.test.mjs desktopTasks.test.mjs privateBoat.test.mjs
+node --test split*.test.mjs dispatchQueue.test.mjs desktopTasks.test.mjs privateBoat.test.mjs boatBilling.test.mjs hostedOnboarding.test.mjs
 ```
 
 For Postgres, repeat with `CARBON_TEST_PG_SOCKET` set to the absolute socket directory of a **disposable local cluster**. The suite needs permission to create and drop databases and login roles, local socket authentication for those test identities, and matching `pg_dump` and `pg_restore` clients. Never enable trust authentication on a shared server. Without the variable the tests use SQLite and skip the Postgres role drill.
@@ -122,12 +122,12 @@ Monitor overdue rows in `split_billing_retries`, proofs older than 12 hours, bil
 
 ## Private Boat worker
 
-**Worker preparation only.** The `boat` profile has no public API, checkout, webhook or entitlement issuer. It does not turn a sandbox subscription into paid compute. Do not deploy it, run the provider worker or provision paid resources without separate approval.
+**Off by default.** The worker-only `boat` profile (v4) has no API or entitlement issuer. [Hosted onboarding](#hosted-onboarding) requires a new v5 database. Neither accepts sandbox payments. Deployment, live billing and paid compute each need separate approval.
 
 ### Offline verification
 
 1. Use a fresh Postgres database and service account. Never restore or upgrade a rehearsal, preview or collaboration database into this profile. Use the same restricted login names and grants as isolated Postgres, with a distinct deployment name. Keep the API and billing logins inaccessible to the worker. Generate fresh secrets and an independent Ed25519 key pair. Keep its private half outside the deployment.
-2. Set `CARBON_SPLIT_PROFILE=boat`, `CARBON_SPLIT_NAME`, `CARBON_SPLIT_URL` to the intended HTTPS origin (no path or trailing slash), and `CARBON_SPLIT_DATABASE_URL` for each role. Pin the base64 DER SPKI key in `CARBON_BOAT_PROOF_PUBLIC_KEY` and three distinct product UUIDs in `CARBON_BOAT_PLUS_PRODUCT`, `CARBON_BOAT_PRO_PRODUCT`, `CARBON_BOAT_MAX_PRODUCT`. UUID syntax does not prove a product is live. A future issuer must verify the live account, product, subscription, price and currency before signing.
+2. Set `CARBON_SPLIT_PROFILE=boat`, `CARBON_SPLIT_NAME`, `CARBON_SPLIT_URL` to the intended HTTPS origin (no path or trailing slash), and `CARBON_SPLIT_DATABASE_URL` for each role. Pin the base64 DER SPKI key in `CARBON_BOAT_PROOF_PUBLIC_KEY` and three distinct product UUIDs in `CARBON_BOAT_PLUS_PRODUCT`, `CARBON_BOAT_PRO_PRODUCT`, `CARBON_BOAT_MAX_PRODUCT`. UUID syntax alone does not prove a product is live.
 3. On the **empty** database the offline owner runs `node split.mjs migrate` with the same four secret types as the isolated owner. This creates `split-boat`, not `split-isolated`. The owner commands `status` and `grant-monitor` and the separate `monitor` login follow the same rules as isolated Postgres. Never copy credentials across profiles.
 4. Supply only the restricted worker URL and the dispatch, worker and encryption secrets in addition to the pinned public settings. Do not supply identity, signing, mail, Polar, preview, sandbox or `BOAT_API_KEY` credentials. Run `node split.mjs boat-check`. It verifies configuration, schema, login, permissions and row policies without claiming a lease, touching the queue or calling Boat.
 
@@ -142,6 +142,26 @@ The worker checks fleet availability and owns the lease before issuing Boat comm
 Reservations and renewals end no later than the signed proof's freshness cutoff or the subscription expiry, whichever comes first. A missing, conflicting or out-of-bounds reservation blocks reattachment. Stop retains a Boat disk. **Offline `erase` is disabled for Boat**: retain the workspace and its provider IDs until a provider-aware deletion flow can verify disk removal. For an approved disposable drill, independently match the exact machine ID and label to the dedicated inventory, confirm no pending work and verify deletion with the provider before discarding the test database.
 
 `privateBoat.test.mjs` uses disposable Postgres, a test signing key, a real local `carbon-serve` with a fixture agent, and simulated Boat CLI, tunnels and model upstream. It checks the actual HTTP gateway, worker replacement, duplicate requests, revocation and stop. It does not prove live Boat, live payments or production readiness.
+
+## Hosted onboarding
+
+**Preparation only. Leave both approval variables unset.** For a local drill, use a disposable Unix socket in `CARBON_TEST_PG_SOCKET` and run `node --test hostedOnboarding.test.mjs boatBilling.test.mjs` without live credentials. The fixture provisions and removes its own database, roles and local guest. Mail, Polar, GitHub, Anthropic and Boat are simulated. The test checks the worker's setup inputs; it does not clone a real repository or run its install command.
+
+For a separately approved deployment use the Boat settings above, with a fresh deployment name, database, secrets and signing pair. Pin `CARBON_BOAT_POLAR_ORGANIZATION` to the same dedicated organization UUID on **every** process, including migration, worker and monitor. This changes the manifest binding and selects v5. Do not upgrade an existing v4 database in place. Provision a fourth restricted `LOGIN NOINHERIT` role, `carbon_<name>_setup`, alongside API, billing and worker before migration. Restore all four logins, their `CONNECT` grants and the setup insert policy when testing recovery.
+
+Each hosted listener has a separate `CARBON_BOAT_LISTEN_PORT` on IPv4 loopback, its own database URL and an independent process environment. `node split.mjs` requires `CARBON_BOAT_HOSTED_APPROVE` equal to the deployment name for these commands. This does not authorize `boat-worker`.
+
+| Command | Additional private settings | Responsibilities |
+| --- | --- | --- |
+| `boat-api` | `CARBON_IDENTITY_SECRET`, `CARBON_DISPATCH_SECRET`, absolute `CARBON_BOAT_SENDMAIL` path | Verify email, sign in, create an unpaid workspace, issue setup and billing tickets, enqueue tasks. No provider decryption or signing key. |
+| `boat-billing` | `CARBON_BOAT_PROOF_PRIVATE_KEY` (base64 DER PKCS#8), `CARBON_BOAT_POLAR_TOKEN`, `CARBON_BOAT_POLAR_WEBHOOK` | Own checkout, portal, webhooks and refresh. No identity, queue or encryption secrets. |
+| `boat-setup` | `CARBON_ENCRYPTION_SECRET` shared with the worker | Verify repository, branch and personal keys. Insert private project settings and encrypted credentials. Cannot read session tokens, change existing keys, grant a plan or claim a task. |
+
+Use one trusted HTTPS origin matching the desktop's `VITE_CARBON_CLOUD_URL`. Route exact `/provision` to setup, `/handoff/<ticket>` and `/polar` to billing, and API routes including `/return` to the API. Reject ambiguous paths and redirects. Never log request bodies, authorization, cookies, ticket paths or redirect locations. Preserve webhook bytes and signature headers. Limit body sizes, timeouts and request rates at ingress, including mail and authentication. No custom browser origin is allowed.
+
+Use an organization token with checkout read/write, customer state read, `subscriptions:read` and customer session creation. Subscribe to `customer.state_changed` and `customer.deleted`. Configure one fixed monthly USD price per product ($20, $100, $200), no trials or discounts. A browser return never grants access. Billing validates the signed delivery and fetches the customer, subscription and initial successful checkout, including deployment metadata and catalog prices. If the first lookup fails temporarily, retry the signed delivery. If the provider exhausts retries, reconcile the checkout before allowing a new purchase. Never edit an entitlement manually.
+
+After verification, the owner selects **Set up private project**. A single-use, two-minute ticket tied to the login replaces the session bearer for this request. Use a GitHub token scoped to read the repository's contents and a personal Anthropic API key. The optional initialize command runs on trusted code; both setup and the agent can read private environment variables. Existing keys are reused, not overwritten. The first hosted task supports Claude Code only. Rotation, disconnection and provider-aware deletion still need separate work. Treat setup as a trusted secret-handling service, not a public database client.
 
 ## Read-only fleet check (isolated Postgres v4)
 

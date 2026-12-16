@@ -17,7 +17,7 @@ export async function connections(store, secret) {
     owner TEXT REFERENCES "user"(id) ON DELETE CASCADE, provider TEXT NOT NULL,
     nonce ${store.postgres ? "BYTEA" : "BLOB"} NOT NULL, ciphertext ${store.postgres ? "BYTEA" : "BLOB"} NOT NULL, tag ${store.postgres ? "BYTEA" : "BLOB"} NOT NULL, PRIMARY KEY(owner,provider)
   )`);
-  async function save(owner, provider, value, verify) {
+  async function save(owner, provider, value, verify, insertOnly = false) {
     requireThat(providers.includes(provider), "Unknown provider.");
     requireThat(typeof value === "string" && /^[!-~]{16,512}$/.test(value), "Enter a valid key.");
     if (provider === "anthropic") requireThat(/^sk-ant-api/.test(value), "Use an Anthropic API key.");
@@ -26,8 +26,10 @@ export async function connections(store, secret) {
     const cipher = createCipheriv("aes-256-gcm", encryptionKey, nonce);
     cipher.setAAD(Buffer.from(JSON.stringify([owner, provider])));
     const data = Buffer.concat([cipher.update(value), cipher.final()]);
-    await store.run(`INSERT INTO provider_connections VALUES(?,?,?,?,?) ON CONFLICT(owner,provider)
-      DO UPDATE SET nonce=excluded.nonce, ciphertext=excluded.ciphertext, tag=excluded.tag`, owner, provider, nonce, data, cipher.getAuthTag());
+    const conflict = insertOnly ? "DO NOTHING" : "DO UPDATE SET nonce=excluded.nonce, ciphertext=excluded.ciphertext, tag=excluded.tag";
+    const result = await store.run(`INSERT INTO provider_connections VALUES(?,?,?,?,?) ON CONFLICT(owner,provider) ${conflict}`,
+      owner, provider, nonce, data, cipher.getAuthTag());
+    requireThat(result.changes, "The connection changed. Refresh and try again.", 409);
     return nonce.toString("hex");
   }
   async function read(owner, provider, version) {

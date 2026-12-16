@@ -7,6 +7,12 @@ export const onboardingSchema = `
     recipient TEXT NOT NULL, digest TEXT UNIQUE, expires INTEGER NOT NULL
   );`;
 
+export const setupTicketSchema = `CREATE TABLE IF NOT EXISTS split_setup_tickets(
+  digest TEXT PRIMARY KEY, workspace TEXT NOT NULL, member TEXT NOT NULL,
+  session TEXT NOT NULL REFERENCES session ON DELETE CASCADE, expires INTEGER NOT NULL, used BOOLEAN NOT NULL DEFAULT FALSE,
+  FOREIGN KEY(workspace,member) REFERENCES members(workspace,"user") ON DELETE CASCADE
+);`;
+
 const lifetime = 600;
 const cooldown = 60;
 const invalid = "Invalid or expired verification code.";

@@ -1,4 +1,4 @@
-import { billing } from "./billing.mjs";
+import { billing, liveCheckout, polarId } from "./billing.mjs";
 import { now, plans, Refusal, requireThat } from "./plans.mjs";
 import { hash, secret } from "./store.mjs";
 
@@ -15,9 +15,16 @@ const invalid = "Invalid or expired billing link.";
 const loopback = value => typeof value === "string" && /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(value) &&
   URL.canParse(value) && new URL(value).origin === value;
 
-function destination(link, action, { billingUrl, polar }) {
+function destination(link, action, { profile, billingUrl, polar }, token) {
   const url = typeof link === "string" && link.length <= 4096 && URL.canParse(link) && new URL(link);
   requireThat(url && url.href === link && !url.username && !url.password && !url.hash, "Invalid billing URL.", 502);
+  if (profile === "boat") {
+    requireThat(url.origin === "https://polar.sh" && typeof token === "string" && /^[\w-]+$/.test(token) &&
+      (action === "checkout" ? url.pathname === `/checkout/${token}` && !url.search :
+        /^\/[\w-]+\/portal\/?$/.test(url.pathname) && url.search === `?customer_session_token=${token}`),
+      "Invalid billing URL.", 502);
+    return url.href;
+  }
   const sandbox = url.origin === "https://sandbox.polar.sh" && (action === "checkout"
     ? /^\/checkout(?:\/[\w-]+)?\/?$/.test(url.pathname)
     : /^\/[\w-]+\/portal\/?$/.test(url.pathname));
@@ -32,11 +39,15 @@ async function request(call, ...args) {
 }
 
 async function openLink(store, config, w, { action, plan }) {
-  const { api, products } = config.polar;
+  const { api, products, organizationId } = config.polar;
+  const boat = config.profile === "boat";
+  const linked = customer => customer?.id === w.customer && customer.external_id === w.id && customer.deleted_at == null &&
+    (!boat || customer.organization_id === organizationId);
+  const manifest = boat && action === "checkout" && await store.one("SELECT binding FROM split_manifest WHERE id=1");
+  let token;
   if (w.customer) {
     const customer = await request(api.customers.getStateExternal, w.id);
-    requireThat(customer?.id === w.customer && customer.external_id === w.id && customer.deleted_at == null,
-      "Customer mismatch.", 409);
+    requireThat(linked(customer), "Customer mismatch.", 409);
     requireThat(action === "portal" || (Array.isArray(customer.active_subscriptions) && !customer.active_subscriptions.length),
       "Manage your existing subscription in Polar.", 409);
   }
@@ -46,29 +57,50 @@ async function openLink(store, config, w, { action, plan }) {
       typeof result.id === "string" && /^[\w-]{1,128}$/.test(result.id) &&
       (method === "create" || result.id === w.checkout) &&
       (method === "get" || result.status === "open"), "Checkout mismatch.", 502);
+    if (boat) {
+      requireThat(result.organization_id === organizationId && result.metadata?.carbon_binding === manifest.binding &&
+        (result.status !== "open" || (liveCheckout(result, config.polar) && result.is_payment_required === true &&
+          result.return_url === config.url + "/return" && result.success_url === config.url + "/return" &&
+          Date.parse(result.expires_at) > Date.now())),
+        "Checkout mismatch.", 502);
+      token = result.client_secret;
+    }
     return result;
   }
   async function session(fields) {
     const result = await request(api.customerSessions.create, fields);
     requireThat(result && (result.customer_id === w.customer || (config.polar.demo && result.customer_id === undefined)),
       "Customer mismatch.", 502);
+    if (boat) {
+      requireThat(linked(result.customer) && result.return_url === config.url + "/return" &&
+        Date.parse(result.expires_at) > Date.now(), "Customer session mismatch.", 502);
+      token = result.token;
+    }
     return result;
   }
   const { checkout, portal } = billing(store, { products, api: {
     checkouts: {
       get: id => order("get", id),
       update: (id, fields) => order("update", id, fields),
-      create: fields => order("create", fields),
+      create: fields => order("create", boat ? { ...fields, metadata: { carbon_binding: manifest.binding } } : fields),
     },
     customerSessions: { create: session },
   } }, config.url);
   const result = action === "checkout" ? await checkout(w.id, plan) : await portal(w);
-  return destination(result.url, action, config);
+  return destination(result.url, action, config, token);
 }
 
 export function splitCheckout(store, config) {
   const { billingUrl, url, polar } = config;
-  requireThat(loopback(billingUrl) && loopback(url) && billingUrl !== url, "Use separate loopback billing and API origins.", 503);
+  const boat = config.profile === "boat";
+  if (boat) {
+    requireThat(billingUrl === url && typeof url === "string" && url.startsWith("https://") && URL.canParse(url) &&
+      new URL(url).origin === url && !polar.demo && (config.role === "api" ? !polar.api && !polar.secret && !polar.live :
+        config.role === "billing" && polar.api && polar.secret && polar.live === true && polarId(polar.organizationId)),
+      "Use a dedicated hosted billing listener.", 503);
+  } else {
+    requireThat(!polar?.live && loopback(billingUrl) && loopback(url) && billingUrl !== url, "Use separate loopback billing and API origins.", 503);
+  }
 
   async function owner(action, workspace, member, plan) {
     requireThat(action === "checkout" || action === "portal", "Unknown billing action.", 404);
@@ -82,6 +114,7 @@ export function splitCheckout(store, config) {
   }
 
   async function issue(action, workspace, member, plan) {
+    requireThat(!boat || config.role === "api", "Only the API issues billing links.", 403);
     await owner(action, workspace, member, plan);
     const token = secret();
     await store.atomic(async () => {
@@ -98,7 +131,7 @@ export function splitCheckout(store, config) {
   }
 
   async function redeem(token) {
-    requireThat(polar?.api && polar.secret, "Billing is disabled.", 403);
+    requireThat(polar?.api && polar.secret && (!boat || config.role === "billing"), "Billing is disabled.", 403);
     requireThat(typeof token === "string" && /^[\w-]{43}$/.test(token), invalid, 404);
     const ticket = await store.one(`UPDATE split_checkout_tickets SET digest=NULL WHERE digest=? AND expires>?
       RETURNING workspace,member,action,plan,expires`, hash(token), now());

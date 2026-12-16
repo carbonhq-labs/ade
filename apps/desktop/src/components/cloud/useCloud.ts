@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { external, loadOverview, request, selectWorkspace, signedIn, signOut, useCloudAccount, type Catalog } from "@/lib/workspaceCloud";
+import { external, hostedHandoff, loadOverview, request, selectWorkspace, signedIn, signOut, useCloudAccount, type Catalog } from "@/lib/workspaceCloud";
 
 export type Run = (action: () => Promise<void>) => void;
 
@@ -42,7 +42,7 @@ export function useCloud(billing = false) {
     const sync = () => {
       if (busy) return;
       const update = async () => {
-        if (pending && !overview.sandbox) await request("sync", { workspace: pending });
+        if (pending && !overview.sandbox && !overview.hosted) await request("sync", { workspace: pending });
         await refresh();
       };
       void update().catch(e => {
@@ -56,6 +56,7 @@ export function useCloud(billing = false) {
   }, [busy, overview, refresh, pending]);
   async function openBilling(action: "checkout" | "portal", workspace: string, plan?: string) {
     const { url } = await request<{ url: string }>(action, { workspace, plan });
+    if (overview?.hosted && !hostedHandoff(url)) throw new Error("Couldn’t verify the hosted billing link.");
     if (overview?.sandbox && !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/handoff\/[\w-]{43}$/.test(url)) {
       throw new Error("Couldn’t verify the sandbox billing link.");
     }
@@ -71,7 +72,7 @@ export function useCloud(billing = false) {
     setPending("");
   }
   async function enterWorkspace(join: boolean, value: string) {
-    const path = join ? "join" : overview?.sandbox ? "onboarding/workspace" : "workspace";
+    const path = join ? "join" : overview?.sandbox || overview?.hosted ? "onboarding/workspace" : "workspace";
     const { id } = await request<{ id: string }>(path, join ? { code: value } : { name: value });
     selectWorkspace(id);
     setPending("");
