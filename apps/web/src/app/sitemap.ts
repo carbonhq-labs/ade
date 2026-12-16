@@ -4,7 +4,7 @@ import { SITE } from "@/lib/links";
 
 export const dynamic = "force-static";
 
-const unindexedSections = new Set(["preview", "presentation", "evolution"]);
+const unindexedSections = new Set(["preview", "presentation", "evolution", "deck"]);
 const routeGroup = /^\([^.)][^)]*\)$/;
 const nonPageSegment = /^[\[(_@]/;
 
