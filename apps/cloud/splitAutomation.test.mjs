@@ -148,6 +148,22 @@ test("ingress admits signed events with version reads alone; only the worker rev
   assert.equal(sent.length, 0);
 });
 
+test("deferred automations do not monopolize the ready page", async t => {
+  const { store, create, run, worker, entries } = await setup(t);
+  const { id: workspace } = await store.create("Next", "other");
+  for (let i = 0; i < 51; i++) {
+    const { id } = await create();
+    await run(id);
+    if (i === 50) await store.run("UPDATE schedules SET workspace=? WHERE id=?", workspace, id);
+  }
+  await worker.provision();
+  assert.equal(entries.length, 50);
+  await worker.provision();
+  assert.equal(entries[50].workspace, workspace);
+  await worker.provision();
+  assert.deepEqual(entries[51], entries[0]);
+});
+
 test("an occupied Atom advances the dispatch identity without spending the next run's retry budget", async t => {
   const { worker, create, run, entries, sent, store, job, atom, fleet } = await setup(t);
   const target = { atom, project: null, retries: 1 };

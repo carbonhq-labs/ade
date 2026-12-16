@@ -101,6 +101,85 @@ test("private Atoms and their messages are session-bound queued work, including 
   assert.equal(f.launches.length, 1);
 });
 
+async function stoppedAtom({ f, post, desktop, store }) {
+  const requestId = randomUUID();
+  await post("desktop/create", { ...desktop, kind: "atom", requestId, prompt: "Release lead" }, 202);
+  await f.worker.drain();
+  const { taskId } = await post("desktop/receipt", { ...desktop, requestId });
+  f.transport.api.pulse = async () => ({ working: false, queued: [] });
+  await f.restart();
+  assert.equal((await store.one("SELECT state FROM machines WHERE id=?", taskId)).state, "stopped");
+  return taskId;
+}
+
+test("a stopped Atom reserves one compatible desktop write before spending minutes", options, async t => {
+  const context = await fixture(t);
+  const { f, desktop, post, store } = context;
+  const id = await stoppedAtom(context);
+  async function reply(status) {
+    const requestId = randomUUID();
+    const body = { ...desktop, id, requestId, prompt: "Inspect the release" };
+    await post("desktop/reply", body, 202);
+    await f.worker.drain();
+    assert.equal((await post("desktop/receipt", { ...desktop, requestId })).status, status);
+    return requestId;
+  }
+  await store.run("INSERT INTO api_pins VALUES(?,'old','old')", id);
+  await reply(409);
+  await store.run("DELETE FROM api_pins WHERE machine=?", id);
+  await store.run(`INSERT INTO api_writes SELECT workspace,member,'fixture-' || n,issuer,digest,created,machine,1
+    FROM api_writes CROSS JOIN generate_series(1,99) n WHERE machine=?`, id);
+  await reply(429);
+  assert.equal((await store.one("SELECT state FROM machines WHERE id=?", id)).state, "stopped");
+  assert.equal((await store.all("SELECT id FROM usage")).length, 1);
+  await store.run("DELETE FROM api_writes WHERE request='fixture-1'");
+  const request = await reply(202);
+  assert.equal((await store.one("SELECT accepted FROM api_writes WHERE request=?", request)).accepted, 1);
+  assert.equal((await store.all("SELECT id FROM usage")).length, 2);
+});
+
+test("a transient Atom resume retries after cleanup but an unconfirmed send never repeats", options, async t => {
+  const context = await fixture(t);
+  const { f, store, run, schedule } = context;
+  let resumes = 0, sends = 0, reads = 0;
+  const { boat, api } = f.transport;
+  f.transport.boat = async (op, ...args) => {
+    if (op === "resume" && ++resumes === 1) throw Object.assign(new Error("Transient"), { status: 502 });
+    return boat(op, ...args);
+  };
+  const atom = await stoppedAtom(context);
+  const { id } = await run("scheduleCreate", { ...schedule, atom, project: undefined, retries: 3 });
+  await run("scheduleRun", { id });
+  await f.worker.maintain();
+  await f.worker.drain();
+  assert.equal((await store.one("SELECT state FROM schedule_runs")).state, "Retrying");
+  assert.equal((await store.one("SELECT state FROM machines")).state, "stopped");
+  assert(!await store.one('SELECT 1 FROM usage WHERE "end">?', now()));
+  const chat = api.chat;
+  api.chat = async (conn, machine, prompt, ...args) => {
+    if (!prompt && ++reads === 1) throw Object.assign(new Error("Read unavailable"), { status: 502 });
+    if (prompt) {
+      sends++;
+      throw Object.assign(new Error("Lost acknowledgement"), { status: 502 });
+    }
+    return { ...await chat(conn, machine, prompt, ...args), working: false };
+  };
+  await store.run("UPDATE schedule_events SET ready=0");
+  await f.worker.maintain();
+  await f.worker.drain();
+  assert.equal((await store.one("SELECT state FROM schedule_runs")).state, "Retrying");
+  assert.equal((await store.one("SELECT state FROM machines")).state, "running");
+  assert.equal(sends, 0);
+  await store.run("UPDATE schedule_events SET ready=0");
+  for (let i = 0; i < 3; i++) {
+    await f.worker.maintain();
+    await f.worker.drain();
+  }
+  assert.equal((await store.one("SELECT state FROM schedule_runs")).state, "Failed");
+  assert.equal(resumes, 2);
+  assert.equal(sends, 1);
+});
+
 test("signing out during Atom setup blocks the first model call and returns the reservation", options, async t => {
   const { f, desktop, post, store } = await fixture(t);
   const { initialize } = f.transport.api;
@@ -160,6 +239,45 @@ test("automation events use a worker claim, suppress duplicate delivery and resp
   await f.worker.drain();
   assert.equal(f.launches.length, 1);
   assert.equal((await run("scheduleList", {}))[0].state, "Paused");
+});
+
+test("idle results survive shutdown and an automation only finishes on a saved conversation", options, async t => {
+  const { f, run, schedule, policy, project, store, desktop, post } = await fixture(t);
+  const { id } = await run("scheduleCreate", schedule);
+  await run("scheduleRun", { id });
+  await run("reviewSettings", { ...policy, enabled: true, mode: "manual" });
+  await run("reviewSettings", { project, run: 1 });
+  await f.worker.maintain();
+  await f.worker.drain();
+  await f.worker.drain();
+  const { id: runId, machine } = await store.one("SELECT id,machine FROM schedule_runs");
+  const { chat } = f.transport.api;
+  f.transport.api.pulse = async () => ({ working: false, queued: [] });
+  await f.restart();
+  assert.equal((await store.all("SELECT id FROM machines WHERE state='running'")).length, 2);
+  let reads = 0;
+  f.transport.api.chat = async (conn, m, ...args) => {
+    if (m.id !== machine) return chat(conn, m, ...args);
+    if (++reads === 1) return { session: m.session, working: true, messages: [] };
+    return { session: reads === 2 ? "wrong" : m.session, working: false, outcomes: { [runId]: "success" },
+      messages: [{ role: "assistant", text: "Final answer" }] };
+  };
+  for (let i = 0; i < 2; i++) {
+    await f.worker.maintain();
+    assert.equal((await store.one("SELECT state FROM schedule_runs")).state, "Running");
+  }
+  await f.worker.maintain();
+  assert.equal((await store.one("SELECT state FROM schedule_runs")).state, "Completed");
+  assert.equal((await store.one("SELECT state FROM machines WHERE id=?", machine)).state, "stopped");
+  const saved = await post("desktop/read", { ...desktop, id: machine });
+  assert.equal(saved.working, false);
+  assert.equal(saved.messages.at(-1).text, "Final answer");
+  for (let i = 0; i < 30 && (await store.one("SELECT state FROM review_rounds")).state === "Reviewing"; i++) {
+    await wait(100);
+    await f.worker.maintain();
+  }
+  assert.equal((await store.one("SELECT state FROM review_rounds")).state, "Completed");
+  assert.equal(f.launches.length, 2);
 });
 
 test("a private review round queues an exact checkout without publishing or copying personal setup", options, async t => {

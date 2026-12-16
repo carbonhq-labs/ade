@@ -81,6 +81,7 @@ async function runWorker(config, connect) {
         const chat = await driver.chat(m);
         await owner.guard();
         await app.chats.save(m, chat);
+        return chat;
       });
     }
     async function processClaim(claim) {
@@ -125,13 +126,17 @@ async function runWorker(config, connect) {
       await fleet.sweep(false, true);
       await owner.guard();
       await activity.tick();
+      const saved = new Map();
       if (app.chats) {
         const tasks = await store.all(`SELECT id,workspace,creator FROM machines WHERE state='running'
           AND kind IN ('task','atom') AND audience='private' AND project IS NOT NULL`);
-        const updates = await Promise.allSettled(tasks.map(row => refreshChat(row.workspace, row.creator, row.id)));
+        const updates = await Promise.allSettled(tasks.map(async row => {
+          const chat = await refreshChat(row.workspace, row.creator, row.id);
+          if (chat) saved.set(row.id, chat);
+        }));
         if (updates.some(result => result.status === "rejected")) console.error("Could not refresh a desktop conversation");
       }
-      if (workflows) await workflows.maintain();
+      if (workflows) await workflows.maintain(saved);
     }
     const heartbeat = setInterval(() => {
       renewing ??= renew().catch(() => {

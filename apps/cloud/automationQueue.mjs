@@ -83,14 +83,20 @@ export function automationQueue(store, authSecret, { privateWorkflows, ingressOn
       VALUES(?,?,?,?,?,?,?,0,?)`, id, job.id, delivery, source, reason ? null : seal(id, text), at, at, reason);
     return { id, status: reason ? "skipped" : "accepted", reason };
   }
-  function ready() {
-    return all(`SELECT s.workspace,s.runner AS member,r.schedule,r.id,e.attempt FROM schedule_runs r
+  let cursor;
+  async function ready() {
+    const until = cursor?.until ?? now();
+    const rows = await all(`SELECT s.workspace,s.runner AS member,r.schedule,r.id,e.attempt,e.ready,r.rowid AS position FROM schedule_runs r
       JOIN schedule_events e ON r.id=e.id AND r.schedule=e.schedule JOIN schedules s ON s.id=r.schedule
       WHERE s.state='Active' AND r.state IN ${waiting} AND r.finished IS NULL AND e.ready<=? AND e.context IS NOT NULL AND NOT EXISTS
       (SELECT 1 FROM schedule_runs prior WHERE prior.schedule=r.schedule AND prior.finished IS NULL
         AND (prior.state IN ${active} OR (prior.state IN ${waiting} AND prior.rowid<r.rowid)))
       AND NOT EXISTS (SELECT 1 FROM schedule_runs a WHERE a.machine=s.atom AND a.finished IS NULL AND a.state IN ${active})
-      ORDER BY e.ready,r.rowid LIMIT 50`, now());
+      ${cursor ? "AND (e.ready,r.rowid)>(?,?)" : ""}
+      ORDER BY e.ready,r.rowid LIMIT 50`, until, ...cursor ? [cursor.ready, cursor.position] : []);
+    const last = rows.at(-1);
+    cursor = privateWorkflows && rows.length === 50 ? { until, ready: last.ready, position: last.position } : null;
+    return rows.map(({ ready, position, ...entry }) => entry);
   }
   async function expire({ schedule, id, attempt }) {
     const pending = await one(`SELECT 1 FROM schedule_events e JOIN schedule_runs r ON r.id=e.id AND r.schedule=e.schedule

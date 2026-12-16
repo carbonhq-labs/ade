@@ -150,6 +150,26 @@ it("pins setup on an interval Atom schedule, recovers a lost run receipt and sho
   expect(request.mock.calls.every(([path]) => path.startsWith("workflows/"))).toBe(true);
 });
 
+it("clears a terminal 410 receipt without retrying the mutation", async () => {
+  const { request, render, submissions } = fixture();
+  request.mockImplementation(async (path, body) => {
+    if (path === "workflows/receipt") throw Object.assign(new Error("Expired"), { status: 410 });
+    if ((body as Submission).action === "scheduleList") return { state: "succeeded", result: [] };
+    throw new Error("Lost ack");
+  });
+  await render();
+  await click("Automations");
+  await click("New automation");
+  await fill("Name", "Check tests");
+  await fill("Instructions", "Check for failures");
+  await accept();
+  await click("Create automation");
+  expect(document.body.textContent).toContain("Receipt expired. Refresh the history");
+  expect(button("Check receipt")).toBeUndefined();
+  expect(localStorage.length).toBe(0);
+  expect(submissions("scheduleCreate")).toHaveLength(1);
+});
+
 it("polls queued and claimed receipts with one ID, keeps the draft on failure and asks for fresh consent after a rate change", async () => {
   const { request, render, submissions, overview } = fixture();
   request.mockImplementation(async (path, body) => {

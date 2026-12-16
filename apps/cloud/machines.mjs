@@ -246,8 +246,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
         await data.linkMachine(id);
       }
       if (automation) await automation(id);
-      if (api && fresh) await api.admit(m);
-      if (api && !fresh) await api.check(true);
+      await api?.admit(m, !fresh);
       return { m, deadline: await lease.reserve(w, m) };
     });
     return exclusive(m.id, async () => {
@@ -308,10 +307,11 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
           ? "Startup cancelled. Resume when ready." : initialPrompt
           ? "First message unconfirmed. Resume and check the conversation before resending."
           : "Could not resume this machine. Check its connections and try again.");
-        if ((automation || api) && !m.provider && !initialPrompt && cancelled === "starting" && [502,503,504].includes(error.status)) {
+        if (!fresh && api) await atomic(() => api.release(m.id));
+        if (fresh && (automation || api) && !m.provider && !initialPrompt && cancelled === "starting" && [502,503,504].includes(error.status)) {
           await atomic(async () => {
             await run('UPDATE usage SET "end"=started WHERE machine=?', m.id);
-            if (fresh) await api?.release(m.id);
+            await api?.release(m.id);
           });
           error.beforeDispatch = true;
         }
@@ -487,11 +487,11 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     if (pulse.working === false && !pulse.waiting && !pulse.queued?.length) {
       await run("DELETE FROM api_pins WHERE machine=?", m.id);
     }
+    const pending = (!shutdown || workerGuard) && !pulse.working && !pulse.waiting && !job && await pendingCompletion?.(m.id);
     if (shutdown) {
-      if (!job && !pulse.working && !pulse.waiting && !(l.awake > at)) return "Service stopped. Resume to continue from disk.";
+      if (!pending && !job && !pulse.working && !pulse.waiting && !(l.awake > at)) return "Service stopped. Resume to continue from disk.";
       return;
     }
-    const pending = !pulse.working && !pulse.waiting && !job && await pendingCompletion?.(m.id);
     if (pending && lost) l.activity = at;
     return lease.heartbeat(m, l, pulse, job, pending);
   }
@@ -533,7 +533,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     })),
     backgroundTask: (w, user, data, check) => start(w, user.id, data, true, false, check),
     apiCreate: (w, user, data, api) => start(w, user.id, data, true, false, undefined, api),
-    apiResume: (w, user, id, check) => start(w, user.id, { id }, false, false, undefined, { check }),
+    apiResume: (w, user, id, api) => start(w, user.id, { id }, false, false, undefined, api),
     apiReply: (w, user, data, api) => act(w, user, "send", data, false, undefined, undefined, api),
     crewObserve: (w, user, id, turn) => act(w, user, "read", { id }, false, undefined, turn),
     crewSend: (w, user, data, check, turn) => act(w, user, "send", data, false, check, turn),

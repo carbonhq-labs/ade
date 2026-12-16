@@ -120,11 +120,11 @@ export async function workerWorkflows(app, store, fleet, models, catalog, config
     await scheduler.recover();
     await reviewer.recover();
   }
-  async function maintain() {
+  async function maintain(saved) {
     await store.run("DELETE FROM workflow_results WHERE expires<=?", now());
     for (const engine of Object.values(engines)) {
       await guard();
-      await engine.complete();
+      await engine.complete(saved);
       await guard();
       await engine.provision();
     }

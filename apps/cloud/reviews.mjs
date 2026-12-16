@@ -444,11 +444,19 @@ export function reviews(store, fleet, models, catalog, github = fetch, authSecre
     const failure = results.find(result => result.status === "rejected");
     if (failure) throw failure.reason;
   }
+  let cursor;
   async function provision() {
     if (!catalog.compute) return;
-    const queued = await all(`SELECT p.workspace,p.creator AS member,r.project,r.id FROM review_rounds r JOIN projects p ON p.id=r.project
-      WHERE r.state='Queued' ORDER BY r.started LIMIT 10`);
-    for (const job of queued) await submit({ ...job });
+    const until = cursor?.until ?? now();
+    const queued = await all(`SELECT p.workspace,p.creator AS member,r.project,r.id,r.started FROM review_rounds r JOIN projects p ON p.id=r.project
+      WHERE r.state='Queued' AND r.started<=? ${cursor ? "AND (r.started,r.id)>(?,?)" : ""}
+      ORDER BY r.started,r.id LIMIT 10`, until, ...cursor ? [cursor.started, cursor.id] : []);
+    const last = queued.at(-1);
+    cursor = privateOnly && queued.length === 10 ? { until, started: last.started, id: last.id } : null;
+    for (const { started, ...job } of queued) {
+      try { await submit(job); }
+      catch { console.error("Could not dispatch review round", job.id); }
+    }
     for (const p of await all(projectSql + " WHERE s.due<=?", now())) {
       if (!["always","once"].includes(modeOf(JSON.parse(p.config))) || p.archived) continue;
       if (!(await run("UPDATE review_settings SET due=?,error=NULL WHERE project=? AND version=? AND due<=?", now() + 120, p.id, p.version, now())).changes) continue;

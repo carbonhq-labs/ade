@@ -295,8 +295,15 @@ export async function automations(store, fleet, catalog, { authSecret, models, u
         await run("UPDATE schedule_events SET context=NULL WHERE id=?", id);
       });
     } catch (error) {
-      if (admitted && error.beforeDispatch) return queue.retry(event, policy, atom ? "Atom busy." : "Machine allocation unavailable.");
-      if (!admitted && [502,503,504].includes(error.status)) return queue.retry(event, policy, "Waiting for the Atom connection.");
+      const transient = [502,503,504].includes(error.status);
+      if (privateWorkflows && admitted && atom && transient) {
+        const safe = await one(`SELECT 1 FROM schedule_runs r JOIN machines m ON m.id=r.machine
+          WHERE r.id=? AND r.state='Starting' AND r.finished IS NULL AND m.state IN ('stopped','running')`, id);
+        if (safe) return queue.retry(event, policy, "Waiting for the Atom connection.");
+      } else if (admitted && error.beforeDispatch) {
+        return queue.retry(event, policy, atom ? "Atom busy." : "Machine allocation unavailable.");
+      }
+      if (!admitted && transient) return queue.retry(event, policy, "Waiting for the Atom connection.");
       if (admitted && (await run("UPDATE schedule_runs SET state='Failed' WHERE id=? AND state='Sending' AND finished IS NULL", id)).changes) {
         await run("UPDATE schedule_events SET reason=? WHERE id=?", "Dispatch unconfirmed. Checking the destination without resending.", id);
         return;
@@ -306,13 +313,14 @@ export async function automations(store, fleet, catalog, { authSecret, models, u
       if (!admitted && error instanceof Refusal) await pause(schedule, policy.generation);
     }
   }
-  async function complete() {
+  async function complete(saved) {
     const running = await all(`SELECT s.*,r.machine,r.started,r.id AS "runId" FROM schedules s JOIN schedule_runs r ON r.schedule=s.id
       WHERE r.finished IS NULL AND r.state IN ('Running','Failed')`);
     await Promise.all(running.map(async job => {
       try {
         const w = await store.access(job.workspace, job.runner);
-        const chat = await fleet.act(w, { id: job.runner }, "read", { id: job.machine });
+        const chat = privateWorkflows ? saved?.get(job.machine) : await fleet.act(w, { id: job.runner }, "read", { id: job.machine });
+        requireThat(chat, "Waiting for the saved conversation.", 503);
         const outcome = chat.outcomes?.[job.runId];
         if (!outcome) {
           if (!chat.working && !chat.asks?.length && now() - job.started >= 300) {

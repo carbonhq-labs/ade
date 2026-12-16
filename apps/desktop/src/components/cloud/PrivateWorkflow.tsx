@@ -27,7 +27,10 @@ async function receipt<T>(workspace: string, { requestId, initial }: Pending<T>,
       await new Promise(resolve => setTimeout(resolve, 1500));
       if (!live()) break;
     }
-    current = await request<Receipt<T>>("workflows/receipt", { workspace, requestId });
+    current = await request<Receipt<T>>("workflows/receipt", { workspace, requestId }).catch((e): Receipt<T> => {
+      if (e?.status === 410) return { state: "expired", status: 410, message: "Receipt expired. Refresh the history before trying again." };
+      throw e;
+    });
     if (!current) throw new Error("Missing receipt.");
   }
   throw new Error("Closed.");

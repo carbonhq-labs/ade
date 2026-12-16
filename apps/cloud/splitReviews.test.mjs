@@ -107,6 +107,27 @@ test("a hosted scan queues the exact fork head and saves findings privately with
   assert(f.requests.every(method => method === "GET"));
 });
 
+test("a full review queue cannot block another workspace or automatic scans", async t => {
+  const f = await fixture(t);
+  await f.enable({ mode: "always" });
+  const { id: workspace } = await f.store.create("Next", "owner");
+  await f.store.run("INSERT INTO projects VALUES('busy',?,'owner','owner/busy','private')", workspace);
+  for (let i = 0; i < 11; i++) {
+    await f.store.run(`INSERT INTO review_rounds(id,project,version,pr,sha,started,state)
+      VALUES(?,?,'v',?,'sha',?,'Queued')`, "round-" + i, i < 10 ? "busy" : "app", 20 + i, i);
+  }
+  const push = f.queued.push.bind(f.queued);
+  f.queued.push = job => {
+    if (job.id === "round-0") throw new Error("Queue full");
+    return push(job);
+  };
+  await f.reviewer.provision();
+  assert(f.queued.some(job => job.id === "round-9"));
+  assert(await f.store.one("SELECT 1 FROM review_rounds WHERE pr=7"));
+  await f.reviewer.provision();
+  assert(f.queued.some(job => job.id === "round-10"));
+});
+
 test("manual dispatch redelivery uses the same round and terminal failure cancels only its queued identity", async t => {
   const f = await fixture(t);
   await f.enable();

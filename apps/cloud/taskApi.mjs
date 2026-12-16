@@ -55,34 +55,33 @@ export function taskApi(store, fleet, models, catalog, authSecret, split) {
       requireThat(prior.accepted, "Delivery is unconfirmed. Check the task in Carbon before sending anything else.", 409);
       return { taskId: prior.machine, requestId, deduped: true };
     }
-    if (id) {
-      const m = await target({ key, member, w, policy }, id, true);
-      if (workflows && key.desktop && m.kind === "atom" && m.state === "stopped") {
-        await fleet.apiResume(w, user, id, check);
-      }
-    }
+    let reserved = false, pinned = false;
     const api = {
       check,
-      async admit(m) {
+      async admit(m, resuming = false) {
         const current = await check(true);
         if (claim && !id) await split.capacity(current.w.id);
         if (id) {
           const live = await target(current, id, true);
-          requireThat(live.state === "running" && live.session === m.session && live.deadline > now(), "Task changed.", 409);
+          requireThat(live.session === m.session && (resuming ? live.state === "stopped" :
+            live.state === "running" && live.deadline > now()), "Task changed.", 409);
         }
-        const at = now();
-        const result = await run(`INSERT INTO api_writes(workspace,member,request,issuer,digest,created,machine)
-          VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, ...request, key.id, fingerprint, at, m.id);
-        requireThat(result.changes, "Request already submitted. Retry with the same requestId.", 409);
-        const { count } = await one("SELECT COUNT(*) AS count FROM api_writes WHERE issuer=? AND created>=?", key.id, at - at % 86400);
-        requireThat(Number(count) <= policy.dailyLimit, "Daily API write limit reached.", 429);
+        if (!reserved) {
+          const at = now();
+          const result = await run(`INSERT INTO api_writes(workspace,member,request,issuer,digest,created,machine)
+            VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, ...request, key.id, fingerprint, at, m.id);
+          requireThat(result.changes, "Request already submitted. Retry with the same requestId.", 409);
+          const { count } = await one("SELECT COUNT(*) AS count FROM api_writes WHERE issuer=? AND created>=?", key.id, at - at % 86400);
+          requireThat(Number(count) <= policy.dailyLimit, "Daily API write limit reached.", 429);
+        }
         const { model, github } = policy.consent;
-        await run("INSERT INTO api_pins VALUES(?,?,?) ON CONFLICT DO NOTHING", m.id, model, github);
+        pinned = (await run("INSERT INTO api_pins VALUES(?,?,?) ON CONFLICT DO NOTHING", m.id, model, github)).changes;
         const pin = await one("SELECT * FROM api_pins WHERE machine=?", m.id);
         requireThat(pin.model === model && pin.github === github, "Wait for the previous API work to settle.", 409);
       },
       async release(machine) {
         await run("DELETE FROM api_writes WHERE workspace=? AND member=? AND request=? AND machine=? AND accepted=0", ...request, machine);
+        if (pinned) await run("DELETE FROM api_pins WHERE machine=?", machine);
       },
       async accept(m, chat) {
         if (key.desktop && chat) await split.chats.save(m, chat);
@@ -91,6 +90,11 @@ export function taskApi(store, fleet, models, catalog, authSecret, split) {
       },
     };
     if (id) {
+      const m = await target({ key, member, w, policy }, id, true);
+      if (workflows && key.desktop && m.kind === "atom" && m.state === "stopped") {
+        await fleet.apiResume(w, user, id, api);
+        reserved = true;
+      }
       await fleet.apiReply(w, user, { id, prompt, delivery }, api);
     } else {
       const result = await fleet.apiCreate(w, user, {
