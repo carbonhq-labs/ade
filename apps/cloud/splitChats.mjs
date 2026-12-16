@@ -9,8 +9,7 @@ export function splitChats(store, secret) {
   const key = hkdfSync("sha256", secret, "", "carbon/desktop-chat/v1", 32);
   const binding = m => Buffer.from(JSON.stringify([m.workspace, m.project, m.creator, m.id, m.session]));
 
-  async function capture(m, driver) {
-    const chat = await driver.chat(m);
+  async function save(m, chat) {
     requireThat(chat.session === m.session && Array.isArray(chat.messages), "Conversation unavailable.", 503);
     const messages = [];
     let remaining = 128 * 1024;
@@ -39,5 +38,5 @@ export function splitChats(store, secret) {
     const chat = JSON.parse(Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString());
     return { ...chat, tasks: [], stale: m.state !== "running" || chat.updated < now() - 20 };
   }
-  return { capture, read };
+  return { save, read };
 }
