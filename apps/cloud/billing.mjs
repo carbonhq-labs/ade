@@ -43,13 +43,20 @@ function liveProduct(product, id, { products, organizationId }) {
     Array.isArray(product.prices) && product.prices.length === 1 && fixedPrice(product.prices[0], id, plan.dollars * 100);
 }
 
+function fullPriceTotal({ status, amount, net_amount: net, tax_amount: tax, tax_behavior: behavior, total_amount: total }) {
+  if (tax === null && behavior === null) return status === "open" && net === amount && total === amount;
+  if (!Number.isSafeInteger(tax) || tax < 0 || !Number.isSafeInteger(net) || net <= 0 ||
+      !Number.isSafeInteger(total) || net + tax !== total) return false;
+  return (behavior === "inclusive" && total === amount) || (behavior === "exclusive" && net === amount);
+}
+
 export function liveCheckout(order, polar) {
   const id = order?.product_id;
   const plan = plans[polar.products.indexOf(id)];
   return plan && polarId(order.id) && order.organization_id === polar.organizationId &&
     order.currency === "usd" && order.amount === plan.dollars * 100 && order.allow_trial === false &&
     order.allow_discount_codes === false && order.discount_id === null && order.discount_amount === 0 &&
-    order.net_amount === order.amount && order.is_free_product_price === false && liveProduct(order.product, id, polar) &&
+    fullPriceTotal(order) && order.is_free_product_price === false && liveProduct(order.product, id, polar) &&
     Array.isArray(order.products) && order.products.length === polar.products.length &&
     polar.products.every(pid => {
       const product = order.products.find(p => p?.id === pid);

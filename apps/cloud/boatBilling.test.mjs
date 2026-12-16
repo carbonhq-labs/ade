@@ -113,6 +113,39 @@ test("only a fresh signed event for the completed checkout grants access in this
   assert.equal((await workspace()).subscription, null);
 });
 
+test("a full-price checkout grants access with tax included or added, never with inconsistent totals", async t => {
+  const { polar, workspace, visit, id, send, worker } = await fixture(t);
+  await visit();
+  const order = polar.checkouts.get((await workspace()).checkout);
+  polar.pay(id);
+  const inclusive = { ...order, tax_behavior: "inclusive", net_amount: 1667, tax_amount: 333, total_amount: 2000 };
+  for (const change of [
+    { tax_amount: 332 }, { total_amount: 1999 }, { tax_behavior: "exclusive" }, { tax_behavior: null },
+    { tax_amount: -1, net_amount: 2001 }, { tax_amount: 333.5, net_amount: 1666.5 },
+    { tax_amount: 2000, net_amount: 0 }, { discount_amount: 1 }, { discount_id: randomUUID() },
+    { tax_behavior: null, tax_amount: null, net_amount: 2000 },
+    { tax_behavior: "exclusive", net_amount: 2000, total_amount: 2332 },
+  ]) {
+    Object.assign(order, inclusive, change);
+    await assert.rejects(send(), refused(409));
+    await assert.rejects(worker.verify(await workspace()), refused(402));
+  }
+  Object.assign(order, inclusive);
+  await send();
+  const paid = await workspace();
+  assert.equal(await worker.verify(paid), plans[0]);
+  polar.customers.get(id).active_subscriptions = [];
+  await send();
+  await assert.rejects(worker.verify(paid), refused(402));
+
+  await visit();
+  const next = polar.checkouts.get((await workspace()).checkout);
+  const renewed = polar.pay(id);
+  Object.assign(next, { tax_behavior: "exclusive", net_amount: 2000, tax_amount: 400, total_amount: 2400 });
+  await send(renewed);
+  assert.equal(await worker.verify(await workspace()), plans[0]);
+});
+
 test("a transient first verification failure lets Polar retry without granting access twice", async t => {
   const { polar, workspace, visit, id, send } = await fixture(t);
   await visit();
