@@ -16,7 +16,8 @@ export function boatPolarFixture(products = plans.map(() => randomUUID()), organ
     const product = catalog.find(p => p.id === id);
     const [price] = product.prices;
     return Object.assign(order, { product_id: id, product, product_price: price, product_price_id: price.id,
-      amount: price.price_amount, net_amount: price.price_amount });
+      amount: price.price_amount, net_amount: price.price_amount, total_amount: price.price_amount,
+      tax_behavior: null, tax_amount: null });
   }
   const api = {
     checkouts: {
@@ -57,7 +58,9 @@ export function boatPolarFixture(products = plans.map(() => randomUUID()), organ
     subscriptions.set(state.id, { ...state, customer_id: customer.id, customer, checkout_id: order.id,
       recurring_interval_count: 1, product: order.product, prices: order.product.prices, ended_at: null, paused_at: null });
     customers.set(workspace, { ...customer, active_subscriptions: [state] });
-    Object.assign(order, { status: "succeeded", customer_id: customer.id, is_payment_required: false });
+    const net = Math.round(order.amount / 1.2);
+    Object.assign(order, { status: "succeeded", customer_id: customer.id, is_payment_required: false,
+      tax_behavior: "inclusive", tax_amount: order.amount - net, net_amount: net });
     return signed(workspace);
   }
   return { products, organizationId, api, live: true, secret: key, checkouts, customers, subscriptions, pay, signed };
