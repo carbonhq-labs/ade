@@ -13,6 +13,9 @@ import { onboarding } from "./splitOnboarding.mjs";
 import { setupTicket } from "./splitSetup.mjs";
 import { workflowApi } from "./splitWorkflows.mjs";
 
+const signInPaths = new Set(["/plans", "/onboarding/start", "/onboarding/finish", "/onboarding/workspace",
+  "/api/auth/sign-in/email", "/api/auth/sign-out", "/overview"]);
+
 export async function hostedApi(config) {
   const hosted = config.profile === "boat";
   requireThat(config.role === "api" && !config.driver && !config.workerSecret && !config.encryptionSecret,
@@ -37,8 +40,8 @@ export async function hostedApi(config) {
   };
   const { access } = machines(store, { disabled: true }, models, {}, { authSecret: config.identitySecret });
   const enrollment = { enrollment: !!config.mail, checkout: !!app.checkout };
-  const catalog = { apiAccess: true, compute: false, local: !hosted, demo: false, providers: [],
-    ...hosted ? { hosted: { ...enrollment, setup: true } } : { sandbox: enrollment },
+  const catalog = { apiAccess: !config.signInEmails, compute: false, local: !hosted, demo: false, providers: [],
+    ...hosted ? { hosted: { ...enrollment, setup: !config.signInEmails } } : { sandbox: enrollment },
     agents: { claude_code: agents.claude_code }, plans, sizes };
   async function availableSizes() {
     if (!hosted) return sizes;
@@ -46,10 +49,10 @@ export async function hostedApi(config) {
     return sizes.map(s => ({ ...s, available: s.available !== false && !!worker?.available_sizes?.includes(s.id) }));
   }
   const api = taskApi(store, { access }, models, { ...catalog, availableSizes }, config.identitySecret, app);
-  const workflows = app.workflowSecret && await workflowApi(app, models, catalog, config.url);
+  const workflows = !config.signInEmails && app.workflowSecret && await workflowApi(app, models, catalog, config.url);
   if (workflows) Object.assign(catalog, { workflows: true, automationEvents: true, checkoutReviews: true });
   async function capabilities() {
-    if (!app.team) return catalog;
+    if (config.signInEmails || !app.team) return catalog;
     const active = await store.one("SELECT publishing FROM split_runtime WHERE id=1 AND expires>? AND available_sizes IS NOT NULL", now());
     return { ...catalog, delivery: true, publishing: !!active?.publishing, portPreviews: !!active };
   }
@@ -63,6 +66,7 @@ export async function hostedApi(config) {
     res.setHeader("X-Content-Type-Options", "nosniff");
     try {
       const path = req.url;
+      requireThat(!config.signInEmails || signInPaths.has(path), "Unknown route.", 404);
       const origin = req.headers.origin;
       if (origin) {
         requireThat(origins.includes(origin), "Unknown origin.", 403);
@@ -139,7 +143,7 @@ export async function hostedApi(config) {
         }
         if (app.team) await app.team.overview(workspaces, id);
         const versions = await models.versions(id);
-        return json({ ...await capabilities(), sizes: await availableSizes(), privateTasks: !!app.chats,
+        return json({ ...await capabilities(), sizes: await availableSizes(), privateTasks: !config.signInEmails && !!app.chats,
           user: { id, name, email }, workspaces, versions, connections: Object.keys(versions), providers: [] });
       }
       const body = await data(task || workflow ? 100 * 1024 : undefined);

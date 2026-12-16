@@ -31,6 +31,10 @@ function binding(config, mode) {
   const boat = profile === "boat";
   const isolated = profile === "isolated" || boat;
   const hosted = boat && !!config.organizationId;
+  if (config.signInEmails) {
+    requireThat(hosted && config.delivery && ["migrate", "api"].includes(role) && !config.publisher,
+      "Sign-in staging has no provider services.", 503);
+  }
   const productId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
   requireThat(profile === "rehearsal" || isolated, "Production activation is disabled.", 503);
   if (boat) {
@@ -83,6 +87,7 @@ function binding(config, mode) {
     }
     const fields = [mode, deployment, url, polar.products, publicKey];
     if (hosted) fields.push(config.organizationId);
+    if (config.signInEmails) fields.push(createHmac("sha256", identitySecret).update(JSON.stringify(config.signInEmails)).digest("hex"));
     return hash(JSON.stringify(fields));
   }
   return createHmac("sha256", dispatchSecret)
@@ -138,7 +143,7 @@ export function preflight(config) {
   requireThat(config.profile === "boat" && config.organizationId && config.delivery === true && !config.file,
     "Use the hosted delivery profile.", 503);
   checkPreviewDomain(config);
-  const fingerprint = binding(config, "split-boat");
+  const fingerprint = binding(config, config.signInEmails ? "split-signin" : "split-boat");
   splitBilling(null, config.polar, config.proofKeys, fingerprint);
   return hash(JSON.stringify([fingerprint, config.previewDomain, 7]));
 }
@@ -158,7 +163,7 @@ export async function deployment(config) {
   requireThat(!config.publisher || (config.delivery && config.role === "worker" && config.approvePublishing === config.deployment),
     "Keep approved publishing on the private worker.", 503);
   const version = config.delivery ? 7 : config.workflows ? 6 : hosted ? 5 : isolated ? 4 : 2;
-  const mode = `split-${config.profile}`;
+  const mode = config.signInEmails ? "split-signin" : `split-${config.profile}`;
   const fingerprint = binding(config, mode);
   requireThat(!!config.databaseUrl !== !!config.file, "Choose a dedicated database.");
   const store = open(config.file, config.databaseUrl);
@@ -218,7 +223,7 @@ export async function deployment(config) {
     }
     if (config.delivery) requireThat((await store.one("SELECT preview_domain FROM split_manifest WHERE id=1")).preview_domain === config.previewDomain,
       "Preview domain mismatch.", 503);
-    const checkout = isolated && config.billingUrl && ["billing","api"].includes(config.role)
+    const checkout = isolated && !config.signInEmails && config.billingUrl && ["billing","api"].includes(config.role)
       ? splitCheckout(store, config) : null;
     if (config.role === "billing") return { billing, checkout, close: store.close };
     if (config.role === "setup") return { store, verify, close: store.close };

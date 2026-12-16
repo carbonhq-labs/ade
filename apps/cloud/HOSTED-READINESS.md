@@ -2,6 +2,8 @@
 
 **Decision: keep production off.** This is a source and fixture audit of the hosted v7 split worker, not a penetration test, a provider certification or permission to deploy. The public collaboration preview stays compute-disabled. Do not use its database, identities or credentials.
 
+For a private two-person test before activating providers, use [sign-in staging](SIGNIN-STAGING.md) instead. It uses the hosted schema but a different database mode, approvals and ingress. It cannot accept a hosted worker or billing service.
+
 ## Security review
 
 | Boundary | What the local drill verifies | What still needs an operator |
