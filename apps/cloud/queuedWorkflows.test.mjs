@@ -94,16 +94,21 @@ test("hosted delivery: the queued task runs a real checkout test once and cannot
   assert.equal(result.status, 201);
   const scope = { ...desktop, id: result.taskId };
   const read = () => post("desktop/read", scope);
+  let saved;
   for (let i = 0; i < 60; i++) {
     await f.worker.maintain();
-    const chat = await read();
-    if (!chat.working && chat.messages.at(-1)?.role === "assistant") break;
+    saved = await read();
+    if (!saved.working && saved.messages.at(-1)?.role === "assistant") break;
     await wait(100);
   }
+  assert.equal(saved.working, false, "The guest never finished the turn");
+  assert.equal(saved.messages.at(-1)?.role, "assistant");
   await f.restart();
   assert.deepEqual(await post("desktop/create", task), result);
   await f.worker.drain();
-  const { messages } = await read();
+  const { messages, working } = await read();
+  assert.equal(working, false);
+  assert.deepEqual(messages, saved.messages);
   assert.equal(messages.filter(m => m.role === "user" && m.text.includes(task.prompt)).length, 1);
   assert.match(messages.at(-1).text, /Local test passed\. Preview: 2 item\./);
   for (const action of ["deliveryPublish", "previewCreate", "share", "invite", "sharedWrite"]) {
