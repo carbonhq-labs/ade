@@ -120,6 +120,25 @@ A lookup failure revokes access immediately. A previously signed link can retry 
 
 Monitor overdue rows in `split_billing_retries`, proofs older than 12 hours, billing process health and `workspace_log` revocations; `/health` covers the worker only. If the signing key is suspect, stop admission and the worker immediately. Restore from a trusted source or rebuild; do not edit proof rows or downgrade profiles.
 
+## Read-only fleet check (isolated Postgres v4)
+
+Use `node split.mjs monitor` from an independent runner, not `status`: `status` can reconcile the very claim you want to inspect. The monitor takes a read-only, repeatable-read snapshot using database time. It never claims work, extends leases, changes usage or contacts Boat.
+
+1. For `team-drill`, create `carbon_team_drill_monitor LOGIN NOINHERIT` like the other restricted logins. Give it separate authentication. On the migrated database run `node split.mjs grant-monitor` once with the owner's **status** environment. This grants column reads only. It does not remove existing privileges; an overprivileged login fails the check. Deployments not using monitoring need no migration or fourth login.
+2. For the check itself use the monitor's `CARBON_SPLIT_DATABASE_URL`, `CARBON_SPLIT_PROFILE=isolated`, `CARBON_SPLIT_NAME`, `CARBON_SPLIT_URL`, `CARBON_PROOF_PUBLIC_KEY` and the same product IDs as the worker. **No** dispatch, worker, encryption, identity, signing or provider secrets. Do not reuse the grant command's environment.
+3. Run every 30 seconds under an external scheduler with a timeout and no overlapping runs. Exit **0** means no alerts in the checked data, **2** means incidents, **1** means the check failed. Treat timeout, missing output and failure as loss of monitoring, not a healthy fleet. Route nonzero exits to the on-call operator. Suppress expected offline alerts during planned shutdown. This command does not install a scheduler or send notifications.
+
+The JSON line contains counts, not IDs or prompts. Compare `queue.failed` and `queue.expired` across runs. `alerts` contains only nonzero counts:
+
+- `workerOffline`, `invalidHeartbeat`, `lostClaims`, `overdueJobs`: no current owner lease, inconsistent heartbeat, a missed claim lease, or unfinished work five minutes old or past deadline. `uncertainPrompts` counts sends still unconfirmed after five minutes. Do not resubmit automatically.
+- `unownedMachines`, `staleMachines`, `stalledTransitions`, `expiredMachines`, `missingAllocation`: active records without a live owner, running without a heartbeat for a minute, transitions without a recent heartbeat for five minutes, expired reservations or a running machine without a provider ID. Check long setup work before intervening.
+- `reservationMismatch`, `reservedAfterStop`, `overlappingUsage`, `invalidUsage`, `overBudget`: compare `machines`, `machine_leases` and `usage` by machine and period. An in-flight extension uses `extending` until the provider confirms. Check provider stop times before correcting a ledger. Historical overlaps remain visible until resolved.
+- `billingRetries` and `staleProofs` allow one minute past the retry or 12-hour refresh time. Monitor the billing process separately.
+
+**Provider coverage:** `inventoryChecked:false` means database checks only. Recorded `bx_` machines require an inventory (`missingInventory`). To find a VM with no database row, supply `CARBON_SPLIT_INVENTORY` pointing to a private JSON file from a trusted collector scoped to just this deployment. This is a normalized snapshot, not raw CLI output. Set `deployment` to the exact split name, `capturedAt` to Unix seconds (at most two minutes old), `complete:true` only after all pages, and `items` to an array of `{id, machine, state}`. Use the exact `bx_` ID, the `carbon_cloud` label UUID or `null`, and `running`, `stopped` or `unknown`. Stale, incomplete or wrong-deployment input fails the check.
+
+`orphanProvider`, `missingProvider`, `duplicateProvider`, `providerMismatch` and `providerState` need manual inventory reconciliation. A stopped disk alone is not an orphan. Never delete based on a count or an untrusted label. For worker loss follow the fencing procedure below. Check again after takeover: the replacement worker, not the monitor, retries interrupted cleanup and reconciles expired claims. Escalate persistent alerts.
+
 ## Dispatch and incident response
 
 The [scoped API](README.md) request bodies stay the same. In this profile writes return HTTP 202 with `{id, requestId, action, state, status, taskId}` while pending. Poll `GET /api/v1/requests/<requestId>` with the **same key**. HTTP 200 on a receipt does not mean success: check `state`. `succeeded` means the guest accepted the request, not that the agent finished. `status` records the dispatch result. An identical POST returns the original receipt; changed work with that UUID conflicts.
@@ -148,7 +167,7 @@ REVOKE ALL ON DATABASE restored FROM PUBLIC;
 GRANT CONNECT ON DATABASE restored TO carbon_team_drill_api, carbon_team_drill_worker, carbon_team_drill_billing;
 ```
 
-Restore as that owner with `pg_restore --exit-on-error --single-transaction --no-owner -d "$RESTORE_DB" "$BACKUP"`. For Neon to stock Postgres use the procedure below **instead**. Do not use `--no-acl` or grant elevated permissions to get past restore errors.
+If the source has a monitor login, also provision it and grant it `CONNECT` before restoring. Restore as the owner with `pg_restore --exit-on-error --single-transaction --no-owner -d "$RESTORE_DB" "$BACKUP"`. For Neon to stock Postgres use the procedure below **instead**. Do not use `--no-acl` or grant elevated permissions to get past restore errors.
 
 ### Neon 17 to standard PostgreSQL 17
 

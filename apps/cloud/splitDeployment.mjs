@@ -10,6 +10,7 @@ import { installRoles, verifyRole } from "./splitRoles.mjs";
 import { onboardingSchema } from "./splitOnboarding.mjs";
 import { checkoutSchema, splitCheckout } from "./splitCheckout.mjs";
 import { chatSchema, splitChats } from "./splitChats.mjs";
+import { fleetReport } from "./splitMonitor.mjs";
 
 const schema = `
   CREATE TABLE IF NOT EXISTS split_manifest(
@@ -25,14 +26,18 @@ function binding(config, mode) {
   const { profile, deployment, url, polar, dispatchSecret, proofSecret, role, workerSecret, identitySecret, encryptionSecret } = config;
   const isolated = profile === "isolated";
   requireThat(profile === "rehearsal" || isolated, "Production activation is disabled.", 503);
-  requireThat(["migrate","api","worker","status","erase"].includes(role) || (isolated && role === "billing"), "Unknown split role.");
+  requireThat(["migrate","api","worker","status","erase"].includes(role) ||
+    (isolated && ["billing","monitor"].includes(role)), "Unknown split role.");
   requireThat(/^[a-z0-9][a-z0-9-]{2,62}$/.test(deployment ?? "") &&
     /^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/.test(url) && new URL(url).origin === url, "Use a named loopback rehearsal.");
   const sandboxId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
   requireThat(polar?.products?.length === 3 && new Set(polar.products).size === 3 &&
     (polar.products.every(id => /^test-[a-z]+$/.test(id)) || (isolated && polar.products.every(id => sandboxId.test(id)))),
     "Use isolated test products.");
-  const secrets = isolated ? (role === "billing" ? [] : [dispatchSecret]) : [dispatchSecret, proofSecret];
+  if (role === "monitor") {
+    requireThat(!dispatchSecret && !identitySecret && !workerSecret && !encryptionSecret, "Use a separate monitor login.");
+  }
+  const secrets = isolated ? (["billing","monitor"].includes(role) ? [] : [dispatchSecret]) : [dispatchSecret, proofSecret];
   if (["migrate","erase","api"].includes(role)) secrets.push(identitySecret);
   if (["migrate","erase","worker"].includes(role)) secrets.push(workerSecret, encryptionSecret);
   requireThat(secrets.every(v => typeof v === "string" && v.trim().length >= 32) &&
@@ -115,6 +120,11 @@ export async function deployment(config) {
     if (isolated) await verifyRole(store, config);
     if (store.initializeSchema) await initialize(store, config, fingerprint, mode);
     requireThat((await store.one("SELECT mode FROM cloud_mode WHERE id=1"))?.mode === mode, "Wrong database profile.", 503);
+    if (config.role === "monitor") {
+      const manifest = await store.one("SELECT version,binding FROM split_manifest WHERE id=1");
+      requireThat(manifest?.version === version && matches(manifest.binding, fingerprint), "Deployment configuration mismatch.", 503);
+      return { report: inventory => fleetReport(store, config.deployment, inventory), close: store.close };
+    }
     const installed = await verifyManifest(store, config, fingerprint, version);
     if (store.initializeSchema && installed !== version) {
       requireThat((await store.one("SELECT expires FROM split_runtime WHERE id=1")).expires === 0, "Stop the worker before migration.", 409);
