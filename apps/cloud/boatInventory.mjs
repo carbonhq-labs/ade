@@ -32,6 +32,16 @@ export function inventory(deployment, data, capturedAt) {
 export function hostedAllocation(boat, { deployment, workerSecret }) {
   const proof = id => createHmac("sha256", workerSecret).update(JSON.stringify(["carbon/boat-allocation/v1", deployment, id])).digest("hex");
   const fleet = async () => page(JSON.parse(await boat("list", "--all", "--json")));
+  async function find(id, provider) {
+    requireThat(machineId.test(id) && (provider == null || /^bx_\w+$/.test(provider)), "Invalid machine identity.", 409);
+    const rows = provider ? (await fleet()).filter(vm => vm.id === provider || vm.labels?.carbon_cloud === id) :
+      page(JSON.parse(await boat("list", "--label", `carbon_cloud=${id}`, "--json")));
+    if (!rows.length) return;
+    const [row] = rows;
+    requireThat(rows.length === 1 && row.access === "owner" && row.labels?.carbon_cloud === id &&
+      row.labels.carbon_allocation === proof(id) && (!provider || row.id === provider), "Cannot verify the interrupted allocation.", 409);
+    return row;
+  }
   return {
     label: id => "carbon_allocation=" + proof(id),
     async verifyFleet(op, provider) {
@@ -48,15 +58,14 @@ export function hostedAllocation(boat, { deployment, workerSecret }) {
       }
       requireThat(op === "new" || rows.some(row => row.id === provider), "Missing supervised machine.", 503);
     },
+    async verifyStop(id, provider, stopped) {
+      requireThat(provider != null, "Missing machine identity.", 409);
+      const row = await find(id, provider);
+      requireThat(row && (!stopped || ["archived", "stopped"].includes(row.state)), "Cannot confirm Boat stop.", 503);
+    },
     async remove(id, provider, remember) {
-      requireThat(machineId.test(id) && (provider == null || /^bx_\w+$/.test(provider)), "Invalid machine identity.", 409);
-      const matches = vm => vm.id === provider || vm.labels?.carbon_cloud === id;
-      const rows = provider ? (await fleet()).filter(matches) :
-        page(JSON.parse(await boat("list", "--label", `carbon_cloud=${id}`, "--json")));
-      if (!rows.length) return;
-      const [row] = rows;
-      requireThat(rows.length === 1 && row.access === "owner" && row.labels?.carbon_cloud === id &&
-        (provider ? row.id === provider : row.labels.carbon_allocation === proof(id)), "Cannot verify the interrupted allocation.", 409);
+      const row = await find(id, provider);
+      if (!row) return;
       if (!provider) await remember(row.id);
       await boat("delete", row.id, "--yes");
       requireThat(!(await fleet()).some(vm => vm.id === row.id || vm.labels?.carbon_cloud === id), "Boat cleanup still pending.", 503);

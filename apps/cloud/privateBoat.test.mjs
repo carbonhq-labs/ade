@@ -76,7 +76,7 @@ async function fixture(t) {
     action: machine ? "reply" : "create", desktop: structuredClone(context), prompt: machine ? "Second note" : "First note", expires });
 
   const calls = [], sends = [], upstream = [], ttls = [];
-  let gateway, base, stopped = false;
+  let gateway, base, labels, stopped = false;
   const transport = {
     async boat(op, ...args) {
       calls.push(op);
@@ -87,8 +87,11 @@ async function fixture(t) {
         assert.equal(args[args.indexOf("--visibility") + 1], "private");
         assert.equal(args[args.indexOf("--type") + 1], "small");
         assert(Number(args[args.indexOf("--ttl") + 1]) <= 1800);
+        labels = Object.fromEntries(args.flatMap((arg, i) => arg === "--label" ? [args[i + 1].split("=")] : []));
         return JSON.stringify({ event: "ready", id: "bx_test" });
       }
+      if (op === "list") return JSON.stringify({ pageInfo: { hasMore: false, nextCursor: null, limit: 200 },
+        sandboxes: [{ id: "bx_test", access: "owner", labels, state: stopped ? "stopped" : "running" }] });
       if (op === "files") {
         const content = await readFile(args[2], "utf8");
         assert(!content.includes(key));

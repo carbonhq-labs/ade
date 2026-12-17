@@ -294,10 +294,14 @@ print(json.dumps([int(p) for p in sys.argv[1:] if missing(p)]))`;
       else await boat("delete", "--label", "carbon_cloud=" + m.id, "--yes");
     } else {
       const before = await providerInfo(m);
+      await allocation?.verifyStop(m.id, m.provider, before.state === "stopped");
       if (before.state === "stopped") return before.deadline;
       await boat("stop", machineId(m), "--yes");
       for (let i = 0; i < 10; i++) {
-        if ((await providerInfo(m)).state === "stopped") return;
+        if ((await providerInfo(m)).state === "stopped") {
+          await allocation?.verifyStop(m.id, m.provider, true);
+          return;
+        }
         await wait(500);
       }
       throw new Refusal(502, "Boat hasn’t confirmed the machine stopped.");

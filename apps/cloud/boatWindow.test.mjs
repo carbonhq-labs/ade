@@ -143,6 +143,51 @@ test("spending rechecks ownership, inventory, policy and remaining TTL; expiry s
     ["stop", vm, "--yes"], ["delete", vm, "--yes"]]);
 });
 
+test("after cutoff a saved ID still needs one signed owner match for stop, confirmation and removal", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: window.start * 1000 });
+  const config = { deployment, workerSecret: randomUUID(), boatWindow: window };
+  const labels = { carbon_cloud: machine, carbon_allocation: hostedAllocation(null, config).label(machine).split("=")[1] };
+  const row = { id: vm, access: "owner", state: "running", labels };
+  const m = { id: machine, provider: vm };
+  let response, stopped = false;
+  const mutations = [];
+  const boat = async (op, ...args) => {
+    if (op === "limits") return JSON.stringify(limits);
+    if (op === "list") {
+      assert.deepEqual(args, ["--all", "--json"]);
+      return JSON.stringify(response);
+    }
+    if (op === "info") return JSON.stringify({ sandbox: { state: stopped ? "stopped" : "running" } });
+    mutations.push([op, ...args]);
+    if (op === "stop") stopped = true;
+    if (op === "delete") response = page;
+  };
+  const driver = await privateTaskDriver(async () => {}, { boat }, config);
+  t.mock.timers.tick((window.end - now()) * 1000);
+  for (const sandboxes of [[{ ...row, access: "view" }], [{ ...row, labels: { carbon_cloud: machine } }],
+    [{ ...row, labels: { ...labels, carbon_allocation: "0".repeat(64) } }],
+    [{ ...row, labels: { ...labels, carbon_cloud: randomUUID() } }], [{ ...row, id: "bx_other" }],
+    [row, { ...row, id: "bx_other" }], [row, row]]) {
+    response = { ...page, sandboxes };
+    for (const remove of [false, true]) await assert.rejects(driver.stop(m, remove), /inventory|allocation/);
+  }
+  response = { sandboxes: [row], pageInfo: { ...page.pageInfo, hasMore: true } };
+  for (const remove of [false, true]) await assert.rejects(driver.stop(m, remove), /Incomplete/);
+  response = page;
+  await assert.rejects(driver.stop(m, false), /confirm/);
+  assert.deepEqual(mutations, []);
+  response = { ...page, sandboxes: [row] };
+  await assert.rejects(driver.stop(m, false), /confirm/);
+  response = { ...page, sandboxes: [{ ...row, state: "stopped", labels: { carbon_cloud: machine } }] };
+  await assert.rejects(driver.stop(m, false), /allocation/);
+  response = { ...page, sandboxes: [{ ...row, state: "archived" }] };
+  await driver.stop(m, false);
+  await driver.stop(m, true);
+  await driver.stop(m, true);
+  assert.deepEqual(mutations, [["stop", vm, "--yes"], ["delete", vm, "--yes"]]);
+  await driver.close();
+});
+
 test("the database reservation cannot outlast the operator window", async () => {
   const w = { id: "w", period: 1, expires: window.end + 7200, verifiedUntil: window.end + 3600 };
   const store = { run: async () => {}, paid: () => ({ id: "plus", minutes: 10000 }), allowance: () => ({ reserved: 0 }) };
