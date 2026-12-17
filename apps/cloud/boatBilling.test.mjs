@@ -3,13 +3,14 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { livePolar } from "./billing.mjs";
 import { boatPolarFixture } from "./boatPolarFixture.mjs";
-import { plans, Refusal } from "./plans.mjs";
-import { splitBilling, splitBillingSchema } from "./splitBilling.mjs";
+import { now, plans, Refusal } from "./plans.mjs";
+import { DuplicateDelivery, splitBilling, splitBillingSchema } from "./splitBilling.mjs";
 import { checkoutSchema, splitCheckout } from "./splitCheckout.mjs";
 import { hash, open, secret } from "./store.mjs";
 
 const url = "https://cloud.example.test";
 const refused = status => error => error instanceof Refusal && error.status === status;
+const duplicate = error => error instanceof DuplicateDelivery && error.committed === true;
 const halfDay = 12 * 3600_000;
 
 async function fixture(t) {
@@ -44,6 +45,358 @@ async function fixture(t) {
   const visit = async plan => billing.redeem(await ticket(plan));
   return { store, polar, reader, keys, binding, config, id, hosted, worker, api, billing, ticket, workspace, send, visit };
 }
+
+async function paidWorkspace(t) {
+  const f = await fixture(t);
+  const { id, polar, send, store, workspace, visit } = f;
+  await visit();
+  polar.pay(id);
+  const customer = polar.customers.get(id);
+  const [state] = customer.active_subscriptions;
+  const sub = polar.subscriptions.get(state.id);
+  const checkout = polar.checkouts.get(sub.checkout_id);
+  function update(fields) {
+    Object.assign(state, fields);
+    Object.assign(sub, fields);
+    customer.active_subscriptions = state.status === "active" ? [state] : [];
+  }
+  function changePlan(index) {
+    const product = structuredClone(checkout.products.find(p => p.id === polar.products[index]));
+    Object.assign(sub, { product, prices: product.prices });
+    update({ product_id: product.id, amount: product.prices[0].price_amount });
+  }
+  function cycle() {
+    t.mock.timers.setTime(Date.parse(sub.current_period_end));
+    const end = new Date();
+    end.setUTCMonth(end.getUTCMonth() + 1);
+    update({ current_period_start: sub.current_period_end, current_period_end: end.toISOString() });
+  }
+  async function useMinutes() {
+    const { period } = await workspace();
+    await store.run(`INSERT INTO usage(workspace,period,started,"end",weight) VALUES(?,?,?,?,2)`,
+      id, period, now() - 60, now() + 60);
+  }
+  update({ current_period_start: new Date().toISOString(), current_period_end: "2026-03-01T00:00:00.000Z",
+    metadata: { ...checkout.metadata }, cancel_at_period_end: false, canceled_at: null });
+  await send();
+  t.mock.timers.tick(60_000);
+  await useMinutes();
+  return { ...f, sub, checkout, update, changePlan, cycle, useMinutes };
+}
+
+test("a paid plan changes in place, retaining usage until the new period starts", async t => {
+  const { worker, store, workspace, send, polar, id, sub, checkout, changePlan, cycle } = await paidWorkspace(t);
+  const initial = await workspace();
+  const beforeUpgrade = polar.signed(id);
+  assert.equal(await worker.verify(initial), plans[0]);
+  changePlan(2);
+  const upgraded = polar.signed(id);
+  await send(upgraded);
+  const max = await workspace();
+  assert.equal(await worker.verify(max), plans[2]);
+  assert.equal(max.period, initial.period);
+  assert.equal(max.subscription, initial.subscription);
+  assert.equal(sub.checkout_id, checkout.id);
+  assert.equal(checkout.product_id, polar.products[0]);
+  await assert.rejects(worker.verify(initial), refused(402));
+  await assert.rejects(send(upgraded), duplicate);
+  await send(beforeUpgrade);
+  assert.equal(await worker.verify(max), plans[2]);
+  assert.deepEqual(await store.allowance(max), { used: 120, reserved: 240 });
+
+  changePlan(1);
+  await send();
+  const pro = await workspace();
+  assert.equal(await worker.verify(pro), plans[1]);
+  await assert.rejects(worker.verify(max), refused(402));
+  assert.deepEqual(await store.allowance(pro), { used: 120, reserved: 240 });
+  sub.pending_update = { id: randomUUID(), product_id: polar.products[0], applies_at: sub.current_period_end };
+  await send();
+  assert.equal(await worker.verify(await workspace()), plans[1]);
+  cycle();
+  await assert.rejects(worker.verify(pro), refused(402));
+  changePlan(0);
+  sub.pending_update = null;
+  const renewed = polar.signed(id);
+  await send(renewed);
+  await assert.rejects(send(renewed), duplicate);
+  const plus = await workspace();
+  assert.equal(await worker.verify(plus), plans[0]);
+  assert.equal(plus.period, pro.expires);
+  assert.equal(plus.expires, Date.UTC(2026, 3, 1) / 1000);
+  assert.deepEqual(await store.allowance(plus), { used: 0, reserved: 0 });
+  assert.deepEqual(await store.allowance(pro), { used: 240, reserved: 240 });
+});
+
+test("failed renewal removes the proof, and payment recovery does not reset usage twice", async t => {
+  const { worker, store, workspace, send, polar, id, sub, update, cycle, useMinutes, visit, checkout, binding } = await paidWorkspace(t);
+  cycle();
+  await send();
+  const renewed = await workspace();
+  assert.equal(await worker.verify(renewed), plans[0]);
+  assert.deepEqual(await store.allowance(renewed), { used: 0, reserved: 0 });
+  t.mock.timers.tick(60_000);
+  await useMinutes();
+  const beforeFailure = polar.signed(id);
+  sub.past_due_at = new Date().toISOString();
+  update({ status: "past_due" });
+  const failure = polar.signed(id);
+  await send(failure);
+  await assert.rejects(send(failure), duplicate);
+  await send(beforeFailure);
+  await assert.rejects(worker.verify(renewed), refused(402));
+  assert.equal((await workspace()).plan, null);
+  assert.equal(await store.one("SELECT * FROM split_entitlements WHERE workspace=?", id), undefined);
+  assert.match(await visit("portal"), /^https:\/\/polar\.sh\/team\/portal\?/);
+  t.mock.timers.tick(4 * halfDay);
+  sub.past_due_at = null;
+  update({ status: "active" });
+  checkout.metadata.carbon_binding = hash("other");
+  await assert.rejects(send(), refused(409));
+  checkout.metadata.carbon_binding = binding;
+  checkout.discount_id = randomUUID();
+  await assert.rejects(send(), refused(409));
+  checkout.discount_id = null;
+  update({ discount_id: randomUUID() });
+  await assert.rejects(send(), refused(409));
+  await assert.rejects(worker.verify(await workspace()), refused(402));
+  update({ discount_id: null });
+  const recovery = polar.signed(id);
+  await send(recovery);
+  await assert.rejects(send(recovery), duplicate);
+  const restored = await workspace();
+  assert.equal(await worker.verify(restored), plans[0]);
+  assert.equal(restored.period, renewed.period);
+  assert.equal(restored.subscription, renewed.subscription);
+  assert.deepEqual(await store.allowance(restored), { used: 240, reserved: 240 });
+});
+
+async function suspendedUpgrade(t) {
+  const f = await paidWorkspace(t);
+  const { worker, workspace, send, update, changePlan, cycle, sub } = f;
+  changePlan(1);
+  await send();
+  const pro = await workspace();
+  assert.equal(await worker.verify(pro), plans[1]);
+  cycle();
+  sub.past_due_at = new Date().toISOString();
+  update({ status: "past_due" });
+  await send();
+  await assert.rejects(worker.verify(await workspace()), refused(402));
+  return { ...f, pro };
+}
+
+test("without the proof, an original Plus checkout alone cannot authorize recovery on Pro", async t => {
+  const { store, id, worker, workspace, send, update, changePlan } = await suspendedUpgrade(t);
+  await store.run("DELETE FROM split_billing_retries WHERE workspace=? AND attempt=0", id);
+  update({ status: "active" });
+  await assert.rejects(send(), { status: 409, message: "Checkout mismatch." });
+  await assert.rejects(worker.verify(await workspace()), refused(402));
+  changePlan(0);
+  await send();
+  assert.equal(await worker.verify(await workspace()), plans[0]);
+});
+
+test("only fresh verification of the changed plan and its original purchase restores access", async t => {
+  const { store, id, polar, worker, hosted, workspace, send, sub, update, pro } = await suspendedUpgrade(t);
+  await send();
+  t.mock.timers.tick(4 * halfDay);
+  const late = polar.signed(id);
+  sub.past_due_at = null;
+  update({ status: "active" });
+  const reads = t.mock.method(polar.api.checkouts, "get");
+  assert.equal(await hosted.refresh(), 0);
+  assert.equal(reads.mock.callCount(), 0);
+  await assert.rejects(worker.verify(pro), refused(402));
+  assert.equal(await store.one("SELECT * FROM split_entitlements WHERE workspace=?", id), undefined);
+  const recovery = polar.signed(id);
+  await send(recovery);
+  assert.equal(reads.mock.calls[0].arguments[0], sub.checkout_id);
+  await assert.rejects(send(recovery), duplicate);
+  await send(late);
+  const restored = await workspace();
+  assert.equal(await worker.verify(restored), plans[1]);
+  assert.equal(restored.period, pro.expires);
+  assert.equal(restored.subscription, pro.subscription);
+  assert.deepEqual(await store.allowance(restored), { used: 0, reserved: 0 });
+  assert.equal(await store.one("SELECT * FROM split_billing_retries WHERE workspace=? AND attempt>0", id), undefined);
+});
+
+test("a transient lookup followed by past due keeps only the original purchase, not a scheduled retry", async t => {
+  const { id, store, send, worker, hosted, polar, workspace, changePlan, cycle, update } = await paidWorkspace(t);
+  changePlan(1);
+  await send();
+  const pro = await workspace();
+  cycle();
+  const read = t.mock.method(polar.api.customers, "getStateExternal", async () => { throw new Error("offline"); });
+  await assert.rejects(send(), refused(502));
+  read.mock.restore();
+  const retry = () => store.one("SELECT * FROM split_billing_retries WHERE workspace=?", id);
+  assert.equal((await retry()).attempt, 1);
+  update({ status: "past_due" });
+  t.mock.timers.tick(60_000);
+  assert.equal(await hosted.refresh(), 1);
+  assert.equal((await retry()).attempt, 0);
+  await assert.rejects(worker.verify(pro), refused(402));
+  update({ status: "active" });
+  t.mock.timers.tick(4 * halfDay);
+  assert.equal(await hosted.refresh(), 0);
+  await assert.rejects(worker.verify(await workspace()), refused(402));
+  await send();
+  assert.equal(await worker.verify(await workspace()), plans[1]);
+});
+
+test("expiry just before Polar rolls the period forward keeps the changed plan recoverable", async t => {
+  const { hosted, worker, workspace, send, changePlan, cycle } = await paidWorkspace(t);
+  changePlan(1);
+  await send();
+  const pro = await workspace();
+  t.mock.timers.setTime(pro.expires * 1000);
+  assert.equal(await hosted.refresh(), 1);
+  await assert.rejects(worker.verify(await workspace()), refused(402));
+  cycle();
+  await send();
+  assert.equal(await worker.verify(await workspace()), plans[1]);
+});
+
+test("exhausted lookup retries retain only the signed origin, and a recovery delivery can retry", async t => {
+  const { hosted, worker, workspace, send, polar, id, changePlan, cycle } = await paidWorkspace(t);
+  changePlan(1);
+  await send();
+  cycle();
+  const failure = async () => { throw new Error("offline"); };
+  const customer = t.mock.method(polar.api.customers, "getStateExternal", failure);
+  await assert.rejects(send(), refused(502));
+  for (const delay of [60, 300, 900, 3600]) {
+    t.mock.timers.tick(delay * 1000);
+    assert.equal(await hosted.refresh(), 1);
+  }
+  customer.mock.restore();
+  t.mock.timers.tick(halfDay);
+  assert.equal(await hosted.refresh(), 0);
+  const delivery = polar.signed(id);
+  const checkout = t.mock.method(polar.api.checkouts, "get", failure);
+  await assert.rejects(send(delivery), refused(502));
+  await assert.rejects(worker.verify(await workspace()), refused(402));
+  checkout.mock.restore();
+  await send(delivery);
+  await assert.rejects(send(delivery), duplicate);
+  assert.equal(await worker.verify(await workspace()), plans[1]);
+});
+
+test("cancellation between provider reads suspends the changed plan until both reads agree", async t => {
+  const { worker, workspace, send, sub, update, changePlan, hosted } = await paidWorkspace(t);
+  changePlan(1);
+  await send();
+  sub.ends_at = sub.current_period_end;
+  await assert.rejects(send(), refused(409));
+  await assert.rejects(worker.verify(await workspace()), refused(402));
+  t.mock.timers.tick(halfDay);
+  assert.equal(await hosted.refresh(), 0);
+  update({ ends_at: sub.ends_at, cancel_at_period_end: true });
+  await send();
+  assert.equal(await worker.verify(await workspace()), plans[1]);
+});
+
+test("a suspended upgrade can recover on the original paid plan with the same checkout", async t => {
+  const { worker, workspace, send, changePlan, update } = await suspendedUpgrade(t);
+  changePlan(0);
+  update({ status: "active", past_due_at: null });
+  await send();
+  assert.equal(await worker.verify(await workspace()), plans[0]);
+});
+
+test("a changed plan cannot recover on a forged marker, another subscription or an altered checkout", async t => {
+  const { store, id, keys, binding, polar, worker, workspace, send, sub, update, checkout, changePlan } = await suspendedUpgrade(t);
+  update({ status: "active" });
+  const marker = await store.one("SELECT * FROM split_billing_retries WHERE workspace=?", id);
+  const refusedRecovery = async () => {
+    await assert.rejects(send(), refused(409));
+    await assert.rejects(worker.verify(await workspace()), refused(402));
+  };
+  await store.run("UPDATE split_billing_retries SET proof=? WHERE workspace=?", "0".repeat(128) + marker.proof.slice(128), id);
+  await refusedRecovery();
+  await store.run("UPDATE split_billing_retries SET proof=? WHERE workspace=?", marker.proof, id);
+  const foreign = splitBilling(store, polar, keys, hash("other"));
+  checkout.metadata.carbon_binding = hash("other");
+  const event = polar.signed(id);
+  await assert.rejects(foreign.webhook(event.body, event.headers), refused(409));
+  checkout.metadata.carbon_binding = binding;
+  const replacement = randomUUID();
+  polar.subscriptions.set(replacement, { ...sub, id: replacement });
+  polar.customers.get(id).active_subscriptions[0].id = replacement;
+  await refusedRecovery();
+  polar.customers.get(id).active_subscriptions[0].id = sub.id;
+  changePlan(2);
+  await refusedRecovery();
+  changePlan(1);
+  const other = randomUUID();
+  polar.checkouts.set(other, { ...checkout, id: other });
+  sub.checkout_id = other;
+  await refusedRecovery();
+  sub.checkout_id = checkout.id;
+  for (const change of [
+    { metadata: { carbon_binding: hash("other") } }, { external_customer_id: randomUUID() },
+    { customer_id: randomUUID() }, { subscription_id: randomUUID() }, { status: "confirmed" },
+    { amount: 1 }, { currency: "eur" }, { discount_id: randomUUID() }, { discount_amount: 1 },
+  ]) {
+    polar.checkouts.set(checkout.id, { ...checkout, ...change });
+    await refusedRecovery();
+  }
+  const otherPrice = structuredClone(checkout);
+  otherPrice.product_price_id = otherPrice.product.prices[0].id = randomUUID();
+  polar.checkouts.set(checkout.id, otherPrice);
+  await refusedRecovery();
+  polar.checkouts.set(checkout.id, checkout);
+  update({ discount_id: randomUUID() });
+  await refusedRecovery();
+  update({ discount_id: null });
+  await send();
+  assert.equal(await worker.verify(await workspace()), plans[1]);
+});
+
+test("a new checkout retires the prior changed-plan recovery marker", async t => {
+  const { store, id, visit, workspace, send, polar, worker } = await suspendedUpgrade(t);
+  const marker = () => store.one("SELECT * FROM split_billing_retries WHERE workspace=?", id);
+  assert(await marker());
+  await visit("max");
+  assert.equal(await marker(), undefined);
+  await send(polar.pay(id));
+  assert.equal(await worker.verify(await workspace()), plans[2]);
+});
+
+test("signed customer deletion clears the changed-plan marker before account removal", async t => {
+  const { store, id, workspace, send, polar, worker, update, pro } = await suspendedUpgrade(t);
+  update({ status: "canceled" });
+  await send();
+  assert(await store.one("SELECT 1 FROM split_billing_retries WHERE workspace=? AND attempt=0", id));
+  await send(polar.signed(id, "customer.deleted"));
+  assert.equal(await store.one("SELECT * FROM split_billing_retries WHERE workspace=?", id), undefined);
+  assert(await store.one("SELECT 1 FROM split_deleted_customers WHERE digest=?", hash(JSON.stringify([id, pro.customer]))));
+  update({ status: "active" });
+  await assert.rejects(send(), refused(409));
+  await assert.rejects(worker.verify(await workspace()), refused(402));
+});
+
+test("scheduled cancellation keeps the proof to period end but late events cannot restore a revoked plan", async t => {
+  const { worker, workspace, sub, send, update, polar, id, hosted } = await paidWorkspace(t);
+  update({ cancel_at_period_end: true, canceled_at: new Date().toISOString(), ends_at: sub.current_period_end });
+  await send();
+  const w = await workspace();
+  assert.equal(await worker.verify(w), plans[0]);
+  t.mock.timers.setTime(w.expires * 1000 - 1000);
+  assert.equal(await hosted.refresh(), 1);
+  assert.equal((await worker.verifiedAccess(w)).verifiedUntil, w.expires);
+  const delayed = polar.signed(id);
+  t.mock.timers.tick(1000);
+  await assert.rejects(worker.verify(w), refused(402));
+  update({ status: "canceled" });
+  sub.ended_at = sub.current_period_end;
+  await send();
+  await send(delayed);
+  assert.equal((await workspace()).subscription, null);
+  await assert.rejects(worker.verify(await workspace()), refused(402));
+});
 
 test("the dedicated organization token uses the SDK production server, never sandbox settings", async t => {
   const env = { CARBON_BOAT_POLAR_ORGANIZATION: randomUUID(), CARBON_BOAT_POLAR_TOKEN: "polar_oat_" + "a".repeat(40),
