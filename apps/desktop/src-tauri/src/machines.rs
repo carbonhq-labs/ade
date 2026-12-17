@@ -93,7 +93,7 @@ static SAVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// The saved list, read fresh: the Mac app may have changed it since.
 pub async fn load() -> Vec<Saved> {
     let Ok(path) = path().await else { return Vec::new() };
-    store::read_json(&path).await.unwrap_or_else(|e| {
+    load_at(&path).await.unwrap_or_else(|e| {
         eprintln!("[servers read err] {e:#}");
         Vec::new()
     })
@@ -104,15 +104,32 @@ pub async fn save(list: &[Saved]) -> Result<(), String> {
     write(list).await
 }
 
-/// The server's own write, made only while no app is connected to it. One
-/// that connected meanwhile read its list before this landed, so it is told
-/// to read again; [`crate::serve`] tells every app that connects the same.
+/// Keep retired managed entries out of both desktop reconnects and CLI probes.
+async fn load_at(path: &std::path::Path) -> anyhow::Result<Vec<Saved>> {
+    let mut list: Vec<Saved> = store::read_json(path).await?;
+    list.retain(|saved| saved.ssh.is_some() || !saved.url.starts_with("cloud://"));
+    Ok(list)
+}
+
+/// The server's own write, made only while no app is connected to it.
 async fn write(list: &[Saved]) -> Result<(), String> {
     let path = path().await.map_err(|e| e.to_string())?;
-    let body = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-    store::write_atomic(&path, body).await.map_err(|e| format!("{e:#}"))?;
+    write_at(&path, list).await?;
     tokio::spawn(crate::serve::host_call("reload_servers", Value::Null));
     Ok(())
+}
+
+/// Standalone edits must not erase entries this edition deliberately does not load.
+async fn write_at(path: &std::path::Path, list: &[Saved]) -> Result<(), String> {
+    let previous: Vec<Value> = store::read_json(path).await.map_err(|e| format!("{e:#}"))?;
+    let mut rows = list.iter().map(serde_json::to_value).collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    rows.extend(previous.into_iter().filter(|row| {
+        row.get("ssh").is_none_or(Value::is_null)
+            && row["url"].as_str().is_some_and(|url| url.starts_with("cloud://"))
+    }));
+    let body = serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())?;
+    store::write_atomic(path, body).await.map_err(|e| format!("{e:#}"))
 }
 
 /// Spelled the way a reader types it — `host:port`, `http://…`, `ws://…`, or
@@ -638,6 +655,36 @@ mod tests {
 
     fn machine(id: &str, name: &str) -> Saved {
         serde_json::from_value(json!({ "id": id, "name": name, "url": format!("wss://{name}.example") })).unwrap()
+    }
+
+    #[tokio::test]
+    async fn ignores_managed_rows_and_preserves_them_across_standalone_edits() {
+        let temp = std::env::temp_dir().join(format!("carbon-machines-{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir(&temp).await.unwrap();
+        let path = temp.join("servers.json");
+        let managed = json!({
+            "id": "cloud-old", "name": "Managed", "url": "cloud://old-machine",
+            "futureField": { "keep": true }, "off": false,
+        });
+        let user = machine("cloud-user", "user-managed");
+        let mut ssh = machine("ssh", "ssh-machine");
+        ssh.ssh = Some(ssh::parse("me@host.example").unwrap());
+        let rows = json!([managed, user, ssh]);
+        tokio::fs::write(&path, serde_json::to_vec(&rows).unwrap()).await.unwrap();
+        let mut active = load_at(&path).await.unwrap();
+        assert_eq!(active.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["cloud-user", "ssh"]);
+        active[0].name = "Renamed".into();
+        write_at(&path, &active).await.unwrap();
+        let stored: Vec<Value> = store::read_json(&path).await.unwrap();
+        assert_eq!(stored.iter().find(|row| row["id"] == "cloud-old"), Some(&managed));
+        assert_eq!(load_at(&path).await.unwrap()[0].name, "Renamed");
+        active.remove(0);
+        write_at(&path, &active).await.unwrap();
+        let stored: Vec<Value> = store::read_json(&path).await.unwrap();
+        assert_eq!(stored.len(), 2);
+        assert_eq!(stored.iter().find(|row| row["id"] == "cloud-old"), Some(&managed));
+        assert_eq!(load_at(&path).await.unwrap()[0].id, "ssh");
+        tokio::fs::remove_dir_all(temp).await.unwrap();
     }
 
     /// A server saying no is a refusal; a port nothing listens on is down.

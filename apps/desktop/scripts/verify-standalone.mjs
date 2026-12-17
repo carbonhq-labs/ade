@@ -1,6 +1,6 @@
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,10 +11,14 @@ const base = realpathSync(mkdtempSync(join(tmpdir(), "carbon-standalone-")));
 const binary = fileURLToPath(new URL("../src-tauri/target/debug/carbon-serve", import.meta.url));
 const children = [];
 const sockets = [];
+const legacy = { id: "legacy-managed", name: "Retired managed machine", url: "cloud://old-machine", futureField: { keep: true } };
+const userManaged = { id: "cloud-user", name: "User machine", url: "wss://user.example", off: true };
+const ssh = { id: "ssh-user", name: "SSH machine", url: "", ssh: { dest: "me@host.example" }, off: true };
 
 async function start(name) {
   const home = join(base, name);
   mkdirSync(home);
+  if (name === "local") writeFileSync(join(home, "servers.json"), JSON.stringify([legacy, userManaged, ssh]));
   const child = spawn(binary, ["--port", "0"], {
     env: { ...process.env, CARBON_HOME: home, CARBON_NO_ANALYTICS: "1", CARBON_LOCAL_GUEST: "1" },
     stdio: ["pipe", "ignore", "pipe"],
@@ -108,9 +112,16 @@ try {
 
   await orchestrate(local.home, { cmd: "add_server", name: "test-remote", address: remote.url, token: remote.token });
   const listed = await orchestrate(local.home, { cmd: "list_servers" });
-  assert(JSON.stringify(listed).includes("test-remote"));
+  const listing = JSON.stringify(listed);
+  assert(listing.includes("test-remote"));
+  assert(listing.includes("cloud-user"));
+  assert(listing.includes("ssh-user"));
+  assert(!listing.includes("legacy-managed"));
+  const stored = JSON.parse(readFileSync(join(local.home, "servers.json"), "utf8"));
+  assert.deepEqual(stored.find(row => row.id === legacy.id), legacy);
   await orchestrate(local.home, { cmd: "on_machine", machine: "test-remote", request: { cmd: "list_sessions" } });
   console.log("PASS token-authenticated user-managed server add/list and forwarded CLI request");
+  console.log("PASS legacy managed rows stay hidden and survive saves; SSH and user-managed rows remain visible");
 } finally {
   for (const ws of sockets) ws.close();
   await Promise.all(children.map(child => {
