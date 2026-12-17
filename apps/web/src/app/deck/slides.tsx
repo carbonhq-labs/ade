@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { count, money, pct } from "./format";
 import { Molecule } from "./Molecule";
 import {
-  ASSUMPTIONS, CAP_TABLE, ENTERPRISE, PLANS, RESULTS, SCENARIOS, YEARS, lifetimeValue, runwayWithoutRevenue,
+  ASSUMPTIONS, CAP_TABLE, ENTERPRISE, INFRA_PER_USER, PLANS, RESULTS, SCENARIOS, YEARS, lifetimeValue, runwayWithoutRevenue,
   type YearResult,
 } from "./model";
 import s from "./slides.module.css";
@@ -117,11 +117,13 @@ function Legend() {
 
 const goal = RESULTS.goal;
 const goal2029 = SCENARIOS.find((sc) => sc.id === "goal")!.years[2];
-const minCash = Math.min(...Object.values(RESULTS).flatMap((rs) => rs.map((r) => r.cash)));
+const lowestCash = SCENARIOS.flatMap((sc) => RESULTS[sc.id].map((r) => ({ name: sc.name, year: r.year, cash: r.cash })))
+  .reduce((a, b) => (b.cash < a.cash ? b : a));
 const selfServeMargin =
   PLANS.reduce((sum, p, i) => sum + [0.5, 0.34, 0.16][i] * p.price * (p.margin[0] + p.margin[1]) / 2, 0) / goal2029.arpu
-  - ASSUMPTIONS.paymentFees;
-const entMargin = (ENTERPRISE.margin[0] + ENTERPRISE.margin[1]) / 2 - ASSUMPTIONS.paymentFees;
+  - ASSUMPTIONS.paymentFees - INFRA_PER_USER / goal2029.arpu;
+const entMargin = (ENTERPRISE.margin[0] + ENTERPRISE.margin[1]) / 2 - ASSUMPTIONS.paymentFees
+  - (INFRA_PER_USER * ASSUMPTIONS.enterpriseSeats) / ENTERPRISE.price;
 const ltvSelfServe = lifetimeValue(goal2029.arpu, selfServeMargin, ASSUMPTIONS.churn.selfServe);
 const ltvEnterprise = lifetimeValue(ENTERPRISE.price, entMargin, ASSUMPTIONS.churn.enterprise);
 
@@ -587,7 +589,7 @@ export const SLIDES: Slide[] = [
             <div className={s.kv}>
               <p><span>Average price, 2027 → 2029</span><strong>$34 → $40.50 a month</strong></p>
               <p><span>Plan mix, 2029</span><strong>50% Plus · 34% Pro · 16% Max</strong></p>
-              <p><span>Gross margin after fees</span><strong>{pct(selfServeMargin)}</strong></p>
+              <p><span>Gross margin after fees and hosting</span><strong>{pct(selfServeMargin)}</strong></p>
               <p><span>Monthly churn <Tag kind="assumption" /></span><strong>{pct(ASSUMPTIONS.churn.selfServe)}</strong></p>
               <p data-total><span>Lifetime value (gross profit)</span><strong>${count(ltvSelfServe)}</strong></p>
               <p><span>Most it can pay to win one, at 3:1</span><strong>${count(ltvSelfServe / 3)}</strong></p>
@@ -598,7 +600,7 @@ export const SLIDES: Slide[] = [
             <div className={s.kv}>
               <p><span>Average price, goal</span><strong>$1,000 a month · $12,000 a year</strong></p>
               <p><span>Compute included</span><strong>1.5M minutes + $1,000 of credits</strong></p>
-              <p><span>Gross margin after fees</span><strong>{pct(entMargin)}</strong></p>
+              <p><span>Gross margin after fees and hosting</span><strong>{pct(entMargin)}</strong></p>
               <p><span>Monthly churn <Tag kind="assumption" /></span><strong>{pct(ASSUMPTIONS.churn.enterprise, 1)}</strong></p>
               <p data-total><span>Lifetime value (gross profit)</span><strong>${count(ltvEnterprise)}</strong></p>
               <p><span>Most it can pay to win one, at 3:1</span><strong>${count(ltvEnterprise / 3)}</strong></p>
@@ -697,23 +699,69 @@ export const SLIDES: Slide[] = [
     id: "pnl", chapter: "Financials",
     render: () => (
       <>
-        <Title wide>P&amp;L: growth paid for by revenue, close to break-even in every case.</Title>
+        <Title wide>P&amp;L: profitable every year in every case, with hiring and marketing paced by revenue.</Title>
         <Statement rows={[
           { label: "Revenue", get: (r) => money(r.revenue), strong: true },
           { label: "of which enterprise", get: (r) => money(r.entRevenue), sub: true },
-          { label: "Machines and AI credits", get: (r) => money(-r.cogs) },
+          { label: "Boat, AI credits, Neon, Cloudflare", get: (r) => money(-r.cogs) },
           { label: "Payment fees", get: (r) => money(-r.fees) },
           { label: "Gross profit", get: (r) => money(r.grossProfit), strong: true },
           { label: "Gross margin", get: (r) => pct(r.grossMargin), sub: true },
-          { label: "R&D", get: (r) => money(-r.rnd) },
+          { label: "R&D, net of research credit", get: (r) => money(-r.rnd) },
           { label: "Sales and marketing", get: (r) => money(-r.sm) },
           { label: "General and admin", get: (r) => money(-r.ga) },
           { label: "EBITDA", get: (r) => money(r.ebitda), strong: true },
-          { label: "Tax", get: (r) => money(-r.tax) },
+          { label: "Corporate tax, France and US", get: (r) => money(-r.tax) },
           { label: "Net income", get: (r) => money(r.netIncome), strong: true },
+          { label: "Tools and infra, included above", get: (r) => money(-(r.aiPlans + r.workspace + r.otherSoftware + r.ramp + r.neon + r.cloudflare)), sub: true },
           { label: "Headcount, year-end", get: (r) => count(r.headcount), sub: true },
         ]} />
-        <Source>Revenue: mean of opening and closing ARR from the report&apos;s scenarios; enterprise opens mid 2027. Costs are a proposal: ${count(ASSUMPTIONS.costPerHead / 1000)}k per person a year, one person per ${count(ASSUMPTIONS.arrPerHead / 1000)}k of ARR, marketing {pct(ASSUMPTIONS.marketingShare)} of revenue + ${count(ASSUMPTIONS.marketingFixed / 1000)}k, {pct(ASSUMPTIONS.taxRate)} tax after losses.</Source>
+      </>
+    ),
+  },
+  {
+    id: "costs", chapter: "Financials",
+    render: () => (
+      <>
+        <Title wide>Costs: every line the company pays, from machines to the team&apos;s AI plans.</Title>
+        <Statement rows={[
+          { label: "Boat machines", get: (r) => money(r.boat) },
+          { label: "AI credits", get: (r) => money(r.credits) },
+          { label: "Neon database", get: (r) => money(r.neon) },
+          { label: "Cloudflare", get: (r) => money(r.cloudflare) },
+          { label: "Payment fees", get: (r) => money(r.fees) },
+          { label: "Salaries", get: (r) => money(r.salaries) },
+          { label: "Employer charges, after JEI", get: (r) => money(r.employerCharges - r.jei) },
+          { label: "AI plans for the team", get: (r) => money(r.aiPlans) },
+          { label: "Google Workspace", get: (r) => money(r.workspace) },
+          { label: "Other software", get: (r) => money(r.otherSoftware) },
+          { label: "Ramp", get: (r) => money(r.ramp) },
+          { label: "Marketing", get: (r) => money(r.marketing) },
+          { label: "Office and admin", get: (r) => money(r.office + r.delaware) },
+          { label: "Total, before research credit", get: (r) => money(r.cogs + r.fees + r.opex + r.cir), strong: true },
+        ]} />
+        <Source>Proposals. AI plans: Claude, Codex and Gemini at $200 a month each for engineers ({pct(ASSUMPTIONS.engineerShare)} of the team), Claude and Codex at $100 each for everyone else. AI credits cost a tenth of face value. Neon ${count(ASSUMPTIONS.neon.fixed / 1000)}k a year + ${ASSUMPTIONS.neon.perUser.toFixed(2)} per user a month, Cloudflare ${count(ASSUMPTIONS.cloudflare.fixed / 1000)}k + ${ASSUMPTIONS.cloudflare.perUser.toFixed(2)}, an enterprise account counting as {ASSUMPTIONS.enterpriseSeats} users. Google Workspace ${ASSUMPTIONS.workspacePerUser} and Ramp Plus ${ASSUMPTIONS.rampPerUser} per user a month. Other software (GitHub, Linear, Figma) ${count(ASSUMPTIONS.otherSoftwarePerHead)} per person a year. Tools, Neon and Cloudflare are sized for 2027, then grow 3x a year in Low and 2x in the other cases.</Source>
+      </>
+    ),
+  },
+  {
+    id: "taxes", chapter: "Financials",
+    render: () => (
+      <>
+        <Title wide>Taxes: France&apos;s credits about cancel its payroll charges; the US taxes early, spreading French research over 15 years.</Title>
+        <Statement rows={[
+          { label: "Employer charges, France", get: (r) => money(r.employerCharges) },
+          { label: "JEI relief on R&D staff", get: (r) => money(-r.jei) },
+          { label: "Research tax credit (CIR)", get: (r) => money(-r.cir) },
+          { label: "French corporate tax", get: (r) => money(r.frenchTax) },
+          { label: "US federal tax", get: (r) => money(r.federalTax) },
+          { label: "US state tax", get: (r) => money(r.stateTax) },
+          { label: "Delaware franchise tax", get: (r) => money(r.delaware) },
+          { label: "Taxes, net", get: (r) => money(r.employerCharges - r.jei - r.cir + r.frenchTax + r.federalTax + r.stateTax + r.delaware), strong: true },
+          { label: "VAT and sales tax collected", get: (r) => money(r.vatCollected), sub: true },
+          { label: "Owed at year-end", get: (r) => money(r.vatOwed), sub: true },
+        ]} />
+        <Source>Proposal: a Delaware company sells; a French subsidiary employs the team and bills it costs + {pct(ASSUMPTIONS.tax.markup)}, so French corporate tax ({pct(ASSUMPTIONS.tax.franceRate)}) falls on that markup. Employer charges {pct(ASSUMPTIONS.tax.employerCharges)} of gross. JEI exempts ~{pct(ASSUMPTIONS.tax.jeiRate)} of R&D salaries, capped at €240,300 a year; CIR is {pct(ASSUMPTIONS.tax.cirRate)} of R&D staff cost + {pct(ASSUMPTIONS.tax.cirOverhead)}, refunded the next year. US: {pct(ASSUMPTIONS.tax.federalRate)} federal, ~{pct(ASSUMPTIONS.tax.stateRate)} state on the {pct(ASSUMPTIONS.tax.usRevenueShare)} US share, past losses capped at {pct(ASSUMPTIONS.tax.nolLimit)} of income, research done abroad amortized over {ASSUMPTIONS.tax.foreignResearchYears} years. VAT and sales tax are added to the price and passed on.</Source>
       </>
     ),
   },
@@ -725,16 +773,18 @@ export const SLIDES: Slide[] = [
         <Statement rows={[
           { label: "Cash", get: (r) => money(r.cash) },
           { label: "Receivables", get: (r) => money(r.receivables) },
+          { label: "Research tax credit due", get: (r) => money(r.cirDue) },
           { label: "Total assets", get: (r) => money(r.totalAssets), strong: true },
           { label: "Payables", get: (r) => money(r.payables) },
           { label: "Deferred revenue", get: (r) => money(r.deferred) },
+          { label: "VAT and sales tax owed", get: (r) => money(r.vatOwed) },
           { label: "Total liabilities", get: (r) => money(r.totalLiabilities), strong: true },
           { label: "Paid-in capital and SAFE", get: (r) => money(r.paidIn) },
           { label: "Retained earnings", get: (r) => money(r.retained) },
           { label: "Total equity", get: (r) => money(r.totalEquity), strong: true },
           { label: "Liabilities and equity", get: (r) => money(r.totalLiabilities + r.totalEquity), sub: true },
         ]} />
-        <Source>Year-end. Monthly plans are paid upfront and enterprise pays yearly upfront, so deferred revenue grows with enterprise. Enterprise invoices are paid within a month; suppliers are paid within a month. The SAFE sits in equity until it converts.</Source>
+        <Source>Year-end. Monthly plans are paid upfront and enterprise pays yearly upfront, so deferred revenue grows with enterprise. France refunds each year&apos;s research credit the year after; VAT and sales tax are remitted quarterly. Enterprise invoices are paid within a month; suppliers are paid within a month. The SAFE sits in equity until it converts.</Source>
       </>
     ),
   },
@@ -753,7 +803,7 @@ export const SLIDES: Slide[] = [
           { label: "Cash, year-end", get: (r) => money(r.cash), strong: true },
         ]} />
         <div className={s.callouts}>
-          <p><strong>{money(minCash)}</strong> is the lowest year-end cash in any case (Low, 2028). No further round is needed to reach any scenario.</p>
+          <p><strong>{money(lowestCash.cash)}</strong> is the lowest year-end cash in any case ({lowestCash.name}, {lowestCash.year}). No further round is needed to reach any scenario.</p>
           <p><strong>{runwayWithoutRevenue()} months</strong> is how long the SAFE lasts with no revenue at all, at the planned team.</p>
           <p>A later round would fund Carbon&apos;s own infrastructure, gateway and models, which are not in these numbers.</p>
         </div>
@@ -824,6 +874,32 @@ export const SLIDES: Slide[] = [
           </div>
         </div>
       </>
+    ),
+  },
+  {
+    id: "contact", chapter: "Contact",
+    render: () => (
+      <div className={s.cover}>
+        <div className={s.coverText}>
+          <h1 className={s.coverTitle}>Let&apos;s talk.</h1>
+          <dl className={s.contact}>
+            {[
+              ["Founder", "Matthieu Duchatellier", null],
+              ["Website", "matthieu.pm", "https://matthieu.pm"],
+              ["X", "x.com/matthieu_pm", "https://x.com/matthieu_pm"],
+              ["GitHub", "github.com/matthieu-pm", "https://github.com/matthieu-pm"],
+              ["Carbon", "carbonhq.sh", "https://carbonhq.sh"],
+              ["Source", "github.com/carbonhq-labs/ade", "https://github.com/carbonhq-labs/ade"],
+            ].map(([label, value, href]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>{href ? <a href={href} target="_blank" rel="noreferrer">{value}</a> : value}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+        <Molecule size={480} presence="idle" />
+      </div>
     ),
   },
 ];

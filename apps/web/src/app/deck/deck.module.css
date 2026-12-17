@@ -174,4 +174,5 @@
     print-color-adjust: exact;
     -webkit-print-color-adjust: exact;
   }
+  .slide:last-of-type { break-after: auto; }
 }
