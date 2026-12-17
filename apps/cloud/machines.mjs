@@ -531,7 +531,16 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
     requireThat(machines.every(m => m.state === "stopped" && !busy.has(m.id)), "Wait for all machines to stop.", 409);
     for (const m of machines) await exclusive(m.id, () => stop(m, true));
   }
-  return { act, sweep, testTask, finishTask, discardStopped, annotate: lease.annotate, jobEnabled, access, touch: lease.touch,
+  async function discardStoppedMachine(workspace, id, provider) {
+    requireThat(workerGuard && driver.verifyStopped && !busy.has(id), "Use the dedicated cleanup worker.", 409);
+    return exclusive(id, () => atomic(async () => {
+      const m = await one(`SELECT * FROM machines WHERE workspace=? AND id=? AND provider=?
+        AND state='stopped' AND deadline IS NULL` + store.lock, workspace, id, provider);
+      requireThat(m, "Confirm the stopped machine and disk.", 409);
+      await stop(m, true);
+    }));
+  }
+  return { act, sweep, testTask, finishTask, discardStopped, discardStoppedMachine, annotate: lease.annotate, jobEnabled, access, touch: lease.touch,
     requireSettled, exclusive,
     share: (w, uid, id, audience, users, changed) => withStableAccess(id, () => atomic(async () => {
       await store.access(w.id, uid, false, true);

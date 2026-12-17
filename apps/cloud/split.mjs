@@ -4,9 +4,9 @@ import { readFile } from "node:fs/promises";
 import { deployment, preflight } from "./splitDeployment.mjs";
 import { grantMonitor, login } from "./splitRoles.mjs";
 import { hostedApi } from "./splitApi.mjs";
-import { privateBoatWorker, privateWorker } from "./splitWorker.mjs";
+import { cleanupBoatMachine, privateBoatWorker, privateWorker } from "./splitWorker.mjs";
 import { local } from "./local.mjs";
-import { plans } from "./plans.mjs";
+import { plans, Refusal } from "./plans.mjs";
 import { livePolar, sandbox } from "./billing.mjs";
 import { billingService, resendVerification, verificationMail } from "./splitProviders.mjs";
 import { setupService } from "./splitSetup.mjs";
@@ -21,7 +21,7 @@ const signIn = env.CARBON_SPLIT_PROFILE === "signin";
 const boat = signIn || env.CARBON_SPLIT_PROFILE === "boat";
 const hosted = boat && ["boat-api","boat-billing","boat-setup"].includes(role);
 const config = {
-  role: hosted ? role.slice(5) : role === "grant-monitor" ? "status" : ["boat-check","boat-worker"].includes(role) ? "worker" : role,
+  role: hosted ? role.slice(5) : role === "grant-monitor" ? "status" : ["boat-check","boat-worker","boat-cleanup"].includes(role) ? "worker" : role,
   deployment: env.CARBON_SPLIT_NAME, profile: signIn ? "boat" : env.CARBON_SPLIT_PROFILE,
   databaseUrl: env.CARBON_SPLIT_DATABASE_URL, file: env.CARBON_SPLIT_FILE,
   url: env.CARBON_SPLIT_URL, dispatchSecret: env.CARBON_DISPATCH_SECRET,
@@ -37,7 +37,7 @@ function hostedEnvironment() {
   const worker = ["DISPATCH_SECRET","WORKER_SECRET","ENCRYPTION_SECRET"];
   const roles = {
     migrate: [...worker, "IDENTITY_SECRET"], status: ["DISPATCH_SECRET"], "grant-monitor": ["DISPATCH_SECRET"],
-    monitor: ["SPLIT_INVENTORY"], "boat-check": worker,
+    monitor: ["SPLIT_INVENTORY"], "boat-check": worker, "boat-cleanup": worker,
     "boat-api": ["DISPATCH_SECRET","IDENTITY_SECRET","BOAT_SENDMAIL"],
     "boat-billing": ["BOAT_POLAR_TOKEN","BOAT_POLAR_WEBHOOK","BOAT_PROOF_PRIVATE_KEY"],
     "boat-setup": ["ENCRYPTION_SECRET"],
@@ -58,6 +58,9 @@ function hostedEnvironment() {
   if (!offline && role === "boat-worker") {
     allowed.add("CARBON_BOAT_APPROVE");
     allowed.add("CARBON_BOAT_PUBLISH_APPROVE");
+  }
+  if (!offline && role === "boat-cleanup") {
+    for (const key of ["APPROVE", "TEAM", "WORKSPACE", "MACHINE", "PROVIDER", "VERIFIED", "CONFIRM"]) allowed.add("CARBON_BOAT_CLEANUP_" + key);
   }
   for (const key of Object.keys(env)) {
     if (env[key] && !allowed.has(key) && /^(CARBON_|POLAR_|GITHUB_APP_|BETTER_AUTH_|DESKTOP_ORIGIN$|ANTHROPIC_API_KEY$|GITHUB_TOKEN$|GH_TOKEN$)/.test(key)) {
@@ -81,6 +84,9 @@ function hostedEnvironment() {
 }
 
 export async function run({ mail, betaMode, betaEmails, boatWindow, onBoatLimit, automationEvents = true, listen = (server, port) => server.listen(port, "127.0.0.1") } = {}) {
+  if (role === "boat-cleanup" && (!import.meta.main || process.argv.length !== (offline ? 4 : 3))) {
+    throw new Error("Use the exact cleanup command without additional arguments.");
+  }
   if (boatWindow !== undefined && role !== "boat-worker") throw new Error("Keep the Boat window on the worker.");
   if ((betaMode !== undefined || betaEmails !== undefined) && (role !== "boat-api" || signIn)) {
     throw new Error("Keep beta access on the hosted API.");
@@ -113,7 +119,7 @@ export async function run({ mail, betaMode, betaEmails, boatWindow, onBoatLimit,
     config.approvePublishing = env.CARBON_BOAT_PUBLISH_APPROVE;
   }
   if (boat) {
-    if ((!hosted && !["boat-check","boat-worker","migrate","status","monitor","grant-monitor"].includes(role)) ||
+    if ((!hosted && !["boat-check","boat-worker","boat-cleanup","migrate","status","monitor","grant-monitor"].includes(role)) ||
         env.CARBON_PROOF_PUBLIC_KEY || env.CARBON_SPLIT_BILLING_PORT || env.CARBON_SPLIT_SENDMAIL ||
         plans.some(p => env[`CARBON_SPLIT_${p.id.toUpperCase()}_PRODUCT`])) throw new Error("Keep rehearsal settings separate.");
     config.proofKeys = { publicKey: env.CARBON_BOAT_PROOF_PUBLIC_KEY };
@@ -172,6 +178,14 @@ export async function run({ mail, betaMode, betaEmails, boatWindow, onBoatLimit,
     else app = config.role === "api" ? await hostedApi({ ...config, betaMode, betaEmails, automationEvents }) : await billingService(config);
     try { listen(app.server, port); await once(app.server, "listening"); }
     catch (error) { await app.close(); throw error; }
+  } else if (boat && role === "boat-cleanup") {
+    await cleanupBoatMachine({ ...config, approveCleanup: env.CARBON_BOAT_CLEANUP_APPROVE }, {
+      teamId: env.CARBON_BOAT_CLEANUP_TEAM, verified: env.CARBON_BOAT_CLEANUP_VERIFIED,
+      workspace: env.CARBON_BOAT_CLEANUP_WORKSPACE, machine: env.CARBON_BOAT_CLEANUP_MACHINE,
+      provider: env.CARBON_BOAT_CLEANUP_PROVIDER, confirm: env.CARBON_BOAT_CLEANUP_CONFIRM,
+    });
+    console.log("Stopped disk absent. Machine marked deleted.");
+    return;
   } else if (boat && role === "boat-worker") {
     const port = Number(env.CARBON_BOAT_PREVIEW_PORT);
     if (config.delivery && !(Number.isInteger(port) && port > 0 && port <= 65535)) throw new Error("Choose a preview port.");
@@ -219,7 +233,8 @@ export async function run({ mail, betaMode, betaEmails, boatWindow, onBoatLimit,
   console.log(`${boat ? "Private" : "Rehearsal"} ${role} ready`);
 }
 
-if (import.meta.main) run().catch(() => {
-  console.error("Cannot start split service. Check role, dedicated database, migration, secrets and worker ownership.");
+if (import.meta.main) run().catch(error => {
+  if (role === "boat-cleanup") console.error("Cleanup not confirmed.", error instanceof Refusal ? error.message : "Check role settings, database and inventory.");
+  else console.error("Cannot start split service. Check role, dedicated database, migration, secrets and worker ownership.");
   process.exitCode = 1;
 });

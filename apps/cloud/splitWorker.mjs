@@ -9,7 +9,8 @@ import { machines } from "./machines.mjs";
 import { taskActivity } from "./taskActivity.mjs";
 import { taskApi } from "./taskApi.mjs";
 import { now, Refusal, requireThat, sizes } from "./plans.mjs";
-import { privateTaskDriver } from "./boat.mjs";
+import { hash } from "./store.mjs";
+import { privateCleanupDriver, privateTaskDriver } from "./boat.mjs";
 import { boatWindow, checkTime } from "./boatWindow.mjs";
 import { workerWorkflows } from "./splitWorkflows.mjs";
 
@@ -27,6 +28,98 @@ export async function privateBoatWorker(config, transport) {
     config = { ...config, boatWindow: boatWindow(config.boatWindow, config.deployment) };
   }
   return runWorker(config, guard => privateTaskDriver(guard, transport, config));
+}
+
+export async function cleanupBoatMachine(config, { teamId, workspace, machine, provider, verified, confirm }, boat) {
+  const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  const target = `${config.deployment} ${teamId} ${workspace} ${machine} ${provider}`;
+  const reconcile = confirm === `RECONCILE ${target}`;
+  requireThat(config.profile === "boat" && config.delivery === true && config.organizationId && config.role === "worker" &&
+    !config.publisher && config.approveCleanup === config.deployment && config.deployment &&
+    typeof teamId === "string" && /^[a-zA-Z0-9_-]{8,128}$/.test(teamId) &&
+    [workspace, machine].every(id => typeof id === "string" && uuid.test(id)) &&
+    typeof provider === "string" && /^bx_\w+$/.test(provider) && (reconcile || confirm === `DELETE ${target}`),
+  "Approve cleanup for this deployment, workspace, machine and disk.", 403);
+  const { store } = await deployment(config);
+  let owner, timer, renewing, failed;
+  async function checkTarget() {
+    const w = await store.one(`SELECT owner FROM workspaces WHERE id=? AND customer IS NOT NULL AND plan IS NULL
+      AND subscription IS NULL AND period IS NULL AND expires IS NULL AND checkout IS NULL FOR UPDATE`, workspace);
+    requireThat(w && !await store.one("SELECT 1 FROM split_entitlements WHERE workspace=?", workspace),
+      "Confirm subscription revocation first.", 409);
+    requireThat(verified === `CANCELLATION AND DELETION REQUEST FROM ${w.owner}`,
+      "Verify cancellation and the workspace owner's request.", 403);
+    requireThat(await store.one("SELECT 1 FROM dispatch_lock WHERE id=1 FOR UPDATE"), "Dispatch unavailable.", 503);
+    const m = await store.one(`SELECT session,(SELECT max(id) FROM usage WHERE machine=m.id) AS reservation
+      FROM machines m WHERE m.id=? AND m.workspace=? AND m.creator=?
+      AND m.kind IN ('task','atom') AND m.audience='private' AND m.provider=? AND m.state='stopped' AND m.deadline IS NULL
+      AND NOT EXISTS (SELECT 1 FROM machines WHERE provider=m.provider AND id<>m.id) FOR UPDATE`,
+    machine, workspace, w.owner, provider);
+    requireThat(m?.reservation, "Check the stopped private machine and unique disk.", 409);
+    requireThat(!await store.one(`SELECT 1 FROM dispatch_jobs WHERE workspace=? AND
+      (finished IS NULL OR state IN ('queued','claimed') OR lease IS NOT NULL OR "leaseUntil" IS NOT NULL OR payload IS NOT NULL)`,
+    workspace), "Drain workspace dispatch first.", 409);
+    requireThat(!await store.one(`SELECT 1 FROM machines m WHERE id=? AND (
+      NOT EXISTS (SELECT 1 FROM machine_leases WHERE machine=m.id AND reason IS NOT NULL AND extending IS NULL
+        AND awake IS NULL AND active_since IS NULL AND working=0 AND waiting=0 AND job=0)
+      OR EXISTS (SELECT 1 FROM usage WHERE machine=m.id AND ("end" IS NULL OR "end">? OR started IS NULL
+        OR "end"<started OR workspace IS DISTINCT FROM m.workspace OR weight IS DISTINCT FROM m.weight))
+      OR EXISTS (SELECT 1 FROM api_writes WHERE machine=m.id AND accepted<>1)
+      OR EXISTS (SELECT 1 FROM pending_prompts WHERE machine=m.id)
+      OR EXISTS (SELECT 1 FROM machine_jobs WHERE machine=m.id)
+      OR EXISTS (SELECT 1 FROM schedule_runs WHERE machine=m.id AND finished IS NULL)
+      OR EXISTS (SELECT 1 FROM schedules WHERE atom=m.id)
+      OR EXISTS (SELECT 1 FROM review_rounds WHERE machine=m.id)
+      OR EXISTS (SELECT 1 FROM task_delivery WHERE machine=m.id)
+      OR EXISTS (SELECT 1 FROM port_previews WHERE machine=m.id)
+      OR EXISTS (SELECT 1 FROM hosted_handoffs WHERE machine=m.id)
+      OR EXISTS (SELECT 1 FROM hosted_holds WHERE machine=m.id)
+      OR EXISTS (SELECT 1 FROM grants WHERE resource=m.id))`, machine, now()),
+    "Resolve reservations, pending work and external links first.", 409);
+    return JSON.stringify(["carbon/stopped-disk/v1", target, w.owner, m.session, m.reservation]);
+  }
+  async function approved() {
+    const source = await checkTarget();
+    requireThat(await store.one("SELECT 1 FROM task_events WHERE machine=? AND source=? AND kind='cleanup' AND private=1",
+      machine, hash(source)), "No matching approved disk removal.", 409);
+  }
+  async function guard() {
+    requireThat(!failed, "Worker lease renewal failed.", 503);
+    await owner.guard();
+  }
+  const driver = privateCleanupDriver(guard, config, teamId, reconcile, boat);
+  const activity = taskActivity(store, driver, true);
+  async function finish() {
+    await approved();
+    const fleet = machines(store, driver, null, environments(store), { authSecret: config.encryptionSecret, workerGuard: guard, activity });
+    await fleet.discardStoppedMachine(workspace, machine, provider);
+    await owner.renew();
+    await owner.release();
+  }
+  try {
+    await store.atomic(async () => {
+      const runtime = await store.one(`SELECT owner,expires FROM split_runtime WHERE id=1 AND expires<=?
+        AND available_sizes IS NULL FOR UPDATE`, now());
+      requireThat(runtime && ((runtime.owner === null && runtime.expires === 0) || reconcile),
+        "Shut the worker down cleanly.", 409);
+      owner = await acquireWorker(store, true);
+      if (reconcile) return finish();
+      const source = await checkTarget();
+      await driver.verifyStopped(machine, provider);
+      await guard();
+      await activity.record(machine, "cleanup", { source });
+    });
+    if (reconcile) return;
+    timer = setInterval(() => {
+      renewing ??= owner.renew().catch(() => { failed = true; }).finally(() => { renewing = null; });
+    }, 10_000);
+    await store.atomic(finish);
+  } finally {
+    clearInterval(timer);
+    await renewing;
+    try { await owner?.release(); }
+    finally { await store.close(); }
+  }
 }
 
 async function runWorker(config, connect) {

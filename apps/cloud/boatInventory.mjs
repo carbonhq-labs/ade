@@ -42,6 +42,10 @@ export function hostedAllocation(boat, { deployment, workerSecret }) {
       row.labels.carbon_allocation === proof(id) && (!provider || row.id === provider), "Cannot verify the interrupted allocation.", 409);
     return row;
   }
+  async function discard(id, provider) {
+    await boat("delete", provider, "--yes");
+    requireThat(!(await fleet()).some(vm => vm.id === provider || vm.labels?.carbon_cloud === id), "Boat cleanup still pending.", 503);
+  }
   return {
     label: id => "carbon_allocation=" + proof(id),
     async verifyFleet(op, provider) {
@@ -67,8 +71,14 @@ export function hostedAllocation(boat, { deployment, workerSecret }) {
       const row = await find(id, provider);
       if (!row) return;
       if (!provider) await remember(row.id);
-      await boat("delete", row.id, "--yes");
-      requireThat(!(await fleet()).some(vm => vm.id === row.id || vm.labels?.carbon_cloud === id), "Boat cleanup still pending.", 503);
+      await discard(id, row.id);
+    },
+    async removeStopped(id, provider, reconcile) {
+      requireThat(provider != null, "Missing machine identity.", 409);
+      const row = await find(id, provider);
+      if (reconcile) return requireThat(!row, "The disk is still present.", 409);
+      requireThat(row && ["archived", "stopped"].includes(row.state), "Cannot confirm Boat stop.", 503);
+      await discard(id, row.id);
     },
   };
 }

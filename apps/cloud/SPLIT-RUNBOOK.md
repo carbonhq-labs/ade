@@ -139,9 +139,31 @@ The manifest binds the mode, deployment name, HTTPS origin, ordered product IDs 
 
 The worker checks fleet availability and owns the lease before issuing Boat commands. It uses private machines, a bounded TTL, authenticated forwarding and the same reservation across reconnects. After a failure fence the old worker and compare provider inventory before takeover. Verify the machine ID, guest session, receipt and usage; never infer continuity from a successful reconnect alone. Version 4 and 5 handle task creation and replies. Version 6 adds [queued private workflows](#queued-private-workflows), not interactive jobs or snapshot builds.
 
-Reservations and renewals end no later than the signed proof's freshness cutoff or the subscription expiry, whichever comes first. A missing, conflicting or out-of-bounds reservation blocks reattachment. Stop retains a Boat disk. **Offline `erase` is disabled for Boat**. Keep the workspace and provider IDs until an independent operator verifies disk removal by ID and label and rules out pending work. For private v7 accounts see [offline removal](HOSTED-ACCOUNT-REMOVAL.md).
+Reservations and renewals end no later than the signed proof's freshness cutoff or the subscription expiry, whichever comes first. A missing, conflicting or out-of-bounds reservation blocks reattachment. Stop retains a Boat disk. **Offline `erase` is disabled for Boat**. For private v7 see [single-disk cleanup](#single-disk-cleanup) or [offline account removal](HOSTED-ACCOUNT-REMOVAL.md).
 
 `privateBoat.test.mjs` uses disposable Postgres, a test signing key, a real local `carbon-serve` with a fixture agent, and simulated Boat CLI, tunnels and model upstream. It checks the actual HTTP gateway, worker replacement, duplicate requests, revocation and stop. It does not prove live Boat, live payments or production readiness.
+
+### Single-disk cleanup
+
+**Operator only, hosted v7.** Cancellation stops compute but does not authorize disk deletion. Independently verify the owner's identity and explicit request for this one disk, retention obligations and actual cancellation with billing. A charge failure, lookup outage, suspension, expired proof or scheduled cancellation is not enough. The worker sees revoked access, not why it was revoked. Do not proceed if uncertain.
+
+1. Close admission, drain dispatch, stop the worker cleanly and fence restarts and other provider writers. Confirm the target is a stopped, private, workspace-owner task or Atom with no active reservation, pending prompts, uncertain writes, shares, previews or linked work. Record its workspace, owner, machine UUID and saved Boat ID. Compare a complete provider inventory with independent records, including the other disks. Never change database flags to make a machine eligible.
+2. From `apps/cloud` use Node 24 and only the hosted v7 `boat-check` environment (restricted worker login, public pins and three worker-side secrets). Run `node split.mjs preflight boat-cleanup` before adding approvals. Use the dedicated operator Boat CLI login, not an API key. No compute window, publishing credentials or `CARBON_BOAT_APPROVE`.
+3. For `node split.mjs boat-cleanup` alone, inject the following variables, each prefixed with `CARBON_BOAT_CLEANUP_`. Use exact values from the approved request, not a pasted command from a requester.
+
+   | Suffix | Value |
+   | --- | --- |
+   | `APPROVE` | Deployment name |
+   | `TEAM` | Independently pinned Boat team ID, **not** the Polar organization |
+   | `WORKSPACE`, `MACHINE`, `PROVIDER` | Workspace UUID, machine UUID, saved `bx_…` ID, respectively |
+   | `VERIFIED` | `CANCELLATION AND DELETION REQUEST FROM <owner-UUID>` |
+   | `CONFIRM` | `DELETE <deployment> <team> <workspace> <machine> <provider>` |
+
+The command holds the worker lease without claiming jobs, starting machines or sweeping siblings. It checks the Boat team, ownership, signed allocation, stopped state and unique ID/label match, records approval, checks again and deletes by ID. Only confirmed absence by **both** ID and label permits the database cleanup. Usage, receipts, workspace and account remain. Recheck inventory independently and verify siblings before reopening admission.
+
+**Interrupted or uncertain result:** fence the process and inspect the database and provider. Before approval, a crash rolls back the lease and no deletion has started. After approval, let the lease expire. If already deleted in Carbon, do not repeat. If the disk is absent but Carbon still records it as stopped, repeat the checks and use `RECONCILE` instead of `DELETE` in `CONFIRM`. This never sends a delete. It requires the saved approval for the same target, session and reservation, and a fresh complete inventory in the pinned team. A failed reconciliation leaves the old lease in place. If the disk remains, investigate and obtain fresh approval before retrying `DELETE` after clean shutdown. If a worker takeover is needed, escalate rather than start compute or clear a lease by hand. Never infer consent from a missing disk.
+
+Local drill: `node --test boatCleanup.test.mjs` with a disposable Postgres socket as above. The CLI, billing and guest fixtures use synthetic data; no live provider is tested.
 
 ## Hosted onboarding
 
