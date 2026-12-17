@@ -1,9 +1,0 @@
-#!/bin/sh
-set -eu
-umask 077
-key="$HOME/credential"
-if [ -f "$key" ]; then
-  boat-cli login --key-stdin --json < "$key" >/dev/null 2>&1
-  rm "$key"
-fi
-exec boat-cli "$@"

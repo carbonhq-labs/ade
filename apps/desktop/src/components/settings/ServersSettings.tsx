@@ -208,8 +208,7 @@ export default function ServersSettings({ reveal }: { reveal?: string }) {
   useLayoutEffect(() => {
     if (reveal === "Remote access") pick(LOCAL);
     else if (reveal && reveal !== "Add server") {
-      const eligible = (server: ServerInfo) => reveal !== "Wake command" || !server.id.startsWith("cloud-");
-      const server = current && eligible(current) ? current : servers.find(eligible);
+      const server = current ?? servers[0];
       if (server) pick(server.id);
     }
   }, [reveal]);
@@ -519,10 +518,8 @@ function ServerPane({
   const status = statusOf(server);
   const failed = server.on && server.status === "disconnected" && (server.error || server.fix);
   const wakeFailure = wakeFailureOf(server);
-  const cloud = server.id.startsWith("cloud-");
-  const address = cloud ? "Cloud" : server.ssh ?? server.url;
-  const retry = () => void (cloud ? invoke("wake_server", { server: server.id }, LOCAL)
-    : invoke("set_server_on", { id: server.id, on: true }, LOCAL)).catch(console.error);
+  const address = server.ssh ?? server.url;
+  const retry = () => void (invoke("set_server_on", { id: server.id, on: true }, LOCAL)).catch(console.error);
   const renameHint = useId();
 
   return (
@@ -601,7 +598,7 @@ function ServerPane({
           {(!server.fix || server.fix.kind === "copy") && (
             // A ghost button lines its label up with the sentence above it.
             <Button variant="ghost" size="sm" className="-ml-2.5 text-destructive hover:text-destructive" onClick={retry}>
-              {cloud ? "Resume Cloud" : "Try again"}
+              Try again
             </Button>
           )}
         </div>
@@ -611,7 +608,7 @@ function ServerPane({
         <Fact label={server.ssh ? "Login" : "Address"}>
           <code className="truncate font-mono text-code text-foreground" title={address}>{address}</code>
         </Fact>
-        {cloud ? null : wake ? (
+        {wake ? (
           <div data-setting="Wake command" className="py-1">{wake}</div>
         ) : (
           <Fact

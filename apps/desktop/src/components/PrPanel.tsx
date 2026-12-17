@@ -3,7 +3,7 @@ import { useContext, useRef, useState, type ReactNode } from "react";
 import { invoke, LOCAL, serverOfPath } from "@/lib/transport";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
-  Check, Ellipsis, Eye, Settings, GitPullRequest, GitPullRequestDraft, GitMerge, Link, GitBranch, MessageSquare, Plus, ArrowUpRight,
+  Check, Ellipsis, Eye, GitPullRequest, GitPullRequestDraft, GitMerge, Link, GitBranch, MessageSquare, Plus, ArrowUpRight,
   ChevronDown,
   ChevronRight,
   CircleDashed,
@@ -20,10 +20,9 @@ import { PullDiff } from "./workspace/PullDiff";
 import { PullSub } from "./workspace/PullDisplayTools";
 import { WorkspaceData } from "./workspace/data";
 import { PreviewNavigation } from "./WorkspacePreview";
-import { openCloudSettings } from "@/lib/workspaceCloud";
 import LogoOrb from "./LogoOrb";
 import "./workspace/thread-pull-panel.css";
-import { PullOverview, PullActivity, PullReview, PullHeading, checkLabel } from "./workspace/PullDetails";
+import { PullOverview, PullActivity, PullHeading, checkLabel } from "./workspace/PullDetails";
 import Avatar from "@/components/Avatar";
 import OpenInButton from "@/components/OpenInButton";
 import PrStateIcon from "@/components/PrStateIcon";
@@ -340,7 +339,6 @@ function PrRow({ cwd, prs, refresh, select, newThread, dictation, act, acting }:
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="pull-menu">
           <DropdownMenuItem onSelect={showReview}><Eye/>View review</DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => openCloudSettings.emit("workspaceReviews")}><Settings/>Review settings</DropdownMenuItem>
           <DropdownMenuItem disabled>Per-review depth unavailable</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>}
@@ -425,7 +423,7 @@ function PrRow({ cwd, prs, refresh, select, newThread, dictation, act, acting }:
         <summary>Checks <ChevronDown/><span className="ml-auto">{checkLabel(pr)}</span></summary>
         {pr.checks.map((check,i) => <CheckRow key={check.name + i} check={check}/>)}
       </details>}
-      <div ref={review}><PullReview pr={pr}/></div>
+      <div ref={review}></div>
       <PullActivity pr={pr} info={info} filter={filter} setFilter={setFilter} render={comment => <CommentCard comment={comment}/>}/>
       <PullComment {...controls} dictation={dictation} sent={() => {
         if (filter === "Agents & bots") setFilter("Comments");

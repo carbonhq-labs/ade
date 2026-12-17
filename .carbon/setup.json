@@ -7,7 +7,6 @@
   "timeouts": { "initialize": 3600, "refresh": 900 },
   "startup": [],
   "commands": [
-    { "name": "Cloud tests", "command": "cd apps/cloud && pnpm test", "timeout": 1800 },
     { "name": "Desktop tests", "command": "cd apps/desktop && pnpm test", "timeout": 900 },
     { "name": "Desktop build", "command": "cd apps/desktop && pnpm build", "timeout": 900 },
     { "name": "Rust check", "command": "cd apps/desktop/src-tauri && cargo check --locked", "timeout": 1800 },

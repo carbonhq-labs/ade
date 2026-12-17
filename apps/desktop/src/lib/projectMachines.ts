@@ -101,18 +101,6 @@ function cluster(projects: Checkout[]): Project[][] {
   return [...groups, ...alone];
 }
 
-/// The one group a Cloud task's checkout files its history under, if any: by
-/// remote where both report one, else by name.
-function taskGroup(task: Checkout, groups: Project[][]): Project[] | undefined {
-  const joins = (group: Project[]) => {
-    const remote = group.find((p) => p.remote)?.remote;
-    return task.remote && remote ? task.remote === remote : group.some((p) => nameKey(p) === nameKey(task));
-  };
-  const found = groups.filter(joins);
-  const named = found.length > 1 ? found.filter((group) => group.some((p) => p.name === task.name)) : found;
-  return named.length === 1 ? named[0] : undefined;
-}
-
 /// Orders servers as the picker lists them: This Mac, then the rest by name.
 export function byMachineName(a: string, b: string, nameOf: (server: string) => string): number {
   return a === b ? 0 : a === LOCAL ? -1 : b === LOCAL ? 1 : nameOf(a).localeCompare(nameOf(b)) || a.localeCompare(b);
@@ -124,18 +112,14 @@ export function groupProjects(
   projects: Checkout[], recent: string[] = [], roots: Record<string, string> = {},
   nameOf: (server: string) => string = (server) => server,
 ): MachineProject[] {
-  // A task checkout contributes session history, never a destination for the next task.
-  const isTask = (p: Project) => serverOfPath(p.path).startsWith("cloud-");
-  const groups = cluster(projects.filter((p) => !isTask(p)));
-  const tasks = projects.filter(isTask);
+  const groups = cluster(projects);
   const rank = new Map(recent.map((path, i) => [pathKey(path), i]));
   const rootOf = new Map(Object.entries(roots).map(([path, root]) => [pathKey(path), pathKey(root)]));
   const result = new Map<string, MachineProject>();
   for (const group of groups) {
-    const history = tasks.filter((t) => taskGroup(t, groups) === group).map((t) => t.path);
     if (group.length === 1) {
       const [p] = group;
-      result.set(p.path, history.length ? { ...p, lookupFolders: [...projectFolders(p), ...history] } : p);
+      result.set(p.path, p);
       continue;
     }
     // Two checkouts on the same machine make the name ambiguous.
@@ -162,7 +146,7 @@ export function groupProjects(
       (rank.get(pathKey(b.path)) ?? Infinity) < (rank.get(pathKey(a.path)) ?? Infinity) ? b : a);
     result.set(primary.path, {
       ...primary, machines, preferredPath: preferred.path,
-      lookupFolders: [...machines.flatMap(projectFolders), ...history],
+      lookupFolders: machines.flatMap(projectFolders),
     });
   }
   return projects.flatMap((p) => result.get(p.path) ?? []);

@@ -55,13 +55,12 @@ A bare `@name` notifies that GitHub user: write one only to ping a real login on
 
 ## Repo layout
 
-pnpm workspace, four apps (desktop, web, docs, cloud), no shared package yet — plus a Rust CLI and a native iOS app outside the workspace.
+pnpm workspace, three apps (desktop, web, docs), no shared package yet — plus a Rust CLI and a native iOS app outside the workspace.
 
 ```
 apps/desktop/   the Tauri app — everything below this section describe it
 apps/web/       marketing site: Next.js App Router, Tailwind 4, deploy Vercel
 apps/docs/      docs: Blume (Astro), own Vercel project, served at carbonhq.sh/docs
-apps/cloud/     Carbon Cloud service: Node 24, Postgres or SQLite, Worker preview — read apps/cloud/README.md
 apps/cli/       `carbon` CLI: standalone Cargo crate sharing crates/carbon-proto, own cli-v* release
 apps/ios/       SwiftUI client of carbon-serve, XcodeGen project — read apps/ios/PLAN.md
 ```

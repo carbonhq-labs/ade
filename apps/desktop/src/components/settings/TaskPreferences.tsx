@@ -121,7 +121,7 @@ export function NotificationSettings() {
       <h2>Notify for</h2>
       <div className="settings-card settings-rows">
         <Toggle name="local" label="Local tasks" description="Tasks running on this computer." />
-        <Toggle name="remote" label="Remote tasks" description="Tasks on attached servers, plus Cloud tasks and Atoms you follow." />
+        <Toggle name="remote" label="Remote tasks" description="Tasks on attached servers." />
       </div>
     </section>
   </>;

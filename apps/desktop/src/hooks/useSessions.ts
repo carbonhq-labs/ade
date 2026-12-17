@@ -1,7 +1,6 @@
 import { moveConversation, continuationProject, otherCheckouts } from "@/lib/continueSession";
 import { readDraft, writeDraft } from "@/hooks/useDraft";
 import { taskPreferences } from "@/lib/taskPreferences";
-import { discardCloud, useCloud } from "@/hooks/useCloud";
 import { supportsAgent } from "@/lib/agentPlatform";
 import { groupProjects, groupFor, lastSelected, preferredPath, rootsAfterSave } from "@/lib/projectMachines";
 import { saveProjectMachines } from "@/lib/saveProjectMachines";
@@ -383,13 +382,11 @@ export function useSessions() {
     const [existingWorktree, setExistingWorktree] = useState<ExistingWorktree | null>(null);
     const mergeProjects = (server: ServerId, list: Project[]) =>
       setProjects((prev) => mergeFrom(prev, server, list, pathOfProject));
-    const cloud = useCloud(selectedSessionId ? null : projectPath, useWorktree ? worktreeBase ?? branches?.defaultBase ?? null : null, projects, harness,
-      mergeProjects);
     // The server the composer talks to: the open session's, else the picked
     // project's. Models and agent availability are read from it.
     const activeServer: ServerId = selectedSessionId
       ? serverOfSession(selectedSessionId)
-      : cloud.state?.ready?.server ?? serverOfPath(projectPath ?? "");
+      : serverOfPath(projectPath ?? "");
     // Per-session, not global: sessions run concurrently and all of their events
     // arrive on the same channel, so a single value would clear on another's
     // turn. The backend drives this via `session_status`, and this map is the
@@ -987,12 +984,8 @@ const handleSendMsg = async (
   // the choice to the backend's per-harness default.
   delivery?: PromptDelivery,
 ): Promise<boolean> => {
-  const startingCloud = !target && !selectedSessionId && !!cloud.state;
-  const machine = startingCloud ? cloud.take() : null;
-  if (startingCloud && !machine) return false;
   const { harness, modelId, effort, fast, permissionMode, projectPath, branch, useWorktree } = target?.pick ??
-    (machine ? { ...composerPick, projectPath: machine.path, branch: machine.branch, useWorktree: false }
-      : { ...composerPick, useWorktree: !!composerPick.projectPath && composerPick.useWorktree });
+    { ...composerPick, useWorktree: !!composerPick.projectPath && composerPick.useWorktree };
   const attachmentPaths = attachments.map((a) => a.path);
 
   let sessionId = target?.id ?? selectedSessionId;
@@ -1001,7 +994,7 @@ const handleSendMsg = async (
   // replaces the map entry, and must survive this send landing.
   const sentPick = !target && sessionId ? unsentPicks.current.get(sessionId) : undefined;
 
-  const tree = isNewSession && !target && !machine ? existingWorktree : null;
+  const tree = isNewSession && !target ? existingWorktree : null;
   const existing = sessionId ? sessions.find((s) => s.sessionId === sessionId) : undefined;
   // The backend reads the recorded cwd on resume, so this only has to be right
   // for a new session.
@@ -1219,7 +1212,7 @@ const handleSendMsg = async (
       delivery: delivery ?? null,
     });
 
-    if (isNewSession && !target && !machine && cwd) {
+    if (isNewSession && !target && cwd) {
       const members = groupFor(machineProjects, cwd)?.machines;
       setRecentMachines((paths) => [cwd, ...paths.filter((p) => p !== cwd && !members?.some((m) => m.path === p))]);
     }
@@ -1332,7 +1325,6 @@ const handleSendMsg = async (
       // back to New Task if the server confirms it is still free.
       const indexed = await invoke<SessionIndexItem | null>("session_index_item", { sessionId })
         .catch(() => undefined);
-      if (machine && !indexed) discardCloud(machine.server);
       const unused = selectionRequestRef.current === sessionId && indexed === null;
       setSessions((prev) => prev.filter((s) => s.sessionId !== sessionId));
       // The optimistic row stays only for a session the server confirms it wrote.
@@ -1525,7 +1517,6 @@ const handleAnswerQuestions = async (
 // since the picker is the only thing that moves the tree and a remembered name
 // would either be a lie or an unasked-for checkout.
 const handleNewSession = () => {
-  cloud.cancel();
   selectionRequestRef.current = null;
   setSelectedSessionId(null);
   // The slot is one value for the whole app, so a failure left in it follows
@@ -1672,8 +1663,6 @@ const handleSelectSessionIndexItem = async (sessionId: string): Promise<boolean>
   const indexItem = sessionIndexItems.find((i) => i.sessionId === sessionId);
   if (indexItem) {
     restoreSessionControls(indexItem);
-    const server = serverOfPath(indexItem.cwd);
-    if (server.startsWith("cloud-") && !serverConnected(server)) return true;
   }
 
   if (sessions.some((s) => s.sessionId === sessionId)) {
@@ -2288,9 +2277,6 @@ const seedFxModels = (provider: string) => {
 };
 
 useEffect(() => {
-  const cleanup = listen<string>("cloud_cleanup_failed", ({ server, payload }) => {
-    if (server === LOCAL) setError(payload);
-  });
   const off = listen("projects_changed", ({server}) => {
     void invoke<Project[]>("list_projects", {}, server)
       .then(list => setProjects(prev => mergeFrom(prev, server, list, pathOfProject)))
@@ -2305,7 +2291,6 @@ useEffect(() => {
     // reason only reaches the console.
     .catch((e) => setError(String(e)));
   return () => {
-    void cleanup.then(remove => remove());
     void off.then(remove => remove());
   };
 }, [])
@@ -2357,20 +2342,8 @@ useEffect(() => {
   for (const id of knownServers.current) {
     if (!listed.has(id)) {
       writeLocalStorage(`ade.machineProjects.${id}`, []);
-      if (id.startsWith("cloud-")) writeLocalStorage(`ade.cloudIndex.${id}`, []);
     }
   }
-  // A stopped Cloud machine has no live index until the user chooses Resume.
-  const cachedTasks = added.flatMap(({ id }) => {
-    if (!id.startsWith("cloud-")) return [];
-    const items = readLocalStorage<SessionIndexItem[]>(`ade.cloudIndex.${id}`, []);
-    if (!Array.isArray(items)) return [];
-    return items.filter((item) => {
-      if (typeof item?.cwd !== "string" || serverOfPath(item.cwd) !== id) return false;
-      noteSession(item.sessionId, id);
-      return true;
-    });
-  });
   knownServers.current = listed;
   const kept = (path: string) => serverOfPath(path) === LOCAL || listed.has(serverOfPath(path));
   setProjects((prev) => {
@@ -2378,18 +2351,9 @@ useEffect(() => {
     return [...prev.filter((p) => kept(p.path)), ...cached.filter((p) => !present.has(serverOfPath(p.path)))];
   });
   setSessionIndexItems((prev) => {
-    const missing = cachedTasks.filter((task) => !showArchivedRef.current && !prev.some((i) => i.sessionId === task.sessionId));
-    return !missing.length && prev.every((i) => kept(i.cwd)) ? prev : [...prev.filter((i) => kept(i.cwd)), ...missing];
+    return prev.every((i) => kept(i.cwd)) ? prev : prev.filter((i) => kept(i.cwd));
   });
 }, [servers]);
-
-useEffect(() => {
-  if (showArchived) return;
-  for (const id of knownServers.current) {
-    if (!id.startsWith("cloud-") || !serverConnected(id)) continue;
-    writeLocalStorage(`ade.cloudIndex.${id}`, sessionIndexItems.filter((i) => serverOfPath(i.cwd) === id));
-  }
-}, [sessionIndexItems, showArchived]);
 
 useEffect(() => {
   for (const id of knownServers.current) {
@@ -2401,10 +2365,10 @@ useEffect(() => {
 // A remote list can arrive after the local launch pick. Never retarget a
 // composer that the reader has already set, including a restored draft.
 useEffect(() => {
-  if (cloud.state || pickedProject.current || hasPendingTask(projectPath)) return;
+  if (pickedProject.current || hasPendingTask(projectPath)) return;
   const group = projectPath ? groupFor(machineProjects, projectPath) : lastSelected(machineProjects);
   if (group && preferredPath(group) !== projectPath) setProjectPath(preferredPath(group));
-}, [machineProjects, projectPath, cloud.state]);
+}, [machineProjects, projectPath]);
 
 const projectOnline = !projectPath || serverConnected(serverOfPath(projectPath));
 // Refetched per project rather than cached: branches change outside the app.
@@ -3644,9 +3608,8 @@ const busy = selectedStatus === "in_progress";
 
 const transferring = useRef(false);
 const [moving, setMoving] = useState<{ source: string; name: string; stage: string } | null>(null);
-const continueSession = async (path: string, prepared?: { server: string; branch: string }, destination?: string) => {
+const continueSession = async (path: string, _prepared?: { server: string; branch: string }, destination?: string) => {
   if (!selectedSession || busy || transferring.current) {
-    if (prepared) discardCloud(prepared.server);
     return;
   }
   const source = selectedSession.sessionId;
@@ -3660,12 +3623,12 @@ const continueSession = async (path: string, prepared?: { server: string; branch
   transferring.current = true;
   setError(null);
   try {
-    if (prepared ? prepared.server !== server : !linked) throw Error("Choose a linked checkout.");
+    if (!linked) throw Error("Choose a linked checkout.");
     const snapshot = await moveConversation(source, harness, path, server !== LOCAL && !serverConnected(server),
       stage, () => current() && statusBySessionRef.current[source] !== "in_progress");
     if (!snapshot) return;
     writeLocalStorage("carbon.move." + snapshot.sessionId, {
-      event: snapshot.events.at(-1)?.id, name: prepared ? "Cloud" : name, worktree: snapshot.worktreeName,
+      event: snapshot.events.at(-1)?.id, name: name, worktree: snapshot.worktreeName,
     });
     upsertSession(snapshot);
     if (!showArchivedRef.current) setSessionIndexItems(prev =>
@@ -3682,7 +3645,6 @@ const continueSession = async (path: string, prepared?: { server: string; branch
     if (current()) setError(String(error).includes("unknown command")
       ? "Update Carbon on both machines to move this conversation." : String(error));
   } finally {
-    if (prepared) discardCloud(prepared.server);
     transferring.current = false;
     setMoving(null);
   }
@@ -3776,6 +3738,6 @@ const fastNote = useSessionDerived(selectedSessionId, fastNotice);
 
 const contextUsage = useSessionDerived(selectedSessionId, contextUsageOf, similar);
 
-return {cloud, continueSession, moving, mergeProjects, existingWorktree, selectExistingWorktree, harness, setHarness, switchAgent, switchingAgents, sessions, selectedSessionId, selectedSession, newTaskId, sessionIndexItems, statusBySession, askingSessions, asksBySession, archivedShown, archivedRequested: showArchived, setShowArchived, models, refreshModels, reloadModels, seedFxModels, loadingModels, modelId, effort, fast, setFast, fastNote, permissionMode, projects: orderedProjects, machineProjects, projectPath, branches, branch, worktreeBase, setWorktreeBase, useWorktree, busy, backgroundTasks, liveTaskIds, tasksBySession, contextUsage, error, setError, handleModelChange, loadModelsFor, setPermissionMode, handleAttachProject, handleSelectProject, handleRemoveProject, updateProject, setProjectAppearance, setProjectPinned, setProjectSpace, moveProject, retagSpace, canAnnounce, handleSelectBranch, refreshBranches, pendingBranch, setPendingBranch, runCheckout, setUseWorktree, handleSendMsg, sendCanvasMessage, canvasModelFor, handleInterrupt, handleStopTask, queuedMessages, handleCancelQueued, handleSteerQueued, handleRespondPermission, handleAnswerQuestions, handleSelectSessionIndexItem, handleNewSession, restoreDraftControls, markSessionRead, markSessionUnread, setSessionFlags, forkSession, unlinkIssue, detachSession, deleteSession, removeWorktree, ensureLoaded, setNeighbours, dropNeighbours, setOnScreen, setCrewSeen, setQuietSessions, paneState, indexSide, navGen, activeServer};
+return { continueSession, moving, mergeProjects, existingWorktree, selectExistingWorktree, harness, setHarness, switchAgent, switchingAgents, sessions, selectedSessionId, selectedSession, newTaskId, sessionIndexItems, statusBySession, askingSessions, asksBySession, archivedShown, archivedRequested: showArchived, setShowArchived, models, refreshModels, reloadModels, seedFxModels, loadingModels, modelId, effort, fast, setFast, fastNote, permissionMode, projects: orderedProjects, machineProjects, projectPath, branches, branch, worktreeBase, setWorktreeBase, useWorktree, busy, backgroundTasks, liveTaskIds, tasksBySession, contextUsage, error, setError, handleModelChange, loadModelsFor, setPermissionMode, handleAttachProject, handleSelectProject, handleRemoveProject, updateProject, setProjectAppearance, setProjectPinned, setProjectSpace, moveProject, retagSpace, canAnnounce, handleSelectBranch, refreshBranches, pendingBranch, setPendingBranch, runCheckout, setUseWorktree, handleSendMsg, sendCanvasMessage, canvasModelFor, handleInterrupt, handleStopTask, queuedMessages, handleCancelQueued, handleSteerQueued, handleRespondPermission, handleAnswerQuestions, handleSelectSessionIndexItem, handleNewSession, restoreDraftControls, markSessionRead, markSessionUnread, setSessionFlags, forkSession, unlinkIssue, detachSession, deleteSession, removeWorktree, ensureLoaded, setNeighbours, dropNeighbours, setOnScreen, setCrewSeen, setQuietSessions, paneState, indexSide, navGen, activeServer};
 
 }

@@ -17,7 +17,6 @@ use crate::{
     store::{self, SessionIndexItem, SessionSnapshot},
 };
 
-pub(crate) mod managed;
 
 // Stay below a single WebSocket frame even after base64 and the conversation.
 const MAX_PACK: usize = 8 * 1024 * 1024;

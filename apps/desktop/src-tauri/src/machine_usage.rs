@@ -22,7 +22,7 @@ fn cpu(stat: &str) -> Option<(u64, u64)> {
     Some((ticks.iter().sum(), ticks.get(3)? + ticks.get(4)?))
 }
 
-/// Carbon Cloud runs Linux. Other hosts omit the graphs when procfs is unavailable.
+/// Linux hosts expose procfs; other hosts omit these graphs.
 pub(crate) async fn sample() -> Option<Reading> {
     use tokio::fs::read_to_string;
     let (total, idle) = cpu(&read_to_string("/proc/stat").await.ok()?)?;

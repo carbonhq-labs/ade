@@ -1,5 +1,0 @@
-.env
-*.sqlite*
-
-.wrangler/
-.dev.vars*

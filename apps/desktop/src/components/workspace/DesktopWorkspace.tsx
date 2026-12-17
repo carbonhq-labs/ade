@@ -1,6 +1,6 @@
 import { draftTitle } from "@/hooks/useDrafts";
 import { useContext, useEffect, useEffectEvent, useMemo, useState, type ComponentProps, type ContextType } from "react";
-import { ArrowUpRight, Cloud, FolderMinus, Laptop, Server, MessagesSquare, Send, Square, UserRoundX } from "lucide-react";
+import { ArrowUpRight, FolderMinus, Laptop, Server, MessagesSquare, Send, Square, UserRoundX } from "lucide-react";
 import { WorkspacePreview, type PreviewHomeRowProps, type PreviewSearchProps } from "@/components/WorkspacePreview";
 import { ThreadPull } from "@/components/sidebar/ThreadContent";
 import { WorkspaceHomeRow } from "./WorkspaceHomeRow";
@@ -10,7 +10,7 @@ import AgentIcon from "@/components/AgentIcon";
 import CrewAvatar from "@/components/CrewAvatar";
 import { ThreadList, iconButton } from "./ThreadList";
 import { ThreadActivity } from "./ThreadActivity";
-import { ThreadHero, WorkspaceIdentity } from "./ThreadHero";
+import { ThreadHero } from "./ThreadHero";
 import { ThreadSearch } from "./ThreadSearch";
 import { ToastStack } from "./ToastStack";
 import { basename } from "@/lib/format";
@@ -38,7 +38,7 @@ function Machine({ sessionId, display }: ComponentProps<UI["Machine"]>) {
   const item = items.find(t => t.sessionId === sessionId);
   if (!item) return null;
   const server = serverOfPath(item.cwd);
-  const Icon = server === LOCAL ? Laptop : server.startsWith("cloud-") ? Cloud : Server;
+  const Icon = server === LOCAL ? Laptop : Server;
   if (display === "summary") return <>
     <Icon className="size-4 shrink-0 text-muted-foreground" />
     <span className="min-w-0 flex-1 truncate">{serverName(server)}</span>
@@ -92,7 +92,7 @@ function SessionPreview({ sessionId, jumpSlot }: ComponentProps<UI["SessionPrevi
   const server = item ? serverOfPath(item.cwd) : LOCAL;
   return <SessionCard thread={item} atom={atom} project={item ? projectOf(projects, item.projectPath) ?? undefined : undefined}
     code={item?.branch} jumpSlot={jumpSlot} model={item && <Model item={item} />}
-    machine={{ icon: <Machine sessionId={sessionId} display="icon" />, name: server === LOCAL ? "Local" : server.startsWith("cloud-") ? "Cloud" : serverName(server) }}
+    machine={{ icon: <Machine sessionId={sessionId} display="icon" />, name: server === LOCAL ? "Local" : serverName(server) }}
     agents={agents} pulls={pulls} busy={t => (status[t.sessionId] ?? t.status) === "in_progress"}>
     {crew}
   </SessionCard>;
@@ -189,7 +189,7 @@ export function useDesktopWorkspace(atoms: Atom[] | undefined, items: Thread[]) 
     const active = (owner: string) => items.find(t => t.parentSessionId === owner && !t.archived && t.sessionId === tabs[owner]?.selected)?.sessionId;
     return {
       demo: false, question: questions, Hero: ThreadHero, Search: SearchMenu, Activity: ThreadActivity, SessionPreview, Machine, Badge, HomeRow,
-      Settings: WorkspaceIdentity, Notices, ThreadPanel, isAtom, isManaged, atomSession: id => atoms?.find(a => a.id === id)?.sessionId,
+      Notices, ThreadPanel, isAtom, isManaged, atomSession: id => atoms?.find(a => a.id === id)?.sessionId,
       pullTab: () => undefined,
       threadDock: {
         subscribe, version: () => tabs, active, list: select,

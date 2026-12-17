@@ -473,7 +473,7 @@ function Search(props: PreviewSearchProps) {
 }
 
 const { ThreadActivity } = await import("@/components/workspace/ThreadActivity");
-const { ThreadHero, WorkspaceIdentity } = await import("@/components/workspace/ThreadHero");
+const { ThreadHero } = await import("@/components/workspace/ThreadHero");
 const { atomConversation } = await import("./AtomConversation");
 const conversation = atomConversation(team, example, layoutPull, pulls, pullUI.PullAction);
 const { ToastStack, useToastDesign } = await import("@/components/workspace/ToastStack");
@@ -559,7 +559,7 @@ function Hero(props: PreviewHeroProps) {
 
 const root = ReactDOM.createRoot(document.getElementById("root")!);
 root.render(
-  <WorkspacePreview value={{ demo: true, ComposerUsage, Automations: WorkspaceAutomations, startOnAutomations: params.has("automations"), ...teamUI, ...pullUI, isAtom: id => !!team.atomFor(id), isManaged: t => !t.archived && !!team.atomFor(t.parentSessionId), Hero, Search, Notices, Settings: WorkspaceIdentity, Activity: ThreadActivity, ...conversation,
+  <WorkspacePreview value={{ demo: true, ComposerUsage, Automations: WorkspaceAutomations, startOnAutomations: params.has("automations"), ...teamUI, ...pullUI, isAtom: id => !!team.atomFor(id), isManaged: t => !t.archived && !!team.atomFor(t.parentSessionId), Hero, Search, Notices, Activity: ThreadActivity, ...conversation,
     atomSession: id => atoms.find(a => a.id === id)?.sessionId }}>
     <App />
   </WorkspacePreview>

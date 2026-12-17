@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, ChevronDown, Cloud, Database, Folder, Laptop } from "lucide-react";
+import { Check, ChevronDown, Database, Folder, Laptop } from "lucide-react";
 import { Popover } from "radix-ui";
 import ProfileIcon from "@/components/ProfileIcon";
 import ProjectMenu from "@/components/projects/ProjectMenu";
@@ -20,17 +20,15 @@ type Destination = {
   path: string;
   selectProject: (path: string) => void;
   onAttach: (projects: Project[]) => void;
-  cloud: boolean;
-  setCloud: (value: boolean) => void;
 };
 
-export function ProjectControls({ projects, path, selectProject, onAttach, cloud, setCloud }: Destination) {
+export function ProjectControls({ projects, path, selectProject, onAttach }: Destination) {
   const [adding, setAdding] = useState(false);
   const [open, setOpen] = useState(false);
   const current = projects.find(p => p.path === path) ?? null;
   const name = current?.name;
   const mark = (project: Project) => <ProfileIcon appearance={projectAppearance(project)} className="size-3.5" />;
-  const machine = cloud ? "Cloud" : LOCAL_MACHINE;
+  const machine = LOCAL_MACHINE;
   return (
     <>
       <Popover.Root open={open} onOpenChange={setOpen}>
@@ -48,13 +46,12 @@ export function ProjectControls({ projects, path, selectProject, onAttach, cloud
       {name && <>
         <DropdownMenu>
           <DropdownMenuTrigger type="button" className="destination-picker" aria-label={`Switch machine, ${machine}`}>
-            {cloud ? <Cloud /> : <Laptop />}{machine}
+            <Laptop />{machine}
             <ChevronDown />
           </DropdownMenuTrigger>
           <DropdownMenuContent className="w-[303px]" side="top" align="start" collisionPadding={8}>
             <DropdownMenuLabel>Machine</DropdownMenuLabel>
-            <DropdownMenuItem onSelect={() => setCloud(true)}><Cloud />Cloud{cloud && <Check className="ml-auto" />}</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setCloud(false)}><Laptop />{LOCAL_MACHINE}{!cloud && <Check className="ml-auto" />}</DropdownMenuItem>
+            <DropdownMenuItem ><Laptop />{LOCAL_MACHINE}<Check className="ml-auto" /></DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
         <button type="button" className="project-setup" onClick={() => {

@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Download, FileText, FolderArchive, LoaderCircle } from "lucide-react";
 import { pushNotice } from "@/hooks/useNotices";
 import { basename } from "@/lib/format";
-import { saveCloudArtifact } from "@/lib/saveCloudArtifact";
+import { saveChatFile } from "@/lib/saveChatFile";
 import { displayPath, invoke } from "@/lib/transport";
 import { SHOW_IN_FILES } from "@/lib/platform";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -20,7 +20,7 @@ export default function ChatFile({ path, sessionId, children }: { path: string; 
       label: "Download started", subject: name, action: "Dismiss", onTake: () => {} };
     try {
       const content = await invoke<string>("read_chat_file", { sessionId, path: displayPath(path) });
-      const dest = await saveCloudArtifact(name, content);
+      const dest = await saveChatFile(name, content);
       if (dest === null) return;
       if (dest) {
         notice.label = "Downloaded";

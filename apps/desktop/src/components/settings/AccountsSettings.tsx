@@ -1,5 +1,3 @@
-import { useCloudPlan } from "@/lib/workspaceCloud";
-import { ProviderSettings } from "@/components/cloud/Connections";
 import { supportsAgent } from "@/lib/agentPlatform";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke, LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
@@ -568,7 +566,7 @@ function MissingAgent({ agent, server }: { agent: AgentAccounts; server: ServerI
 /// capability made four differently-shaped blocks out of one list. So every row
 /// is status plus a ⋯ menu, and every way *in* is the one form.
 ///
-/// Cloud connections also support a separately saved Claude setup token.
+/// Subscription sign-in can also use a separately saved Claude setup token.
 export default function AccountsSettings({
   cwd,
   only,
@@ -594,7 +592,6 @@ export default function AccountsSettings({
   // which is the gate. Four child processes on every settings open, whichever
   // tab the reader wanted, is the cost the external-app scan next door is
   // deliberately not paying either.
-  const hasPlan = useCloudPlan();
   const server = only ?? LOCAL;
   const askIn = serverOfPath(cwd) === server ? cwd : "";
   const { agents, busy: agentsBusy, error, refresh: refreshAgents, addAccount, signOut } = useAgentAccounts(askIn, server);
@@ -690,7 +687,6 @@ export default function AccountsSettings({
         )}
       </SettingsHeaderAction>
 
-      {hasPlan && !signingIn && !only && <ProviderSettings />}
       {!signingIn && !only && <div className="settings-card settings-rows"><AgentRecordsRow /></div>}
       {error && <p className="text-ui text-destructive">{error}</p>}
 

@@ -1,13 +1,11 @@
 import { useState, type ReactNode } from "react";
-import { Check, ChevronRight, Database, Folder, FolderPlus, Globe, LockKeyhole, Pin, Plus, Puzzle, SlidersVertical, Tag, Users } from "lucide-react";
+import { Check, ChevronRight, Folder, FolderPlus, Pin, Plus, Puzzle, SlidersVertical, Tag } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuSub, DropdownMenuSubContent,
   DropdownMenuSubTrigger, DropdownMenuItem as Item, DropdownMenuSeparator as Divider } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { panels, ProjectEnvironment, type Panel } from "@/components/cloud/ProjectEnvironment";
 import { readLocalStorage } from "@/hooks/useLocalStorage";
-import { organization, THREAD_FOLDERS_KEY, sizeAllowed, type TaskOptions } from "@/lib/taskOptions";
-import type { Overview, Project, Workspace } from "@/lib/workspaceCloud";
+import { organization, THREAD_FOLDERS_KEY, type TaskOptions } from "@/lib/taskOptions";
 import type { BranchList } from "@/types/events";
 import "./workspace.css";
 
@@ -24,24 +22,21 @@ function Sub({ icon, title, value, children }: { icon: ReactNode; title: string;
 }
 
 type Change = (changes: Partial<TaskOptions>) => void;
-function Labels({ kind, options, change, w }: { kind: "folders" | "tags"; options: TaskOptions; change: Change; w?: Workspace }) {
+function Labels({ kind, options, change }: { kind: "folders" | "tags"; options: TaskOptions; change: Change }) {
   const [query, setQuery] = useState("");
   const name = query.trim();
   const folders = kind === "folders";
   const personal = Object.values(organization()).flatMap(item => item[kind]);
   if (folders) personal.push(...readLocalStorage<string[]>(THREAD_FOLDERS_KEY, []));
-  const shared = w ? [...w.machines, ...w.transcripts ?? []].flatMap(item => item.labels?.[kind] ?? []) : [];
-  const selected = options[kind] ?? [];
-  const together = options.sharedFolders ?? [];
-  const items = [...new Set([...selected, ...personal, ...shared, ...folders ? together : []])];
+  const selected = folders ? [...options.folders ?? [], ...options.sharedFolders ?? []] : options.tags ?? [];
+  const items = [...new Set([...selected, ...personal])];
   const matches = items.filter(s => s.toLowerCase().includes(name.toLowerCase()));
-  function pick(value: string, team = false) {
+  function pick(value: string) {
     if (!value) return;
-    if (team) change({ sharedFolders: toggle(together, value), folders: selected.filter(n => n !== value) });
-    else change({ [kind]: toggle(selected, value) });
+    change({ [kind]: toggle(selected, value), ...(folders ? { sharedFolders: [] } : {}) });
     setQuery("");
   }
-  return <Sub icon={folders ? <Folder /> : <Tag />} title={folders ? "Folder" : "Tags"} value={count(folders ? [...selected, ...together] : selected)}>
+  return <Sub icon={folders ? <Folder /> : <Tag />} title={folders ? "Folder" : "Tags"} value={count(selected)}>
     <input className="mx-2 mb-1 h-8 w-[calc(100%-1rem)] border-b border-border outline-none" value={query} maxLength={48}
       placeholder={"Search or create " + (folders ? "folder" : "tag")} aria-label={"Search " + kind}
       onChange={event => setQuery(event.target.value)} onKeyDown={e => {
@@ -51,34 +46,23 @@ function Labels({ kind, options, change, w }: { kind: "folders" | "tags"; option
       }} />
     {!matches.length && !name && <p className="px-2 py-1 text-muted-foreground">No {kind} yet</p>}
     {matches.map(value => {
-      const team = folders && (together.includes(value) || shared.includes(value) && !selected.includes(value));
-      return <Item key={value} onSelect={e => { e.preventDefault(); pick(value, team); }}>
-        {team ? <Users /> : folders ? <Folder /> : <Tag />}<span className="truncate">{value}</span>
-        {(team ? together : selected).includes(value) && <Check className="ml-auto" />}
+      return <Item key={value} onSelect={e => { e.preventDefault(); pick(value); }}>
+        {folders ? <Folder /> : <Tag />}<span className="truncate">{value}</span>
+        {selected.includes(value) && <Check className="ml-auto" />}
       </Item>;
     })}
     {name && !items.includes(name) && <Item onSelect={e => { e.preventDefault(); pick(name); }}><Plus />Create “{name}”</Item>}
-    {name && folders && w && !together.includes(name) && <Item onSelect={e => { e.preventDefault(); pick(name, true); }}>
-      <Users />Add shared folder “{name}”
-    </Item>}
   </Sub>;
 }
 
-export default function TaskControls({ options, change, overview, w, project, base, onBase, branches, onMcp }: {
-  options: TaskOptions; change: Change; overview?: Overview; w?: Workspace; project?: Project;
+export default function TaskControls({ options, change, base, onBase, branches, onMcp }: {
+  options: TaskOptions; change: Change;
   base?: string | null; onBase: (ref: string) => void; branches?: BranchList | null; onMcp: () => void;
 }) {
-  const [panel, setPanel] = useState<Panel>();
-  const { cloud, users = [], audience = "private" } = options;
-  const sizes = overview?.sizes ?? [];
-  const standard = w && (sizes.find(s => s.id === project?.size && sizeAllowed(w, s)) ?? sizes.find(s => s.id === "large" && sizeAllowed(w, s)) ?? sizes.find(s => sizeAllowed(w, s)));
-  const size = sizes.find(s => s.id === options.size) ?? standard;
-  const specs = (s?: typeof sizes[number]) => s ? s.cpu + " CPU / " + s.ram + " GB" : "Unavailable";
   const selected = base ?? branches?.defaultBase ?? branches?.current ?? "HEAD";
   const origin = selected.startsWith("origin/");
   const local = selected.replace(/^origin\//, "");
   const refs = branches?.worktreeBases ?? [];
-  const memberList = w?.members.filter(m => m.id !== overview?.user.id) ?? [];
   return <>
     <DropdownMenu>
       <Tooltip><TooltipTrigger asChild><DropdownMenuTrigger asChild>
@@ -88,39 +72,7 @@ export default function TaskControls({ options, change, overview, w, project, ba
         </Button>
       </DropdownMenuTrigger></TooltipTrigger><TooltipContent>Task options</TooltipContent></Tooltip>
       <DropdownMenuContent align="start" side="bottom" collisionPadding={8} className={menu}>
-        {w && <>
-          <Sub icon={audience === "private" ? <LockKeyhole /> : <Globe />} title="Access"
-            value={audience === "workspace" ? "Everyone" : audience === "specific" ? "Specific people" : "Only me"}>
-            <Item onSelect={() => change({ audience: "private", users: [] })}><LockKeyhole />Only me{audience === "private" && <Check className="ml-auto" />}</Item>
-            <Item onSelect={() => change({ audience: "workspace", users: [] })}><Globe /><span className="truncate">Everyone at {w.name}</span>{audience === "workspace" && <Check className="ml-auto" />}</Item>
-            <Item disabled={!memberList.length} onSelect={e => { e.preventDefault(); change({ audience: "specific" }); }}>
-              <Users />Only specific people{audience === "specific" && <Check className="ml-auto" />}
-            </Item>
-            {audience === "specific" && memberList.map(person => <Item key={person.id} onSelect={e => {
-              e.preventDefault(); change({ users: toggle(users, person.id) });
-            }}><span className="truncate">{person.name || person.email}</span>{users.includes(person.id) && <Check className="ml-auto" />}</Item>)}
-            <p className="px-2 py-1.5 text-xs text-muted-foreground">{cloud ? "Members with project access can direct this task and use your model connection and variables." :
-              "Read-only sharing includes messages, tool inputs and outputs. They may contain secrets."}</p>
-          </Sub>
-          <Divider />
-        </>}
-        {cloud && w && <>
-          <Sub icon={<Database />} title="Machine size" value={specs(size)}>
-            <Item onSelect={() => change({ size: undefined })}>Default<span className="ml-auto text-muted-foreground">{specs(standard)}</span>{!options.size && <Check />}</Item>
-            <Divider />
-            {sizes.map(s => <Item key={s.id} disabled={!sizeAllowed(w, s)} onSelect={() => change({ size: s.id })}>
-              {specs(s)}<span className="ml-auto text-muted-foreground">{s.available === false ? "Unavailable" : s.weight + "× min"}</span>
-              {!sizeAllowed(w, { ...s, available: true }) && <span className="flex items-center gap-1 rounded-full border border-border px-1.5 text-xs capitalize"><LockKeyhole className="size-3" />{s.plan}</span>}
-              {options.size === s.id && <Check />}
-            </Item>)}
-          </Sub>
-          <Divider />
-          {(Object.keys(panels) as Panel[]).map(key => {
-            const { icon: Icon, label } = panels[key];
-            return <Item key={key} disabled={!project} onSelect={() => setPanel(key)}><Icon />{label}</Item>;
-          })}
-        </>}
-        {!cloud && branches && <>
+        {branches && <>
           <Sub icon={<FolderPlus />} title="Worktree base" value={origin ? "Origin" : "Local"}>
             <Item disabled={!refs.includes("origin/" + local)} onSelect={() => onBase("origin/" + local)}>
               Origin<span className="ml-auto text-muted-foreground">Latest on the remote</span>{origin && <Check />}
@@ -131,14 +83,12 @@ export default function TaskControls({ options, change, overview, w, project, ba
           </Sub>
           <Divider />
         </>}
-        {!cloud && <Item onSelect={onMcp}><Puzzle />MCP servers</Item>}
+        <Item onSelect={onMcp}><Puzzle />MCP servers</Item>
         <Divider />
         <Item onSelect={() => change({ pinned: !options.pinned })}><Pin />{options.pinned ? "Unpin" : "Pin"}{options.pinned && <Check className="ml-auto" />}</Item>
-        <Labels kind="folders" options={options} change={change} w={w} />
-        <Labels kind="tags" options={options} change={change} w={w} />
+        <Labels kind="folders" options={options} change={change} />
+        <Labels kind="tags" options={options} change={change} />
       </DropdownMenuContent>
     </DropdownMenu>
-    {panel && project && w && overview && <ProjectEnvironment key={project.id} panel={panel} project={project} workspace={w.id} overview={overview} w={w}
-      close={() => setPanel(undefined)} owner={project.creator === overview?.user.id} simulated={!!overview?.local} />}
   </>;
 }

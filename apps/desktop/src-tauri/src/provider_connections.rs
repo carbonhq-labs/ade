@@ -107,27 +107,6 @@ mod mac {
         .map_err(|_| ERROR.to_string())?
     }
 
-    /// Keep a desktop sign-in scoped to its Cloud service and Carbon home.
-    #[tauri::command]
-    pub async fn mac_cloud_session(
-        endpoint: String,
-        write: bool,
-        token: Option<String>,
-    ) -> Result<Option<String>, String> {
-        let home = crate::store::get_home_app_dir().await.map_err(|_| ERROR)?;
-        let name = format!("session/{}/{endpoint}", home.display());
-        tokio::task::spawn_blocking(move || {
-            if write {
-                save(&name, token.as_deref())?;
-                Ok(None)
-            } else {
-                load(&name)
-            }
-        })
-        .await
-        .map_err(|_| ERROR.to_string())?
-    }
-
     /// GitHub's device endpoints require a native client. Only the public app id is bundled.
     #[tauri::command]
     pub async fn github_device_login(

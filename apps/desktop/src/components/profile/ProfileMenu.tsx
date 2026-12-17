@@ -1,6 +1,4 @@
-import { useState } from "react";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { LogOut, Building2, Check, ChevronsUpDown, CircleUserRound, Cloud, Paintbrush, Server, Settings } from "lucide-react";
+import { Check, CircleUserRound, Paintbrush, Server, Settings } from "lucide-react";
 
 import ProfileAvatar from "@/components/profile/ProfileAvatar";
 import type { SettingsTab } from "@/components/SettingsPage";
@@ -11,12 +9,10 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { UserProfile } from "@/lib/userProfile";
-import { cloudDialog, selectWorkspace, signOut, useCloudAccount } from "@/lib/workspaceCloud";
 import { cn } from "@/lib/utils";
 import "@/components/composer/workspace.css";
 
@@ -36,8 +32,6 @@ export default function ProfileMenu({ profile, current, onOpen, onProfile, onSet
   onProfile: () => void;
   onSettings: (tab?: SettingsTab) => void;
 }) {
-  const { overview, w, plan, ready, hasSession } = useCloudAccount();
-  const [logoutError, setLogoutError] = useState("");
   const otherSettings = current && current !== "profile" && !sections.some(({ tab }) => tab === current);
   return (<>
     <DropdownMenu onOpenChange={open => { if (open) onOpen?.(); }}>
@@ -61,31 +55,6 @@ export default function ProfileMenu({ profile, current, onOpen, onProfile, onSet
           {current === "profile" && <Check className="ml-auto" />}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        {overview && w && plan && <>
-          <DropdownMenuItem onSelect={() => onSettings("workspace")}>
-            <Building2 />
-            <span className="min-w-0 truncate font-medium">{w.name}</span>
-            <span className={cn("-mr-1 ml-auto shrink-0 rounded-full px-1.5 text-[11px] leading-[18px] font-medium whitespace-nowrap",
-              plan.id === "plus" && "bg-blue-500/15 text-blue-700 dark:text-blue-300",
-              plan.id === "pro" && "bg-teal-500/15 text-teal-800 dark:text-teal-300",
-              plan.id === "max" && "bg-violet-500/15 text-violet-700 dark:text-violet-300",
-            )}>{plan.name.replace(/^Carbon /, "")}</span>
-          </DropdownMenuItem>
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger><ChevronsUpDown />Switch workspace</DropdownMenuSubTrigger>
-            <DropdownMenuSubContent className="workspace-menu w-56">
-              {overview.workspaces.filter(item => item.plan).map(item => <DropdownMenuItem key={item.id} onSelect={() => selectWorkspace(item.id)}>
-                <span className="truncate">{item.name}</span>{item.id === w.id && <Check className="ml-auto" />}
-              </DropdownMenuItem>)}
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-          <DropdownMenuItem onSelect={() => onSettings("workspace")}><Settings />Workspace settings</DropdownMenuItem>
-          <DropdownMenuSeparator />
-        </>}
-        {plan && <DropdownMenuItem onSelect={() => ready ? cloudDialog.emit({}) : onSettings("accounts")}>
-          <Cloud />
-          Carbon Cloud
-        </DropdownMenuItem>}
         {sections.map(({ tab, label, Icon }) => (
           <DropdownMenuItem key={tab} onSelect={() => onSettings(tab)} aria-current={current === tab ? "page" : undefined}>
             <Icon />
@@ -98,22 +67,7 @@ export default function ProfileMenu({ profile, current, onOpen, onProfile, onSet
           Settings
           <ShortcutKeys ids={["settings"]} className="ml-auto" />
         </DropdownMenuItem>
-        {hasSession && <>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => {
-            if (current?.startsWith("workspace")) onSettings("accounts");
-            void signOut().catch(error => setLogoutError(error instanceof Error ? error.message : "Couldn’t finish logging out."));
-          }}>
-            <LogOut />Log out
-          </DropdownMenuItem>
-        </>}
       </DropdownMenuContent>
     </DropdownMenu>
-    {logoutError && <Dialog open onOpenChange={() => setLogoutError("")}>
-      <DialogContent aria-describedby={undefined}>
-        <DialogTitle>Carbon Cloud</DialogTitle>
-        <p role="alert" className="text-ui">{logoutError}</p>
-      </DialogContent>
-    </Dialog>}
   </>);
 }

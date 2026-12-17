@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronRight, ChevronUp, Cloud, Server, Laptop, Link2, MonitorSmartphone } from "lucide-react";
+import { ChevronRight, ChevronUp, Server, Laptop, Link2, MonitorSmartphone } from "lucide-react";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator,
   DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
@@ -36,7 +36,7 @@ function Destinations({ menu, localName }: { menu: MachineMenu; localName: strin
   const manage = !menu.choices.some(choice => !choice.disabled) && menu.settings;
   return <>
     {menu.choices.map(choice => {
-      const Device = choice.local ? Laptop : choice.name === "Cloud" ? Cloud : Server;
+      const Device = choice.local ? Laptop : Server;
       const name = choice.local && localName ? localName : choice.name;
       return <DropdownMenuItem key={choice.name} className={row} disabled={choice.disabled} onSelect={() => choice.select(name)}>
         <Device />
@@ -67,9 +67,8 @@ export default function ConversationMachine({ server, menu }: { server: string; 
   const remotes = useServers();
   const machine = server === LOCAL ? local : remotes.find(s => s.id === server);
   const [localName, setLocalName] = useState("");
-  const cloud = server.startsWith("cloud-");
-  const Icon = server === LOCAL ? Laptop : cloud ? Cloud : Server;
-  const name = cloud ? "Cloud" : server === LOCAL && localName ? localName : serverName(server);
+  const Icon = server === LOCAL ? Laptop : Server;
+  const name = server === LOCAL && localName ? localName : serverName(server);
   const label = [name, machine?.status].filter(Boolean).join(" · ");
   const status = menu?.progress ?? (machine?.status === "waking" ? "Waking" : machine?.status === "connecting" ? "Connecting" : null);
   const [open, setOpen] = useState(false);

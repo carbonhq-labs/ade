@@ -108,7 +108,6 @@ type SidebarProps = {
   onError?: (error: string) => void;
   onMarkAllRead?: () => void;
   hero?: React.ReactNode;
-  cloudTasks?: React.ReactNode;
   // Already scoped to the space and to `search` by the caller, so the list and
   // the ⌘⇧↑/↓ walk step through exactly the same rows.
   items: SessionIndexItem[];
@@ -328,7 +327,6 @@ export default function Sidebar({
   onError,
   onMarkAllRead,
   hero,
-  cloudTasks,
   items,
   search,
   onSearchChange,
@@ -797,8 +795,7 @@ export default function Sidebar({
             noGutter ? "pr-2" : "pr-0",
           )}
         >
-          {!draftsShown && !archivedShown && cloudTasks}
-          {rows.every((r) => !r) ? cloudTasks && !draftsShown && !archivedShown ? null : (
+          {rows.every((r) => !r) ? (
             <p className="px-2 py-6 text-ui text-muted-foreground">{emptyText}</p>
           ) : (
             rows
