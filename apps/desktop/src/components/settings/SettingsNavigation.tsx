@@ -1,3 +1,4 @@
+import { useWorkspacePreview } from "@/components/WorkspacePreview";
 import { Fragment, useEffect, useRef, useState } from "react";
 import {
   GitPullRequest, Activity, CircleUser, ListChecks, Bell, Building2, ChartColumn, Cloud, CreditCard, FolderGit2, Users, Blocks, Boxes, Info, Cpu, Keyboard, KeyRound, Layers, MessageSquareText,
@@ -44,9 +45,11 @@ export const SETTINGS_TABS = [
 
 export type SettingsTab = (typeof SETTINGS_TABS)[number]["id"];
 
-function useVisibleTabs() {
+export function useVisibleSettingsTabs() {
+  const preview = useWorkspacePreview();
   const { w } = useCloudAccount();
   return SETTINGS_TABS.filter(page => {
+    if (preview && page.id === "workspace") return true;
     if (page.id === "cloudAccount") return managedCloud;
     if (page.id === "workspaceActivity") return !!(w?.plan && w.admin);
     return page.group !== "Workspace" || (w && (w.plan || page.id === "workspace" || page.id === "workspaceBilling"));
@@ -56,6 +59,7 @@ function useVisibleTabs() {
 type PickResult = (tab: SettingsTab, row?: string) => void;
 
 function Results({ query, onPick, hasTracker }: { query: string; onPick: PickResult; hasTracker: boolean }) {
+  const preview = useWorkspacePreview();
   const { pagesEnabled } = useFeatureFlags();
   const servers = useServers();
   const chromium = useChromium();
@@ -63,7 +67,7 @@ function Results({ query, onPick, hasTracker }: { query: string; onPick: PickRes
   const terms = query.toLowerCase().split(/\s+/);
   const matches = (text: string) => terms.every(term => text.toLowerCase().includes(term));
   const { w, overview } = useCloudAccount();
-  const results = useVisibleTabs().flatMap(page => {
+  const results = useVisibleSettingsTabs().flatMap(page => {
     const rows: string[] = page.id === "cloudAccount" && !overview ? ["Sign in"] : page.rows.filter(row =>
       (row !== "Issue tracker" || hasTracker) && (row !== "Browser" || chromium) &&
       !(page.id === "cloudAccount" && (overview?.sandbox || overview?.hosted) && (row === "Password" || row === "Sessions"))
@@ -82,6 +86,7 @@ function Results({ query, onPick, hasTracker }: { query: string; onPick: PickRes
     if (page.id === "shortcuts") {
       rows.push(...SHORTCUT_GROUPS);
       for (const { id, label } of SHORTCUTS) {
+        if (preview?.demo && id === "crew.toggle") continue;
         if (pagesEnabled || (id !== "spaces.open" && id !== "page.new")) rows.push(label);
       }
       rows.push(...DIGIT_CHORDS.map(c => c.label));
@@ -124,7 +129,7 @@ export default function SettingsNavigation({ tab, onTabChange, onResult, panelId
   const [query, setQuery] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  const tabs = useVisibleTabs();
+  const tabs = useVisibleSettingsTabs();
   const index = tabs.findIndex(t => t.id === tab);
   const { w } = useCloudAccount();
   useEffect(() => {

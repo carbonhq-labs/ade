@@ -14,7 +14,7 @@ function downloadName(name: string): string {
   return PASSIVE_EXTENSION.test(trimmed) ? trimmed : `${trimmed}.bin`;
 }
 
-export async function saveCloudArtifact(name: string, content: string): Promise<void> {
+export async function saveCloudArtifact(name: string, content: string): Promise<string | null | undefined> {
   if (content.length > Math.ceil(MAX_BYTES / 3) * 4) throw new Error("This file exceeds 8 MiB.");
   let binary: string;
   try {
@@ -27,8 +27,7 @@ export async function saveCloudArtifact(name: string, content: string): Promise<
 
   const filename = downloadName(name);
   if ("__TAURI_INTERNALS__" in window) {
-    await invoke("save_cloud_artifact", { name: filename, content }, LOCAL);
-    return;
+    return invoke<string | null>("save_cloud_artifact", { name: filename, content }, LOCAL);
   }
 
   const bytes = new Uint8Array(binary.length);

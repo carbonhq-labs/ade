@@ -76,6 +76,30 @@ export function pickPrMark(prs: PrMark[]): PrMark | undefined {
   return best;
 }
 
+export type BranchMark = PrMark & { additional?: number };
+
+/// One repo's answer, narrowed to the one mark each branch draws.
+///
+/// Grouped and then picked, rather than a last-one-wins map build: a branch can
+/// carry several pull requests and the row has one glyph, so which one it is has
+/// to be a rule — see `pickPrMark` — and not whichever of the two connections
+/// happened to concatenate last.
+export function marksByBranch(prs: PrMark[]): Map<string, BranchMark> {
+  const byBranch = new Map<string, PrMark[]>();
+  for (const pr of prs) {
+    const list = byBranch.get(pr.headRefName);
+    if (list) list.push(pr);
+    else byBranch.set(pr.headRefName, [pr]);
+  }
+
+  return new Map(
+    [...byBranch].flatMap(([branch, list]) => {
+      const pick = pickPrMark(list);
+      return pick ? [[branch, { ...pick, additional: list.length - 1 }] as const] : [];
+    }),
+  );
+}
+
 /// Whether two readings of one branch's mark say the same thing, on every field
 /// a row or a notice reads. What [usePrMarks](../hooks/usePrMarks.ts) asks after
 /// each read to decide whether the panel's own cache for that branch is stale.

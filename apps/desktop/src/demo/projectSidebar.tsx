@@ -1,3 +1,4 @@
+import { matchesThread, useThreadView } from "@/hooks/useThreadView";
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 
@@ -100,6 +101,7 @@ const DRAFTS = [
 ] as unknown as Draft[];
 
 export function ProjectSidebarDemo() {
+  const threads = useThreadView("Projects", "demo.projects");
   const [projects, setProjects] = useState(PROJECTS);
   const [items, setItems] = useState(ITEMS);
   const [selected, setSelected] = useState<string | null>(null);
@@ -111,7 +113,8 @@ export function ProjectSidebarDemo() {
   const say = (line: string) => setLog((l) => [line, ...l].slice(0, 6));
 
   const shown = filterSessions(
-    items.filter((i) => Boolean(i.archived) === settled),
+    items.filter(i => Boolean(i.archived) === settled &&
+      (settled || matchesThread(threads.filter, i, STATUS[i.sessionId] ?? i.status, ASKING.has(i.sessionId)))),
     search,
   );
 
@@ -120,7 +123,7 @@ export function ProjectSidebarDemo() {
       <DemoThemeBar />
       <div className="flex gap-6 p-3">
         <div className="flex h-[760px] rounded-xl border border-border">
-          <Sidebar
+          <Sidebar threads={threads}
             items={shown}
             search={search}
             onSearchChange={setSearch}
@@ -134,11 +137,10 @@ export function ProjectSidebarDemo() {
             onSelect={setSelected}
             groups={[]}
             onDropSession={() => {}}
-            splitLearned
             onNewSession={() => say("New task")}
             drafts={DRAFTS}
             draftsShown={draftsShown}
-            onToggleDrafts={() => setDraftsShown((v) => !v)}
+            onToggleDrafts={() => { setSettled(false); setDraftsShown(v => !v); }}
             openDraftId={null}
             onOpenDraft={(id) => say(`Open draft ${id}`)}
             onDeleteDraft={(id) => say(`Delete draft ${id}`)}
@@ -152,7 +154,7 @@ export function ProjectSidebarDemo() {
             onMarkUnread={() => {}}
             archivedShown={settled}
             archivedRequested={settled}
-            onToggleArchived={() => setSettled((v) => !v)}
+            onToggleArchived={() => { setDraftsShown(false); setSettled(v => !v); }}
             projects={projects}
             space={null}
             profiles={[]}

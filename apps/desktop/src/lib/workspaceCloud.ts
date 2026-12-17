@@ -7,7 +7,7 @@ import { channel } from "@/lib/channel";
 import type { PendingAsk } from "@/lib/transcript";
 
 export type ProjectSetup = { projects: true; localPath: string; name?: string; repo?: string };
-export const openCloudSettings = channel<"accounts" | "workspaceProjects" | "cloudAccount" | ProjectSetup>();
+export const openCloudSettings = channel<"accounts" | "workspaceReviews" | "workspaceProjects" | "cloudAccount" | ProjectSetup>();
 export const openCloudTask = channel<string>();
 export type Launch = { onboarding?: boolean; projects?: boolean; localPath?: string; machine?: string; kind?: "task" | "atom"; name?: string; repo?: string };
 export const cloudDialog = channel<Launch>();

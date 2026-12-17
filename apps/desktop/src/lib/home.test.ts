@@ -55,6 +55,20 @@ describe("buildHeatmap", () => {
 });
 
 describe("buildWeekStats", () => {
+  it("counts distinct projects per local day and excludes future sessions", () => {
+    const stats = buildWeekStats([
+      { created: at(2026, 10, 9), projectPath: "/a" },
+      { created: at(2026, 10, 9, 16), projectPath: "/a" },
+      { created: at(2026, 10, 11), projectPath: "/a" },
+      { created: at(2026, 10, 11), projectPath: "/b" },
+      { created: at(2026, 10, 12), projectPath: "/c" },
+    ], NOW);
+    expect(stats.days).toEqual([2, 0, 2, 0, 0, 0, 0]);
+    expect(stats.dayDetails.map(day => day.projects)).toEqual([1, 0, 2, 0, 0, 0, 0]);
+    expect(stats.dayDetails[0].date).toEqual(new Date(2026, 10, 9));
+    expect(stats.dayDetails[6].date).toEqual(new Date(2026, 10, 15));
+  });
+
   it("compares with last week through the same weekday", () => {
     const stats = buildWeekStats(
       [

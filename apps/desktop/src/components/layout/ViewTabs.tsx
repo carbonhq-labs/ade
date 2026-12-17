@@ -740,7 +740,7 @@ export function ItemTab({
             onClose();
           }}
           className={cn(
-            "shrink-0 cursor-pointer rounded-sm p-0.5 text-muted-foreground transition-colors hover:text-foreground @max-[100px]:hidden",
+            "tab-close shrink-0 cursor-pointer rounded-sm p-0.5 text-muted-foreground transition-colors hover:text-foreground @max-[100px]:hidden",
             // A row of crosses is a row of things to press by accident: on
             // hover alone, the lit tab's too, as a browser's strip does.
             active && !strip ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",

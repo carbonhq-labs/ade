@@ -68,7 +68,7 @@ function active(run: Run) {
   return ["Queued", "Starting", "Reviewing", "Sending", "Publishing"].includes(run.state);
 }
 
-function ReviewForm({ w, project, overview }: { w: Workspace; project: Project; overview: Overview }) {
+export function ReviewForm({ w, project, overview, pull }: { pull?: number; w: Workspace; project: Project; overview: Overview }) {
   const workspace = w.id;
   const id = project.id;
   const hosted = !!overview.hosted;
@@ -152,6 +152,20 @@ function ReviewForm({ w, project, overview }: { w: Workspace; project: Project; 
     const requestId = pending.current.get(pr) ?? crypto.randomUUID();
     pending.current.set(pr, requestId);
     if (await save({ run: pr, requestId })) pending.current.delete(pr);
+  }
+  if (pull != null) {
+    const latest = settings.history.find(r => r.pr === pull);
+    return <div className="grid gap-2 rounded-xl border p-3">
+      {workflow.notice}
+      {latest && <p>Latest review · {latest.state}</p>}
+      {error && <p role="alert" className="text-destructive">{error}</p>}
+      {canRun ? <>
+        <p className="text-muted-foreground">Uses workspace minutes{hosted ? " and your Anthropic key" : " and may post comments on GitHub"}.</p>
+        <Button size="sm" className="rounded-full" disabled={busy || !!latest && active(latest)}
+          onClick={() => void run(pull)}>Review #{pull}</Button>
+      </> : <p>Review unavailable with the saved settings.</p>}
+      <Button variant="ghost" size="sm" onClick={() => openCloudSettings.emit("workspaceReviews")}>Review settings</Button>
+    </div>;
   }
   return <>
     <div className="settings-card settings-rows">

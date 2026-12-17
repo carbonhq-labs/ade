@@ -1,3 +1,4 @@
+import { useWorkspacePreview } from "@/components/WorkspacePreview";
 import { cloudDialog, useCloudAccount } from "@/lib/workspaceCloud";
 import { FILE_MANAGER } from "@/lib/platform";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
@@ -95,14 +96,17 @@ export default function AtomsPage({ active = true, fullView = false, mainHost, b
   boardBody?: ReactNode;
   boardActive?: boolean;
 }) {
+  const workspace = useWorkspacePreview();
+  const preview = workspace && (workspace.demo || boardActive);
   const { inventory, error, selectedId } = props;
   const selected = rosterOf(props).find((row) => row.atom.id === selectedId);
   const [creating, setCreating] = useState(false);
   return (
-    <main aria-label="Atoms" className="flex min-w-0 flex-1">
+    <main aria-label={preview ? "Board" : "Atoms"} className="flex min-w-0 flex-1">
       <SlidingSidebar open={!props.sidebarCollapsed} ready>
         <SidebarFrame>
-          <AtomList {...props} currentId={props.boardCurrentAtomId ?? selectedId} active={active} />
+          {preview ? <BoardList>{props.boardSections}</BoardList> :
+            <AtomList {...props} currentId={props.boardCurrentAtomId ?? selectedId} active={active} />}
         </SidebarFrame>
       </SlidingSidebar>
       <div className="content-backdrop relative flex min-w-0 flex-1 flex-col">
@@ -134,6 +138,14 @@ export default function AtomsPage({ active = true, fullView = false, mainHost, b
       )}
     </main>
   );
+}
+
+function BoardList({ children }: { children: ReactNode }) {
+  const { style, handle } = useSidebarResize({ reserveChatSpace: true });
+  return <nav aria-label="Board" className="relative flex shrink-0 flex-col" style={style}>
+    <div className="min-h-0 overflow-y-auto px-2">{children}</div>
+    {handle}
+  </nav>;
 }
 
 /// The Atoms list with its search and New Atom. On the page's own sidebar for

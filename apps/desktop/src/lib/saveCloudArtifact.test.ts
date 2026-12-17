@@ -76,3 +76,9 @@ describe("Cloud artifact downloads", () => {
     expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:download");
   });
 });
+
+it.each([null, "/Downloads/notes.txt"])("returns the native save outcome %j", async result => {
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+  native.mockResolvedValueOnce(result);
+  await expect(saveCloudArtifact("notes.txt", "QQ==")).resolves.toBe(result);
+});

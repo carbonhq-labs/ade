@@ -118,6 +118,7 @@ export function compactTokens(tokens: number): string {
 export type WeekStats = {
   /// Monday to Sunday of this week; days after today hold 0.
   days: number[];
+  dayDetails: { date: Date; projects: number }[];
   /// 0 for Monday.
   todayIndex: number;
   sessions: number;
@@ -136,6 +137,7 @@ export function buildWeekStats(
   const monday = startOfWeek(now);
   const todayIndex = dayIndex(monday, startOfDay(now));
   const days = new Array<number>(7).fill(0);
+  const dailyProjects = days.map(() => new Set<string>());
   const projects = new Set<string>();
   const lastProjects = new Set<string>();
   let last = 0;
@@ -146,6 +148,7 @@ export function buildWeekStats(
     const index = dayIndex(monday, startOfDay(new Date(at)));
     if (index >= 0 && index <= todayIndex) {
       days[index] += 1;
+      dailyProjects[index].add(session.projectPath);
       projects.add(session.projectPath);
     } else if (index >= -7 && index <= todayIndex - 7) {
       last += 1;
@@ -156,6 +159,7 @@ export function buildWeekStats(
   const count = days.reduce((sum, day) => sum + day, 0);
   return {
     days,
+    dayDetails: dailyProjects.map((paths, i) => ({ date: addDays(monday, i), projects: paths.size })),
     todayIndex,
     sessions: count,
     projects: projects.size,

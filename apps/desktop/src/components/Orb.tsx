@@ -1,3 +1,4 @@
+import { useWorkspacePreview } from "@/components/WorkspacePreview";
 import LogoOrb from "@/components/LogoOrb";
 import { cn } from "@/lib/utils";
 
@@ -43,6 +44,7 @@ export default function Orb({
   label?: string;
   className?: string;
 }) {
+  const preview = useWorkspacePreview();
   // Callers position the mark through `className` (FloatingComposer pins it
   // `absolute`), so it sits on the outermost element. Most sites set the mark
   // beside a visible label, so without one of ours it is decoration and reading
@@ -52,7 +54,8 @@ export default function Orb({
       aria-hidden={label ? undefined : true}
       className={cn("inline-flex shrink-0 text-foreground will-change-transform", className)}
     >
-      <LogoOrb state={state} size={size} speed={speed} paused={paused} label={label} />
+      {preview ? <preview.Activity state={state} size={size} speed={speed} paused={paused} label={label} /> :
+        <LogoOrb state={state} size={size} speed={speed} paused={paused} label={label} />}
     </span>
   );
 }

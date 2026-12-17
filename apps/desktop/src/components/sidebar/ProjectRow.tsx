@@ -41,6 +41,7 @@ export type ProjectActions = {
 /// Hovering it opens a card with the chat count and the folders; its own ⋯ and
 /// pencil sit on the right under the cursor, as a session row's controls do.
 export default function ProjectRow({
+  detailed,
   project,
   label,
   server,
@@ -54,6 +55,7 @@ export default function ProjectRow({
   actions,
   machines,
 }: {
+  detailed?: boolean;
   /// `null` for the Other run.
   project: Project | null;
   label: string;
@@ -100,12 +102,12 @@ export default function ProjectRow({
         offline && "opacity-50",
       )}
     >
-      {project ? (
+      {!detailed && (project ? (
         <ProfileIcon appearance={projectAppearance(project)} className="size-4" />
       ) : (
         <Folder className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.75} />
-      )}
-      <span className="min-w-0 flex-1 truncate text-ui">
+      ))}
+      <span className={cn("min-w-0 flex-1 truncate", detailed ? "text-xs text-muted-foreground/75" : "text-ui")}>
         {label}
         {machines.length > 1
           ? <span className="ml-1.5 text-xs text-muted-foreground">{machines.length} machines</span>

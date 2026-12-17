@@ -174,10 +174,12 @@
 .board-markdown :not(pre) > code { background: transparent; padding-inline: 0; font-weight: 600; }
 .board-link-ink { color: var(--board-link, var(--profile-blue)); }
 .board-owner-mention {
-  align-items: center;
-  display: inline-flex;
-  gap: 3px;
-  vertical-align: -2px;
+  white-space: nowrap;
+  & > [aria-hidden] {
+    display: inline-grid;
+    margin-inline-end: 3px;
+    vertical-align: middle;
+  }
 }
 
 .board-post-actions {

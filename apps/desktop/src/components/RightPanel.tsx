@@ -51,6 +51,7 @@ export function PanelToggle({ onToggle, label = "Toggle panel", expanded }: {
 export const PANEL_TABS = [
   "changes",
   "browser",
+  "threads",
   "more",
   "pr",
   "issue",
@@ -67,6 +68,7 @@ export const PANEL_LABELS: Record<PanelTab, string> = {
   // empty state is a URL bar, which is a place to start rather than a
   // sentence saying there is nothing.
   browser: "Browser",
+  threads: "Threads",
   // A catch-all, and named as one on purpose. What is in it — the task list,
   // the runs this session spawned — is what the reader checks rather than
   // works in, and the row cannot grow a tab per answer of that kind. A name

@@ -1285,6 +1285,94 @@ pub async fn mark_pr_ready(cwd: String, number: u64) -> Result<(), String> {
     gh(&cwd, &["pr", "ready", &number.to_string()]).await.map(|_| ())
 }
 
+/// Fetch picker data only for an expanded PR, outside the branch polling loop.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn pr_options(cwd: String, number: u64) -> Result<serde_json::Value, String> {
+    let query = r#"
+query($owner:String!,$repo:String!){
+  repository(owner:$owner,name:$repo){
+    labels(first:100){nodes{name color}}
+    assignableUsers(first:100){nodes{login avatarUrl}}
+    pullRequest(number:NUMBER){
+      url
+      viewerCanUpdate
+      labels(first:100){nodes{name color}}
+      reviewRequests(first:100){nodes{requestedReviewer{... on User{login avatarUrl}}}}
+    }
+  }
+}"#.replace("NUMBER", &number.to_string());
+    let raw = graphql(&cwd, &query, None).await?;
+    let mut result: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    result.pointer_mut("/data/repository").map(serde_json::Value::take)
+        .filter(|repo| repo["pullRequest"]["url"].is_string())
+        .ok_or_else(|| "Reviewer and label information unavailable.".to_string())
+}
+
+/// Keep the patch out of session events and the periodic PR refresh.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn pr_diff(cwd: String, number: u64) -> Result<String, String> {
+    let patch = gh(&cwd, &["pr", "diff", &number.to_string(), "--color=never"]).await?;
+    if patch.len() > 2 * 1024 * 1024 {
+        return Err("This diff is too large to display here.".into());
+    }
+    Ok(patch)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum PrEdit {
+    Comment,
+    AddLabel,
+    RemoveLabel,
+    AddReviewer,
+    RemoveReviewer,
+}
+
+#[derive(Deserialize)]
+pub struct PrChange {
+    change: PrEdit,
+    value: String,
+}
+
+fn edit_args(number: u64, change: PrEdit, value: &str) -> Result<[String; 4], String> {
+    if value.trim().is_empty() || value.contains('\0') {
+        return Err("Enter a value.".into());
+    }
+    let flag = match change {
+        PrEdit::Comment => return Ok(["pr".into(), "comment".into(), number.to_string(), format!("--body={value}")]),
+        PrEdit::AddLabel => "add-label",
+        PrEdit::RemoveLabel => "remove-label",
+        PrEdit::AddReviewer => "add-reviewer",
+        PrEdit::RemoveReviewer => "remove-reviewer",
+    };
+    // gh splits comma-delimited arguments into multiple edits.
+    if value.contains([',', '\n', '\r']) {
+        return Err("Edit this value on GitHub.".into());
+    }
+    Ok(["pr".into(), "edit".into(), number.to_string(), format!("--{flag}={value}")])
+}
+
+/// Apply one explicit picker or composer action to the PR shown in the panel.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn edit_pr(cwd: String, number: u64, url: String, edit: PrChange) -> Result<(), String> {
+    let args = edit_args(number, edit.change, &edit.value)?;
+    let current = gh(&cwd, &["pr", "view", &number.to_string(), "--json", "url", "-q", ".url"]).await?;
+    if current.trim() != url {
+        return Err("The repository changed. Refresh this pull request.".into());
+    }
+    gh(&cwd, &args.iter().map(String::as_str).collect::<Vec<_>>()).await.map(|_| ())
+}
+
+#[test]
+fn one_pr_edit_cannot_select_another_option() {
+    assert_eq!(edit_args(13, PrEdit::Comment, "--editor\nhello, world").unwrap(),
+        ["pr", "comment", "13", "--body=--editor\nhello, world"]);
+    assert_eq!(edit_args(13, PrEdit::RemoveLabel, "help wanted").unwrap(),
+        ["pr", "edit", "13", "--remove-label=help wanted"]);
+    assert!(edit_args(13, PrEdit::AddReviewer, "alice,bob").is_err());
+    assert!(edit_args(13, PrEdit::AddLabel, " ").is_err());
+}
+
 /// One pull request as a watch reads it: the tip's checks with which are
 /// required, every remark it can wake on, and who `gh` runs as.
 ///

@@ -1,3 +1,4 @@
+import { usePreviewAnswer } from "@/components/WorkspacePreview";
 import { useTaskPreferences } from "@/lib/taskPreferences";
 import {
   useContext,
@@ -44,7 +45,7 @@ import { AtomConversation } from "@/components/atoms/AtomConversation";
 import { parseAtomReply } from "@/lib/atomReply";
 import { isAtomSession } from "@/components/atoms/types";
 import { setAtomReply, useAtomReply } from "@/hooks/useAtomReply";
-import { useDraft } from "@/hooks/useDraft";
+import { readDraft, useDraft } from "@/hooks/useDraft";
 import { useFileSearch } from "@/hooks/useFileSearch";
 import { useHotkey } from "@/hooks/useHotkey";
 import { useChord } from "@/hooks/useShortcuts";
@@ -306,6 +307,7 @@ export default function ChatInput({
   floating = false,
 }: ChatInputProps) {
   const conversation = !!inlineContext;
+  const answer = usePreviewAnswer(conversation && !floating ? sessionId : null);
   const floatingChat = floating && conversation;
   const separateActions = isNewTask || floatingChat;
   const atom = useContext(AtomConversation);
@@ -858,7 +860,7 @@ export default function ChatInput({
     </div>
   );
 
-  const submit = (delivery: PromptDelivery = "steer") => {
+  const submit = async (delivery: PromptDelivery = "steer") => {
     // Enter has its own path into here, so the disabled button is not the
     // guard — without this, the one route that never touches the button still
     // sends.
@@ -876,7 +878,11 @@ export default function ChatInput({
     // typed by hand counts the same as one picked.
     for (const name of usedCommands(trimmed, commands)) recordCommand(name);
 
-    if (onSend(trimmed, attachments, annotations, delivery) === false) return;
+    if (answer) {
+      if (!trimmed || attachments.length || annotations.length || !(await answer(trimmed))) return;
+      if (readDraft(draftKey) === message) setMessage("");
+      return;
+    } else if (onSend(trimmed, attachments, annotations, delivery) === false) return;
     if (draftKey && quote) setAtomReply(draftKey, null);
     setMessage("");
     // The box is empty, so the caret has nowhere else to be — and left where it
@@ -933,6 +939,7 @@ export default function ChatInput({
     <div className={cn(!floating && "px-4 pb-4", isNewTask && activity && "pb-0")}>
       <DropdownMenuClass.Provider value={workspace ? "workspace-menu" : undefined}>
       <form
+        id={answer ? "answer-" + sessionId : undefined}
         className={cn(
           !floating && "mx-auto max-w-3xl",
           workspace && "workspace-composer",
@@ -946,6 +953,8 @@ export default function ChatInput({
         {/* Inside the form so it shares the composer's column and centre. */}
         {isNewTask && !floating && heading}
 
+        {answer && (attachments.length > 0 || annotations.length > 0) &&
+          <p role="status" className="mb-2 px-2 text-xs text-muted-foreground">Answers are text only. Remove attachments or minimize the question to send a message.</p>}
         {floating ? (notice ?? pending) && <div className="px-2 pt-2">{notice ?? pending}</div> : (notice ?? pending)}
 
         {/* Above the toolbar in both states, so the failure reads before the
@@ -1168,7 +1177,7 @@ export default function ChatInput({
                   // out loud — the sidebar's own button is New task — where
                   // session is what the index, the CLI and this file call the
                   // same thing.
-                  placeholder={placeholder ?? (
+                  placeholder={answer ? "Type your answer…" : placeholder ?? (
                     !isNewTask && target ? target
                       : conversation ? "Ask anything, @ to mention, / for commands"
                       : [

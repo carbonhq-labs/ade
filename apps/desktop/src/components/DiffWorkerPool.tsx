@@ -37,13 +37,15 @@ import type { CodeThemePair } from "@/lib/codeTheme";
 /// pool arriving re-renders its readers rather than remounting the app.
 export default function DiffWorkerPool({
   pair,
+  enabled = true,
   children,
 }: {
   pair: CodeThemePair;
+  enabled?: boolean;
   children: React.ReactNode;
 }) {
   const wanted = useSyncExternalStore(subscribePool, isPoolWanted);
-  const pool = wanted
+  const pool = enabled && wanted
     ? getOrCreateWorkerPoolSingleton({
         poolOptions: { workerFactory: () => new DiffWorker(), poolSize: 2 },
         highlighterOptions: {

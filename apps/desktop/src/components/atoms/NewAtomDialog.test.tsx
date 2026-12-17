@@ -49,12 +49,12 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function open() {
+async function open(source?: { sessionId: string; title: string; projectPath: string }) {
   const container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
   await act(async () => root.render(
     <TooltipProvider>
-      <NewAtomDialog act={actions as never} harness="claude_code" agents={["claude_code"]} onClose={() => {}} onCreated={created} />
+      <NewAtomDialog source={source} act={actions as never} harness="claude_code" agents={["claude_code"]} onClose={() => {}} onCreated={created} />
     </TooltipProvider>,
   ));
   // useBoardQuery reads on the next frame.
@@ -86,6 +86,22 @@ it("shows a failed first Board read on step one and still creates the Atom", asy
   await click(button("Create"));
   expect(actions).toHaveBeenCalledWith("atom_create", expect.objectContaining({ name: "Offie", follows: [] }));
   expect(actions).not.toHaveBeenCalledWith("atom_own_channel", expect.anything());
+  expect(created).toHaveBeenCalledWith("new-id");
+});
+
+it("retries the thread reference without creating a second Atom", async () => {
+  board = { state: "off", channels: [], counts: { inbox: 0, threads: 0, mentions: 0, tasks: 0 } };
+  await open({ title: "Review", sessionId: "source-id", projectPath: "/demo/ade" });
+  expect(document.body.textContent).toContain("Transform into Atom");
+  actions.mockResolvedValueOnce("new-id").mockRejectedValueOnce(new Error("Write failed"));
+  await click(button("Create"));
+  expect(created).not.toHaveBeenCalled();
+  expect(actions).toHaveBeenCalledWith("atom_create", expect.objectContaining({ name: "Review", harness: "claude_code" }));
+  await click(button("Retry"));
+  expect(actions.mock.calls.map(([command]) => command)).toEqual(["atom_create", "atom_write_memory", "atom_write_memory"]);
+  expect(actions).toHaveBeenLastCalledWith("atom_write_memory", expect.objectContaining({
+    id: "new-id", text: expect.stringContaining("carbon session read source-id"),
+  }));
   expect(created).toHaveBeenCalledWith("new-id");
 });
 

@@ -23,6 +23,7 @@ import {
   REHYPE_PLUGINS_WITH_FILE_PATHS,
 } from "@/lib/markdownPlugins";
 import { cn } from "@/lib/utils";
+import ChatFile from "./ChatFile";
 import type { FileBody } from "@/types/events";
 
 type MarkdownProps = {
@@ -34,6 +35,7 @@ type MarkdownProps = {
   /// renderer cannot resolve on its own — an issue description, whose images
   /// and files sit behind the tracker's auth and have to be fetched with a key.
   components?: Components;
+  rehypePlugins?: typeof REHYPE_PLUGINS;
   /// Draw an absolute path in the prose as something that opens.
   ///
   /// Off by default and on for the assistant's own messages alone. Everywhere
@@ -80,7 +82,7 @@ const CONTROLS = { table: false, code: { copy: true, download: false } };
 // A link opens in Carbon's browser; ⌘-click leaves for the system one.
 // Passing `a` replaces Streamdown's renderer and its classes with it, so the
 // look is restated here — the same classes `FileLink` copies for a file link.
-function Anchor({ href, children, className, ...rest }: React.ComponentProps<"a">) {
+export function Anchor({ href, children, className, ...rest }: React.ComponentProps<"a">) {
   const atom = useContext(AtomConversation);
   if (atom && href) return <AtomLink {...rest} className={className} href={href}>{children}</AtomLink>;
   return (
@@ -105,6 +107,7 @@ function MarkdownImpl({
   children,
   streaming = false,
   components,
+  rehypePlugins,
   linkFilePaths = false,
   className,
 }: MarkdownProps) {
@@ -136,7 +139,7 @@ function MarkdownImpl({
       plugins={plugins}
       components={overrides}
       controls={CONTROLS}
-      rehypePlugins={linkFilePaths ? REHYPE_PLUGINS_WITH_FILE_PATHS : REHYPE_PLUGINS}
+      rehypePlugins={rehypePlugins ?? (linkFilePaths ? REHYPE_PLUGINS_WITH_FILE_PATHS : REHYPE_PLUGINS)}
       shikiTheme={shikiTheme}
       lineNumbers={false}
       className={cn(
@@ -290,6 +293,9 @@ function FilePathSpan({
         {body}
       </FileLink>
     );
+    if (sessionId && written && !line && /\.(zip|pdf|txt|md|csv|tsv|json|log|png|jpe?g|webp|gif)$/i.test(path)) {
+      return <ChatFile path={path} sessionId={sessionId}>{link}</ChatFile>;
+    }
     const native = displayPath(path);
     const normalized = isWindowsPath(native) ? native.replaceAll("\\", "/") : native;
     const folder = normalized.slice(0, normalized.lastIndexOf("/"));

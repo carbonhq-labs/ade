@@ -1,3 +1,7 @@
+import { TurnClock } from "./WorkingIndicator";
+import { ThreadActivity } from "../workspace/ThreadActivity";
+import { turnStartedAt } from "@/lib/transcript";
+import { useWorkspacePreview } from "@/components/WorkspacePreview";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 
@@ -98,7 +102,9 @@ function MessageTurn({ turn, resultByCallId, editsByCallId, onOpenSession, foote
       case "prompt":
         return <UserMessage key={item.key} {...userProps(turn)} reactable onOpenSession={onOpenSession} />;
       case "text":
-        return <AssistantMessage key={item.key} text={item.text} reactionMessageId={item.messageId} />;
+        return <div key={item.key} className="atom-message">
+          <div className="atom-bubble"><AssistantMessage text={item.text} reactionMessageId={item.messageId} /></div>
+        </div>;
       case "media":
         return <MediaRow key={item.key} media={item.media} />;
       case "generation":
@@ -118,7 +124,7 @@ function MessageTurn({ turn, resultByCallId, editsByCallId, onOpenSession, foote
   };
 
   return (
-    <div className="chat-turn flex flex-col gap-3">
+    <div className="chat-turn atom-turn atom-group live-atom">
       {messageView(turn, resultByCallId).flatMap((item) => [stampFor(item.key), renderItem(item)])}
       {footer}
     </div>
@@ -142,9 +148,11 @@ function WorkTurn({
   // by index, which is stable here — a running turn only ever appends to its
   // last segment or opens a new one after it. A turn without queued prompts is
   // one segment, so this is the old whole-turn toggle in that case.
+  const preview = useWorkspacePreview();
   const [openSegments, setOpenSegments] = useState<Record<number, boolean>>({});
 
   const running = turn.completed === null;
+  const startedAt = running && turnStartedAt(turn);
 
   // `finalText` duplicates the turn's last `assistant_text`, so the collapsed
   // view renders it in that message's place rather than alongside it. A running
@@ -221,8 +229,11 @@ function WorkTurn({
     );
   };
 
+  if (preview?.Turn) return <preview.Turn turn={turn} results={resultByCallId} renderItem={renderItem}
+    prompt={turn.prompt && <UserMessage {...userProps(turn)} onOpenSession={onOpenSession} />} />;
+
   return (
-    <div className="chat-turn flex flex-col gap-3">
+    <div className="chat-turn thread-turn">
       {turn.prompt && <UserMessage {...userProps(turn)} onOpenSession={onOpenSession} />}
 
       {segments.map((seg, i) => {
@@ -237,7 +248,12 @@ function WorkTurn({
         return (
           <Fragment key={i}>
             {liveTail ? (
-              seg.items.some(rendersRow) && <LiveWork items={seg.items} open={open} onToggle={toggle} renderItem={renderItem} />
+              seg.items.some(rendersRow) && <>
+                {startedAt && i === segments.length - 1 && <div className="flex items-center gap-1 text-chat text-muted-foreground">
+                  Working for <TurnClock startedAt={startedAt}/><ThreadActivity/>
+                </div>}
+                <LiveWork items={seg.items} open={open} onToggle={toggle} renderItem={renderItem} />
+              </>
             ) : (
               <>
                 {fold && seg.rows > 0 && <SummaryToggle label={segmentLabel(seg)} open={open} onToggle={toggle} />}
@@ -294,7 +310,7 @@ function SummaryToggle({
 /// How many of a running turn's newest rows stay on screen. Older ones fold
 /// behind the summary line the finished turn draws, so a long turn stops
 /// growing down the screen and lands already in its finished shape.
-const LIVE_ROWS = 5;
+const LIVE_ROWS = 7;
 
 /// The stretch of a running turn being worked on. Until it holds more than
 /// `LIVE_ROWS` rows it draws them as they come. Past that the window over them
@@ -359,7 +375,7 @@ function LiveWork({
       <div
         className={cn(
           "chat-live-window transition-[height] duration-300 ease-out",
-          windowed && "overflow-hidden [mask-image:linear-gradient(to_bottom,transparent,black_3rem)]",
+          windowed && "overflow-hidden workspace-window",
         )}
         style={windowed ? { height: view.height } : undefined}
       >

@@ -1,3 +1,4 @@
+import { useWorkspacePreview } from "@/components/WorkspacePreview";
 import WorkspaceSetup from "@/components/cloud/WorkspaceSetup";
 import { Reviews } from "./Reviews";
 import { CloudApiKeys } from "./CloudApiKeys";
@@ -17,6 +18,8 @@ export default function WorkspaceSettings({ section, projectSetup }: { section: 
   const { w, overview, plan } = useCloudAccount();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const preview = useWorkspacePreview();
+  if (preview && (preview.demo || !w) && section === "General") return <preview.Settings />;
   if (!w || !overview) return null;
   const refresh = async () => { await loadOverview(); };
   const run = async (action: () => Promise<void>) => {
@@ -42,6 +45,7 @@ export default function WorkspaceSettings({ section, projectSetup }: { section: 
       })}><RefreshCw className={busy ? "animate-spin" : ""} /></Button>
     </div>
     {error && <p role="alert" className="px-4 text-destructive">{error}</p>}
+    {section === "General" && preview && <preview.Settings />}
     {section === "General" ? <General key={w.id} w={w} overview={overview} change={change} /> :
       !plan ? <div data-setting="Plan" className="settings-card grid justify-items-start gap-3 p-4">
         <p>{w.owner ? "This workspace has no active subscription." : "Ask the owner to renew workspace access."}</p>

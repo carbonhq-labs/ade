@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@/lib/transport";
 
 import { useWindowFocused } from "@/lib/focus";
-import { markDisagrees, pickPrMark, sameMark } from "@/lib/pr";
+import { markDisagrees, marksByBranch, sameMark, type BranchMark } from "@/lib/pr";
 import { branchChanged, inRepo, panelRead } from "@/lib/prSync";
 import type { PrMark } from "@/types/events";
 
@@ -33,7 +33,7 @@ const WRITE_RETRY_MS = 4_000;
 /// Last answer per repo, kept across mounts for [usePullRequest]'s reason —
 /// switching projects changes the argument, and a project flipped away from and
 /// back to should draw its marks immediately rather than blank and refill.
-const cache = new Map<string, Map<string, PrMark>>();
+const cache = new Map<string, Map<string, BranchMark>>();
 const fetchedAt = new Map<string, number>();
 
 /// The read currently running for a repo, so two effects landing in the same
@@ -47,7 +47,7 @@ const fetchedAt = new Map<string, number>();
 /// stands down behind it waits for an answer that never comes.
 const inFlight = new Map<string, { promise: Promise<void>; generation: number }>();
 
-const EMPTY: Map<string, PrMark> = new Map();
+const EMPTY: Map<string, BranchMark> = new Map();
 
 /// Bumped by every write against a pull request — see `refreshAfterWrite`.
 ///
@@ -57,28 +57,6 @@ const EMPTY: Map<string, PrMark> = new Map();
 /// would tell every later reader the pre-merge answer is current and suppress
 /// the read that would have corrected it.
 let generation = 0;
-
-/// One repo's answer, narrowed to the one mark each branch draws.
-///
-/// Grouped and then picked, rather than a last-one-wins map build: a branch can
-/// carry several pull requests and the row has one glyph, so which one it is has
-/// to be a rule — see `pickPrMark` — and not whichever of the two connections
-/// happened to concatenate last.
-function marksByBranch(prs: PrMark[]): Map<string, PrMark> {
-  const byBranch = new Map<string, PrMark[]>();
-  for (const pr of prs) {
-    const list = byBranch.get(pr.headRefName);
-    if (list) list.push(pr);
-    else byBranch.set(pr.headRefName, [pr]);
-  }
-
-  return new Map(
-    [...byBranch].flatMap(([branch, list]) => {
-      const pick = pickPrMark(list);
-      return pick ? [[branch, pick] as const] : [];
-    }),
-  );
-}
 
 /// The pull request each branch is marked with, per repo the sidebar is showing
 /// sessions from.
@@ -107,7 +85,7 @@ export function usePrMarks(repoPaths: string[]) {
   const pathsRef = useRef(repoPaths);
   pathsRef.current = repoPaths;
 
-  const [byRepo, setByRepo] = useState<Map<string, Map<string, PrMark>>>(() => new Map(cache));
+  const [byRepo, setByRepo] = useState<Map<string, Map<string, BranchMark>>>(() => new Map(cache));
 
   /// `only` narrows the read to a subset of what is visible. The poll passes
   /// the repos that actually hold an open pull request: forcing every visible
@@ -172,7 +150,7 @@ export function usePrMarks(repoPaths: string[]) {
       const startedAt = generation;
 
       const attempt = (async () => {
-        let answer: Map<string, PrMark>;
+        let answer: Map<string, BranchMark>;
         try {
           answer = marksByBranch(await invoke<PrMark[]>("pr_marks", { cwd: path }));
         } catch {
@@ -315,7 +293,7 @@ export function usePrMarks(repoPaths: string[]) {
     /// checkout it belongs to. Already narrowed to one per branch — see
     /// `pickPrMark`.
     prFor: useCallback(
-      (repoPath: string, branch: string | null): PrMark | undefined =>
+      (repoPath: string, branch: string | null): BranchMark | undefined =>
         branch ? (byRepo.get(repoPath) ?? EMPTY).get(branch) : undefined,
       [byRepo],
     ),

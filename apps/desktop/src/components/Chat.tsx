@@ -1,6 +1,9 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown } from "lucide-react";
+import { ConversationActions, decisionLabel, useQuestionComposer } from "./workspace/Decisions";
+import { readLocalStorage } from "@/hooks/useLocalStorage";
+import { ArrowDown, ChevronRight, MonitorSmartphone } from "lucide-react";
 
+import { useWorkspacePreview } from "@/components/WorkspacePreview";
 import AssistantMessage from "@/components/chat/AssistantMessage";
 import BackgroundTasksIndicator from "@/components/chat/BackgroundTasksIndicator";
 import CheckpointRail, { type Checkpoint } from "@/components/chat/CheckpointRail";
@@ -335,8 +338,9 @@ function ChatImpl({
   active = true,
   tail,
   childAsks,
-  view = "work",
+  view: requestedView = "work",
 }: ChatViewProps) {
+  const preview = useWorkspacePreview();
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   // Whether to keep pinning to the bottom. Cleared once the user scrolls up, so
@@ -386,7 +390,23 @@ function ChatImpl({
   );
   const shownTaskCount = backgroundTaskCount - [...commandTaskIds].filter((id) => liveTaskIds?.has(id)).length;
 
+  const move = useMemo(() => readLocalStorage<{ event: string; name: string; worktree?: string } | null>(
+    "carbon.move." + session?.sessionId, null), [session?.sessionId]);
   const cards = useLingeringCards(pendingAsks);
+  const view = session && preview && !preview.demo && preview.isAtom(session.sessionId) ? "messages" : requestedView;
+  const [expanded, setExpanded] = useState<string>();
+  const requests = [
+    ...cards.map(ask => ({ ask, owner: session?.sessionId ?? "", child: undefined })),
+    ...(childAsks ?? []).map(child => ({ ask: child.ask, owner: child.sessionId, child })),
+  ].map(request => ({ ...request, key: request.owner + "/" + request.ask.requestId }));
+  const currentRequest = requests.find(r => r.key === expanded);
+  const answer = currentRequest?.child?.ask ?? pendingAsks.find(ask => ask.requestId === currentRequest?.ask.requestId);
+  const decision = useRef<HTMLDivElement>(null);
+  useQuestionComposer(active ? session?.sessionId ?? null : null, answer, onAnswerQuestions, currentRequest?.owner);
+  const reveal = (key: string) => {
+    setExpanded(key);
+    requestAnimationFrame(() => decision.current?.scrollIntoView({ block: "nearest" }));
+  };
   const reviewState = useIssueReview(session?.sessionId ?? null, active);
   const proposal = useMemo(() => {
     let latest: { turnKey: string; proposal: NonNullable<ReturnType<typeof splitIssueProposal>["proposal"]> } | null = null;
@@ -944,6 +964,10 @@ function ChatImpl({
                   <div className="mt-4"><IssueReview sessionId={session.sessionId} proposal={proposal.proposal}
                     review={reviewState.value} error={reviewState.error} saving={reviewState.saving} busy={busy} /></div>
                 )}
+                {move?.event && (turn.completed?.id === move.event || turn.prompt?.id === move.event || turn.work.some(item => "id" in item && item.id === move.event)) &&
+                  <div className="machine-move mt-4"><span><MonitorSmartphone size={13}/>
+                    Moved to {move.name}{move.worktree && " in a new worktree · " + move.worktree}
+                  </span></div>}
               </div>
             ))}
 
@@ -952,27 +976,20 @@ function ChatImpl({
                 review={reviewState.value} error={reviewState.error} saving={reviewState.saving} busy={busy} /></div>
             )}
             <SecretRequests sessionId={session.sessionId} active={active} />
-            {cards.map((ask) => (
-              <AskCard
-                key={ask.requestId}
-                sessionId={session.sessionId}
-                ask={ask}
-                // The pane the composer serves is the one whose card may
-                // take the caret.
-                autoFocus={active}
-                onRespondPermission={onRespondPermission}
-                onAnswerQuestions={onAnswerQuestions}
-                onViewPlan={onOpenPlan}
-              />
-            ))}
-            {childAsks?.map((child) => (
-              <ChildAskCard
-                key={`${child.sessionId}\n${child.ask.requestId}`}
-                child={child}
-                onOpenSession={openSession}
-                onRespondPermission={onRespondPermission}
-                onAnswerQuestions={onAnswerQuestions}
-              />
+            {requests.map(({ key, owner, ask, child }) => (
+              <div key={key} className="workspace-decision atom-merge" ref={expanded === key ? decision : null}>
+                <button className="atom-approval" aria-expanded={expanded === key}
+                  onClick={() => expanded === key ? setExpanded(undefined) : reveal(key)}>
+                  {decisionLabel(ask)} <ChevronRight size={13} className={expanded === key ? "rotate-90" : ""}/>
+                </button>
+                {expanded === key && <div className="mt-2">
+                  {child ? <ChildAskCard child={child} onOpenSession={openSession}
+                    onRespondPermission={onRespondPermission} onAnswerQuestions={onAnswerQuestions} />
+                  : <AskCard sessionId={owner} ask={ask} autoFocus={active}
+                      onRespondPermission={onRespondPermission} onAnswerQuestions={onAnswerQuestions}
+                      onViewPlan={onOpenPlan} />}
+                </div>}
+              </div>
             ))}
 
             {/* Named by this pane's own session, so a split's unfocused pane
@@ -1012,7 +1029,14 @@ function ChatImpl({
             while the transcript moves under it — the rail's own arrangement. Sits
             low enough to read as belonging to the composer's edge rather than
             floating over the last message. */}
-        {!atBottom && (
+        {preview && !preview.demo ? (
+          <ConversationActions sessionId={session.sessionId} busy={busy} agents={subagentById} onAgent={openSubagent}
+            onLatest={atBottom ? undefined : scrollToBottom} ask={requests[0]?.ask} count={requests.length}
+            reveal={() => reveal(requests[0].key)} />
+        ) : preview?.ThreadActions && !preview.isAtom(session.sessionId) ? (
+          <preview.ThreadActions key={session.sessionId} sessionId={session.sessionId} busy={busy}
+            turnKey={turns.at(-1)?.key} agents={subagentById} onAgent={openSubagent} onLatest={atBottom ? undefined : scrollToBottom} />
+        ) : !atBottom && (
           <Tooltip>
             <TooltipTrigger asChild>
               <Button

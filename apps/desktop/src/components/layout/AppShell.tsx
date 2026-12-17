@@ -18,6 +18,7 @@ type AppShellProps = {
   /// is what shows.
   page?: ReactNode;
   pageOpen?: boolean;
+  pageWithSidebar?: boolean;
   /// The sheet reaches up behind the header rather than starting under it —
   /// for pages with no tabs to sit in the strip. The header floats over the
   /// sheet's top, and the sheet's contents keep their place below it.
@@ -96,6 +97,7 @@ export default function AppShell({
   sidebarMode = "docked",
   page,
   pageOpen = false,
+  pageWithSidebar = false,
   tall = false,
   header,
   footer,
@@ -169,13 +171,13 @@ export default function AppShell({
         {/* Hidden rather than unmounted under a page, for the settings page's
             reason: transcripts, scroll pins and drafts wait here, and
             `display: none` is what takes the browser's native view down. */}
-        <div className={cn("flex min-w-0 flex-1", pageOpen && "hidden")}>
+        <div className={cn("flex min-w-0", pageWithSidebar ? "order-first flex-none" : pageOpen ? "hidden" : "flex-1")}>
         <SlidingSidebar open={sidebarMode === "docked"} ready={motionReady}>
           {(sidebarMode === "docked" || sidebarMotion) && <SidebarFrame>{sidebar}</SidebarFrame>}
         </SlidingSidebar>
         {/* `min-w-0` is load-bearing: without it a wide code block in the transcript
           sets the flex item's floor and pushes the sidebar off-screen. */}
-        <div className="content-backdrop flex min-w-0 flex-1 flex-col">
+        <div className={cn("content-backdrop flex min-w-0 flex-1 flex-col", pageWithSidebar && "hidden")}>
           {centered ? (
             // Auto margins center the composer when it fits and collapse when
             // it does not, keeping the top reachable in a short window.

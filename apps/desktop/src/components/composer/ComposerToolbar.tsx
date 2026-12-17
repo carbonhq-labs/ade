@@ -1,3 +1,4 @@
+import { useWorkspacePreview } from "@/components/WorkspacePreview";
 import type { CloudPicker } from "@/hooks/useCloud";
 import type { ReactNode } from "react";
 import { FileText, GitBranch, Plus } from "lucide-react";
@@ -16,7 +17,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Button } from "@/components/ui/button";
 import type { ServerId } from "@/lib/transport";
 import ConversationMachine, { type MachineMenu } from "./ConversationMachine";
-import { compactTokens } from "@/lib/format";
+import { SpendPopover } from "../workspace/SpendPopover";
 import { similar, useSessionDerived } from "@/lib/sessionStore";
 import { costLabel, sessionSpend } from "@/lib/apiCost";
 import ShortcutKeys from "@/components/ShortcutKeys";
@@ -154,6 +155,7 @@ export default function ComposerToolbar({
   modelLast = false,
   extra,
 }: ComposerToolbarProps) {
+  const preview = useWorkspacePreview();
   const model = (
     <ModelSelector
       server={server}
@@ -184,7 +186,8 @@ export default function ComposerToolbar({
       {extra}
 
       {!modelLast && model}
-      {conversation && <ConversationMachine key={sessionId} server={server} menu={conversation.machine} />}
+      {conversation && (preview?.demo && sessionId ? <preview.Machine key={sessionId} sessionId={sessionId} /> :
+        <ConversationMachine key={sessionId} server={server} menu={conversation.machine} />)}
       {conversation?.branch && <span className="conversation-branch inline-flex min-w-0 items-center gap-1 px-1">
         <GitBranch className="size-3.5 shrink-0" />
         <span className="truncate" title={conversation.branch}>{conversation.branch}</span>
@@ -245,7 +248,9 @@ export default function ComposerToolbar({
           {!contextUsage && sessionId && harness === "claude_code"
             ? <LiveContextMeter key={`${server}:${sessionId}`} sessionId={sessionId} server={server} busy={busy} />
             : <ContextMeter reading={contextUsage} />}
-          {conversation && <ConversationSpend modelId={modelId} sessionId={sessionId} tokens={conversation.tokens} />}
+          {conversation && (preview?.ComposerUsage && sessionId
+            ? <preview.ComposerUsage key={sessionId} sessionId={sessionId} />
+            : <ConversationSpend modelId={modelId} sessionId={sessionId} tokens={conversation.tokens} />)}
         </div>
       )}
 
@@ -285,12 +290,8 @@ export function AddContext({ onAttach, onMentionPage }: { onAttach: () => void; 
 function ConversationSpend({ sessionId, modelId, tokens }: { sessionId: string | null; modelId: string; tokens?: number }) {
   const spend = useSessionDerived(sessionId, sessionSpend, similar);
   const cost = costLabel(spend, modelId, tokens);
-  return (
-    <>
-      {tokens != null && <span className="ml-2 whitespace-nowrap tabular-nums">
-        <span className="text-foreground">{compactTokens(tokens)}</span> tokens
-      </span>}
-      {cost != null && <span className="ml-2 whitespace-nowrap tabular-nums">{cost}</span>}
-    </>
-  );
+  const detail = spend?.breakdown ?? { input: 0, output: 0, cached: 0, writes: 0, hit: 0, rows: [] };
+  const total = Math.max(tokens ?? 0, detail.input + detail.output + detail.writes) + detail.cached;
+  if (!total && !cost) return null;
+  return <SpendPopover spend={{ ...detail, total, api: cost ?? "Unavailable" }} value={cost}/>;
 }

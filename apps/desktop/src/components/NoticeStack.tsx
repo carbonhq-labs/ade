@@ -6,6 +6,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import ShortcutKeys from "@/components/ShortcutKeys";
 import { useBrowserCut } from "@/hooks/useBrowserCut";
+import { useWorkspacePreview } from "@/components/WorkspacePreview";
 import { useHotkey } from "@/hooks/useHotkey";
 import {
   dismissNotice,
@@ -40,7 +41,7 @@ type NoticeStackProps = {
 /// What the button promises. Named for what the reader will do there rather
 /// than "Open" for both — the two cards look alike at a glance, and the verb is
 /// the fastest way to tell a turn that ended from one that is still waiting.
-const ACTION: Record<NoticeKind, string> = {
+export const ACTION: Record<NoticeKind, string> = {
   completed: "View",
   asking: "Answer",
   worktree: "Delete",
@@ -98,7 +99,7 @@ const BAR: Record<NoticeKind, string> = {
 
 /// How long the card lingers after its work is done, to say so. Long enough to
 /// read one word, short enough that nobody waits on it.
-const CONFIRM_MS = 800;
+export const CONFIRM_MS = 800;
 
 /// Wraps a button in the tooltip that carries its accelerator, and only where
 /// there is one to carry.
@@ -112,7 +113,7 @@ const CONFIRM_MS = 800;
 /// card answers to the keys, and everywhere else the tooltip would repeat the
 /// button's own visible label back at the reader — the one thing this app's
 /// tooltip rule says a tooltip must not do.
-function WithShortcut({
+export function WithShortcut({
   ids,
   children,
 }: {
@@ -334,7 +335,9 @@ export default function NoticeStack({
   onOpenDrafts,
   onDeleteWorktree,
 }: NoticeStackProps) {
-  const notices = useNotices();
+  const PreviewStack = useWorkspacePreview()?.Notices;
+  const queue = useNotices();
+  const notices = PreviewStack ? [...queue].reverse() : queue;
 
   // Cards the reader has answered, which are still on screen only to say so.
   // Pruned as it is written, so keys of cards long gone cannot pile up.
@@ -352,7 +355,9 @@ export default function NoticeStack({
   // lands. Skipping the answered ones is the other half of that — a worktree
   // card keeps its place for the moment it spends saying "Deleted", and a key
   // pressed in that window belongs to the card behind it.
-  const next = notices.find((n) => !acted.includes(noticeKey(n))) ?? null;
+  const waiting = (n: Notice) => !acted.includes(noticeKey(n));
+  // A shortcut must never delete a worktree hidden behind another card.
+  const next = PreviewStack ? notices.slice(0, 1).find(waiting) : notices.find(waiting);
 
   // Where a card leads, which is the same for the key and for the button. The
   // navigating kinds go somewhere and a worktree card only leaves: its Skip is
@@ -364,6 +369,7 @@ export default function NoticeStack({
   // session at all, so it is read and dismissed — see `NAVIGATES`.
   const take = (notice: Notice) => {
     dismissNotice(notice.sessionId, notice.kind);
+    if (notice.onTake) return notice.onTake();
     if (notice.kind === "pr") onOpenPr(notice.sessionId);
     else if (notice.kind === "draft-saved") onOpenDrafts();
     else if (NAVIGATES.includes(notice.kind)) onSelect(notice.sessionId);
@@ -409,6 +415,11 @@ export default function NoticeStack({
   });
 
   if (notices.length === 0) return null;
+  if (PreviewStack) return <PreviewStack cards={notices.map(notice => ({
+    notice, done: !waiting(notice), isNext: notice === next,
+    onAction: () => notice.kind === "worktree" ? remove(notice) : take(notice),
+    onDismiss: () => dismissNotice(notice.sessionId, notice.kind),
+  }))} />;
 
   return (
     // `items-start` so each card hugs its own text — these are a sentence and a

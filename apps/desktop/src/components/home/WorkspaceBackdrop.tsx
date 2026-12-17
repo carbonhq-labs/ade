@@ -1,7 +1,9 @@
-import { useTheme } from "@/hooks/useTheme";
 import { useEffect, useRef } from "react";
+import { useWorkspacePreview } from "@/components/WorkspacePreview";
+import { useTheme } from "@/hooks/useTheme";
 
 export default function WorkspaceBackdrop() {
+  const preview = useWorkspacePreview();
   const { theme, resolvedMode } = useTheme();
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
@@ -64,5 +66,7 @@ export default function WorkspaceBackdrop() {
     };
   }, [theme, resolvedMode]);
 
-  return <canvas ref={canvas} aria-hidden className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-[42%] w-full text-foreground opacity-[0.15]" />;
+  return <canvas ref={canvas} aria-hidden
+    className="pointer-events-none absolute inset-x-0 top-0 -z-10 w-full text-foreground opacity-[0.15]"
+    style={{ height: preview ? "58.8%" : "42%" }} />;
 }

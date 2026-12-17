@@ -59,3 +59,16 @@ it("uses the inherited counter as a baseline and restarts after a lower reading"
   const parent = { ...reading(100_000), ts: "2026-11-01" };
   expect(estimate("opus", 150_000, parent, reading(200_000), reading(50_000))).toBe("$0.60");
 });
+
+it("shows model totals and cache hits without counting cumulative turns twice", () => {
+  const usage = (n: number) => turn({ costUsd: n, perModel: [{
+    model: "opus", cachedInputTokens: 80*n, inputTokens: 15*n, cacheWriteTokens: 5*n, outputTokens: 20*n, costUsd: n,
+  } as ModelUsage] });
+  const session = { model: "opus", created: "2026-12-01" } as SessionSnapshot;
+  const spend = sessionSpend([usage(1), usage(3), usage(1)], session);
+  expect(spend?.breakdown).toEqual({
+    input: 60, cached: 320, writes: 20, output: 80, hit: 80,
+    rows: [{ model: "opus", tokens: 480, usd: 4 }],
+  });
+  expect(costLabel(spend, "opus")).toBe("$4.00");
+});

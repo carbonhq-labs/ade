@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { SharedAutomations } from "@/components/cloud/SharedAutomations";
+import { useCloudAccount } from "@/lib/workspaceCloud";
+import { Dialog } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Mark } from "./TriggerMark";
+import { templates, type Template } from "./templates";
+import { external, Schedules, SharedAutomations } from "@/components/cloud/SharedAutomations";
 import { useEnabledAgents } from "@/hooks/useEnabledAgents";
-import { ArrowUpRight, CalendarClock, ChevronDown, ChevronRight, MessagesSquare, Pencil, Play, Plus } from "lucide-react";
+import { ArrowUpRight, ChevronDown, ChevronRight, MessagesSquare, Pencil, Play, Plus } from "lucide-react";
 import { QuickTimerOutline18 } from "@/components/icons/nucleo";
 import { AGENT_NAMES } from "@/components/settings/agentConfig";
 import { Button } from "@/components/ui/button";
@@ -137,11 +142,16 @@ function AutomationList({
   onPrefillDone,
 }: PageProps & { onServer: (id: string) => void }) {
   const remotes = useServers();
+  const [filter, setFilter] = useState("All automations");
+  const [query, setQuery] = useState("");
+  const [template, setTemplate] = useState<Template>();
+  const { w, overview, ready } = useCloudAccount();
+  const connected = ready && w && overview && overview.compute !== false && !overview.demo && external(overview);
   const [inventory, setInventory] = useState<Inventory>();
   const [selected, setSelected] = useState<string | null>(null);
   const [editor, setEditor] = useState<Automation | "new" | null>(prefill ? "new" : null);
   useEffect(() => {
-    if (prefill) setEditor("new");
+    if (prefill) { setTemplate(undefined); setEditor("new"); }
   }, [prefill]);
   const [deleting, setDeleting] = useState<Automation | null>(null);
   const [busy, setBusy] = useState(false);
@@ -189,14 +199,37 @@ function AutomationList({
   const agents = useEnabledAgents(server);
   const available = agents.filter((h) => honoursMode(h, "manual"));
   const attached = projects.filter((p) => serverOfPath(p.path) === server);
-  const automations = inventory?.automations.filter(
-    (a) => !scoped || attached.some((p) => displayPath(p.path) === a.spec.project),
+  if (editor) return (
+        <AutomationEditor
+          template={editor === "new" && template?.source === "Schedule" ? template : undefined}
+          automation={editor === "new" ? null : editor}
+          prefill={editor === "new" ? prefill : null}
+          server={server}
+          projects={attached}
+          agents={available}
+          onClose={() => {
+            setEditor(null);
+            onPrefillDone?.();
+          }}
+          onSaved={(id) => {
+            setSelected(id);
+            setEditor(null);
+            onPrefillDone?.();
+            void refresh();
+          }}
+        />
   );
+  const matches = (text: string) => text.toLowerCase().includes(query.trim().toLowerCase());
+  const recipes = templates.filter(t => matches(t.name + " " + t.description));
+  const automations = inventory?.automations.filter(({ spec, enabled }) =>
+    (!scoped || attached.some(p => displayPath(p.path) === spec.project)) &&
+    matches(spec.name + " " + spec.project + " " + spec.prompt) &&
+    (filter === "All automations" || (filter === "Scheduled" ? !spec.board : filter === "Board" ? !!spec.board : !enabled)));
   return (
     <main aria-label="Automations" className="content-backdrop min-w-0 flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-4xl px-5 py-10 sm:px-10">
-        <header className="mb-6 flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-xl font-semibold tracking-tight">Automations</h1>
+      <div className="p-2">
+        <header className="mb-2 flex flex-wrap items-center justify-between gap-3 border-b px-2 pb-2">
+          <h1 className="text-sm font-medium">Automations</h1>
           <div className="flex items-center gap-2">
             <SharedAutomations />
             {remotes.length > 0 && (
@@ -211,16 +244,19 @@ function AutomationList({
                 ]}
               />
             )}
-            <Button size="sm" onClick={() => setEditor("new")}>
+            <Button size="sm" onClick={() => { setTemplate(undefined); setEditor("new"); }}>
               <Plus />
               New automation
             </Button>
           </div>
         </header>
-        <p className="mb-5 text-ui text-muted-foreground">
-          You can close the window while the Carbon server is running. A sleeping or offline machine cannot run a
-          schedule on time.
-        </p>
+        <div className="mb-3 flex flex-wrap items-center gap-1.5">
+          {["All automations", "Scheduled", "Board", "Paused"].map(view =>
+            <Button key={view} size="sm" variant={view === filter ? "secondary" : "outline"} className="rounded-full"
+              aria-pressed={view === filter} onClick={() => setFilter(view)}>{view}</Button>)}
+          <Input type="search" aria-label="Search automations and templates" placeholder="Search automations" className="ml-auto h-7 max-w-52 rounded-full"
+            value={query} onChange={event => setQuery(event.target.value)}/>
+        </div>
         {(loadError || error) && (
           <p role="alert" className="mb-4 text-ui text-destructive">
             {error || loadError}
@@ -228,13 +264,7 @@ function AutomationList({
         )}
         {!inventory && !loadError && <p className="text-ui text-muted-foreground">Loading automations…</p>}
         {automations?.length === 0 && (
-          <div className="flex flex-col items-center gap-2 rounded-xl border border-border px-6 py-14 text-center">
-            <CalendarClock className="mb-1 size-6 text-muted-foreground" />
-            <h2 className="text-sm font-medium">No automations yet</h2>
-            <p className="text-ui text-muted-foreground">
-              Schedule a prompt, or start one from Board messages, in a fresh session in your project.
-            </p>
-          </div>
+          <p className="py-14 text-center text-ui text-muted-foreground">{filter !== "All automations" || query ? "No automations match these filters" : "No automations yet"}</p>
         )}
         <div className="grid gap-3">
           {automations?.map((a) => {
@@ -380,26 +410,27 @@ function AutomationList({
             );
           })}
         </div>
+        {recipes.length > 0 && <section className="mt-4 grid min-w-0 gap-0.5">
+          <h2 className="rounded-xl bg-muted/50 px-4 py-2 text-sm font-medium">Templates <span className="text-muted-foreground">{recipes.length}</span></h2>
+          {recipes.map(t => {
+            const enabled = t.source === "Schedule" || (connected && (t.source === "Webhook" || (t.source === "Slack" && !overview?.hosted)));
+            return <button key={t.name} type="button" disabled={!enabled} onClick={() => {
+              setTemplate(t);
+              if (t.source === "Schedule") setEditor("new");
+            }} className="flex min-h-11 min-w-0 items-center gap-2 rounded-xl px-4 py-2 text-left text-sm enabled:hover:bg-muted/60 disabled:opacity-60 [&_svg]:size-3.5 [&_svg]:shrink-0">
+              <Mark source={t.source}/><span className="truncate">{t.name}</span>
+              <span className="hidden min-w-0 flex-1 truncate text-muted-foreground md:block">{t.description}</span>
+              <span className="ml-auto flex shrink-0 items-center gap-1 rounded-full border px-2 py-1 text-xs"><Mark source={t.source}/>{t.source}</span>
+              {!enabled && <span className="shrink-0 text-xs text-muted-foreground">{t.source === "Sentry" ? "Coming soon" : "Unavailable"}</span>}
+            </button>;
+          })}
+        </section>}
+        {connected && w && overview && template && (template.source === "Webhook" || template.source === "Slack" && !overview.hosted) &&
+          <Dialog open onOpenChange={open => { if (!open) setTemplate(undefined); }}>
+            <Schedules key={w.id} w={w} overview={overview} copy={{ name: template.name, prompt: template.prompt,
+              initialTrigger: { type: template.source === "Webhook" ? "webhook" : "slack" } }}/>
+          </Dialog>}
       </div>
-      {editor && (
-        <AutomationEditor
-          automation={editor === "new" ? null : editor}
-          prefill={editor === "new" ? prefill : null}
-          server={server}
-          projects={attached}
-          agents={available}
-          onClose={() => {
-            setEditor(null);
-            onPrefillDone?.();
-          }}
-          onSaved={(id) => {
-            setSelected(id);
-            setEditor(null);
-            onPrefillDone?.();
-            void refresh();
-          }}
-        />
-      )}
       <AlertDialog
         open={!!deleting}
         onOpenChange={(open) => {

@@ -1,0 +1,40 @@
+.thread-matrix {
+  display: inline-block;
+  flex-shrink: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  vertical-align: middle;
+}
+
+.thread-matrix svg {
+  display: block;
+  width: 100%;
+  max-height: none;
+}
+
+.thread-matrix .dot-strip {
+  animation-name: dot-frames;
+  animation-iteration-count: infinite;
+}
+
+.thread-matrix .dot-trail g {
+  animation-name: dot-fade;
+  animation-duration: inherit;
+  animation-play-state: inherit;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+@keyframes dot-fade {
+  0%, 75%, 100% { opacity: 0 }
+  88% { opacity: 1 }
+}
+
+@keyframes dot-frames {
+  to { transform: translateY(-100%) }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thread-matrix .dot-strip, .thread-matrix .dot-trail g { animation-name: none }
+  .thread-matrix .dot-trail g:nth-child(n+4) { opacity: 0 }
+}
