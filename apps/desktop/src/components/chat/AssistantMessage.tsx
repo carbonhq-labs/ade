@@ -10,10 +10,12 @@ import { splitIssueProposal } from "@/lib/issueDraft";
 /// wrapping code blocks or tables in a bubble only costs horizontal room.
 export default function AssistantMessage({
   text,
+  ts,
   streaming = false,
   reactionMessageId,
 }: {
   text: string;
+  ts?: string;
   streaming?: boolean;
   reactionMessageId?: string;
 }) {
@@ -28,7 +30,7 @@ export default function AssistantMessage({
         {content}
       </Markdown>
       {!streaming && content.trim() && (
-        <MessageActions text={content} copyLabel="Copy response" tooltipAlign="start" reactionPicker={reactions?.picker} />
+        <MessageActions text={content} ts={ts} thread={ts !== undefined} copyLabel="Copy response" tooltipAlign="start" reactionPicker={reactions?.picker} />
       )}
       {reactions?.row}
     </div>

@@ -312,9 +312,15 @@ export default function ChatInput({
   const separateActions = isNewTask || floatingChat;
   const atom = useContext(AtomConversation);
   const quote = useAtomReply(draftKey);
-  const [message, setMessage] = useDraft(draftKey);
+  const [draft, setDraft] = useDraft(draftKey);
+  const custom = typeof answer === "object" ? answer : undefined;
+  const message = custom?.message ?? draft;
+  const setMessage = custom?.setMessage ?? setDraft;
   const editorRef = useRef<HTMLDivElement | null>(null);
   const controlsRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (custom?.focus) editorRef.current?.focus();
+  }, [custom?.key, custom?.focus]);
   // Past one line the text takes the card's whole width and the controls drop
   // under it; one line keeps them beside it, so the resting height is unchanged.
   const [stacked, setStacked] = useState(false);
@@ -808,7 +814,7 @@ export default function ChatInput({
                   size="icon-sm"
                   disabled={stopping ? !onStop : !canSend}
                   onClick={stopping ? onStop : undefined}
-                  aria-label={stopping ? "Stop" : "Send"}
+                  aria-label={stopping ? "Stop" : answer ? "Send answer" : "Send"}
                   // The one filled button that keeps `--primary`. Everywhere but
                   // Default light the two tokens are the same value, so this says
                   // nothing there; on that palette it is what makes Send the
@@ -850,7 +856,7 @@ export default function ChatInput({
                   ? "Stop"
                   : held
                     ? held
-                    : busy
+                    : answer ? "Send answer" : busy
                       ? `Steer this turn${queueChord && keys.queueKey === "queue" ? ` · ${formatChord(queueChord).join("")} queues it for after` : ""}`
                       : "Send"}
               </TooltipContent>
@@ -873,16 +879,19 @@ export default function ChatInput({
     // A file the server would refuse can only fail the send; its tile says so.
     if (server !== LOCAL && attachments.some((a) => a.size > MAX_UPLOAD_BYTES)) return;
 
+    if (answer) {
+      if (!trimmed || attachments.length || annotations.length) return;
+      if (typeof answer === "object") return answer.submit();
+      if (await answer(trimmed) && readDraft(draftKey) === message) setDraft("");
+      return;
+    }
+
     // Recorded on send rather than on pick: choosing a command from the list
     // and then deleting it is not using it. Taken from the text, so a command
     // typed by hand counts the same as one picked.
     for (const name of usedCommands(trimmed, commands)) recordCommand(name);
 
-    if (answer) {
-      if (!trimmed || attachments.length || annotations.length || !(await answer(trimmed))) return;
-      if (readDraft(draftKey) === message) setMessage("");
-      return;
-    } else if (onSend(trimmed, attachments, annotations, delivery) === false) return;
+    if (onSend(trimmed, attachments, annotations, delivery) === false) return;
     if (draftKey && quote) setAtomReply(draftKey, null);
     setMessage("");
     // The box is empty, so the caret has nowhere else to be — and left where it
@@ -1148,7 +1157,7 @@ export default function ChatInput({
                   // the input event would write it into *this* session's draft.
                   // A remount is what ends a stack; the cost is focus, which a
                   // switch was not keeping anyway.
-                  key={sessionId ?? "new"}
+                  key={custom?.key ?? sessionId ?? "new"}
                   // Registered as well as held, so dictation can hand focus
                   // back from `App`, which has no route to this element.
                   innerRef={(el) => {

@@ -1,68 +1,17 @@
 import { handoff } from "./handoff";
 import { useRef, type ReactNode } from "react";
-import { Check, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, CornerDownLeft, Copy,
-  Ellipsis, Eye, FileText, Folder, PanelsTopLeft, SlidersVertical, SquareCode, SwatchBook, WrapText } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy,
+  Ellipsis, Eye, FileText, Folder, SquareCode, WrapText } from "lucide-react";
 import AgentIcon from "@/components/AgentIcon";
 import DiffView from "@/components/chat/DiffView";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem as Item, DropdownMenuTrigger,
-  DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem as Item, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Tool, toggle, Reviewed, DisplayTools } from "@/components/workspace/PullDisplayTools";
 import { iosNote, layoutIntro, layoutLines, layoutMarkdown } from "./pullLayout";
-import { toggleReview, type Details, type Display } from "./pullPreview";
+import { type Details, type Display } from "./pullPreview";
 
 type Controls = { data: Details; refresh: () => void };
 type Props = Controls & { guide: boolean; copy: (text: string) => void; header: ReactNode };
 const docs = "CLAUDE.md";
-
-export function PullSub({ label, value, icon, children }: {
-  label: string; value?: string; icon: ReactNode; children: ReactNode;
-}) {
-  return <DropdownMenuSub>
-    <DropdownMenuSubTrigger>{icon}{label}<span className="ml-auto text-muted-foreground">{value}</span></DropdownMenuSubTrigger>
-    <DropdownMenuSubContent className="pull-menu min-w-40">{children}</DropdownMenuSubContent>
-  </DropdownMenuSub>;
-}
-
-function Tool({ label, selected, onClick, children }: {
-  label: string; selected?: boolean; onClick: () => void; children: ReactNode;
-}) {
-  return <Tooltip>
-    <TooltipTrigger asChild><button className="pull-icon" aria-label={label} aria-pressed={selected} onClick={onClick}>{children}</button></TooltipTrigger>
-    <TooltipContent>{label}</TooltipContent>
-  </Tooltip>;
-}
-
-function toggle(set: Set<string>, path: string) {
-  if (set.has(path)) set.delete(path);
-  else set.add(path);
-}
-
-export function DisplayTools({ data, refresh }: Controls) {
-  const d = data.state.display;
-  const expand = d.collapsed.size > 0;
-  const pick = (key: "split" | "blue", choices: string[]) => choices.map((text, i) =>
-    <Item key={text} onSelect={() => { d[key] = !!i; refresh(); }}>
-      {text}{d[key] === !!i && <Check className="ml-auto" />}
-    </Item>);
-  return <>
-    <Tool label={expand ? "Expand all" : "Collapse all"} onClick={() => {
-      d.collapsed = new Set(expand ? [] : data.repo.changes.map(f => f.path));
-      refresh();
-    }}>{expand ? <ChevronsUpDown /> : <ChevronsDownUp />}</Tool>
-    <DropdownMenu>
-      <DropdownMenuTrigger className="pull-icon" aria-label="Display settings"><SlidersVertical /></DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="pull-menu w-56">
-        <PullSub label="Layout" icon={<PanelsTopLeft />} value={d.split ? "Split" : "Unified"}>
-          {pick("split", ["Unified", "Split"])}
-        </PullSub>
-        <PullSub label="Colors" icon={<SwatchBook />} value={d.blue ? "Blue/orange" : "Red/green"}>
-          {pick("blue", ["Red/green", "Blue/orange"])}
-        </PullSub>
-        <Item onSelect={() => { d.wrap = !d.wrap; refresh(); }}><CornerDownLeft />Wrap lines{d.wrap && <Check className="ml-auto" />}</Item>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  </>;
-}
 
 const sections: Record<string, string[]> = {
   [handoff.source]: ["Share one preview", "The owner keeps access. A teammate needs a current invitation for this specific preview."],
@@ -162,17 +111,6 @@ function RenderedLayout({ display, refresh, copy, commit }: { display: Display; 
   </div>;
 }
 
-function Reviewed({ display, refresh, path, section = false }: {
-  display: Display; refresh: () => void; path: string; section?: boolean;
-}) {
-  const checked = (section ? display.sections : display.reviewed).has(path);
-  return <label className="change-reviewed">
-    <input type="checkbox" aria-label={"Reviewed " + (section ? "section " : "") + path} checked={checked}
-      onChange={() => { toggleReview(display, path, section); refresh(); }} />
-    <span>Reviewed</span>
-  </label>;
-}
-
 function FileChange({ data, refresh, file, guide, copy }: Controls & {
   file: Details["repo"]["changes"][number]; guide: boolean; copy: Props["copy"];
 }) {
@@ -248,7 +186,7 @@ export function PullChanges({ data, refresh, guide, header, copy }: Props) {
         </DropdownMenuContent>
       </DropdownMenu>
       <span className="flex-1" />
-      <DisplayTools data={data} refresh={refresh} />
+      <DisplayTools files={files} display={d} refresh={refresh} />
     </div>}
     <div ref={list}>
       {files.map((file, i) => {

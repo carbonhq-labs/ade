@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { surfaceView } from "@/lib/surfaceCard";
-import { buildTranscript, drawsSameTurn, finalTextSegment, foldedMedia, isToolGroup, messageView, newestRow, rendersRow, segmentMedia, segmentWork, sessionMedia, surfaceKind, turnStartedAt, type ToolGroup, type Turn, type WorkItem } from "@/lib/transcript";
+import { buildTranscript, drawsSameTurn, hasFinalMessage, foldedMedia, isToolGroup, messageView, newestRow, rendersRow, segmentMedia, segmentWork, sessionMedia, surfaceKind, turnStartedAt, type ToolGroup, type Turn, type WorkItem } from "@/lib/transcript";
 import type { AgentEvent, AgentEventPayload, ToolResult } from "@/types/events";
 
 /// Only the envelope fields `buildTranscript` orders and keys by are filled;
@@ -349,10 +349,7 @@ describe("segmentWork", () => {
     expect(segments[1].trailing).toBeNull();
   });
 
-  /// `finalText` re-renders the turn's last message, and the turn-level counts
-  /// discount it — the last segment has to agree, or the summary line promises
-  /// a message the collapse isn't hiding.
-  it("mirrors the finalText discount on the last segment", () => {
+  it("keeps each reply outside folded work, including the final answer", () => {
     const { turns } = buildTranscript(
       [
         prompt(0, "go", false),
@@ -366,9 +363,18 @@ describe("segmentWork", () => {
     );
 
     const segments = segmentWork(turns[0]);
-    const last = segments[segments.length - 1];
-    expect(last.messages).toBe(0);
-    expect(segments.reduce((n, s) => n + s.messages, 0)).toBe(turns[0].messages);
+    expect(segments.map(s => eventOf(s.trailing)?.id)).toEqual(["e-2", "e-4", undefined]);
+    expect(segments.map(s => s.rows)).toEqual([1, 1, 0]);
+    expect(hasFinalMessage(segments, "done")).toBe(true);
+  });
+
+  it("keeps intermediate replies and errors visible even during long runs", () => {
+    const { turns } = buildTranscript([prompt(0, "go", false), text(1, "Checking"),
+      callStarted(2, "check"), event(3, { type: "error", message: "Unavailable" } as AgentEventPayload),
+      text(4, "Retrying"), callStarted(5, "retry"), completed(6, "Recovered")]);
+    const segments = segmentWork(turns[0]);
+    expect(segments.map(s => eventOf(s.trailing)?.id)).toEqual(["e-1", "e-3", "e-4", undefined]);
+    expect(hasFinalMessage(segments, "Recovered")).toBe(false);
   });
 
   /// Two prompts with nothing between them: the empty stretch draws no summary
@@ -404,7 +410,7 @@ describe("segmentWork", () => {
     const running = buildTranscript(log, true);
     const [closed, last] = segmentWork(running.turns[0], running.resultByCallId);
     expect(closed.running).toBe(true);
-    expect(last.running).toBe(false);
+    expect(last.running).toBe(true);
 
     const done = buildTranscript([...log, answered], true);
     const [settled] = segmentWork(done.turns[0], done.resultByCallId);
@@ -1057,7 +1063,7 @@ describe("conversation checklists", () => {
     const answer = "- [x] Run checks";
     const turn = buildTranscript([text(0, "Checking"), text(1, answer), completed(2, answer)]).turns[0];
     expect(turn.finalText).toBeFalsy();
-    expect(eventOf(segmentWork(turn)[0].trailing)?.payload.type).toBe("task_list_updated");
+    expect(segmentWork(turn).map(s => eventOf(s.trailing)?.payload.type)).toEqual(["assistant_text", "task_list_updated", undefined]);
   });
 
   it("keeps examples, ordinary bullets, user checklists and child checklists out of session tasks", () => {
@@ -1094,11 +1100,11 @@ describe("conversation checklists", () => {
     const { turns } = buildTranscript([callStarted(0, "a"), text(1, "What I found"),
       report(2, "in_progress"), callStarted(3, "b"), completed(4)]);
     const segments = segmentWork(turns[0]);
-    expect(turns[0].rows).toBeGreaterThanOrEqual(3);
+    expect(turns[0].rows).toBe(2);
     expect(turns[0].finalText).toBe("What I found");
-    expect(segments).toHaveLength(2);
-    expect(finalTextSegment(segments, turns[0].finalText)).toBe(0);
-    expect(finalTextSegment(segments, "A separate answer")).toBe(-1);
+    expect(segments).toHaveLength(3);
+    expect(hasFinalMessage(segments, turns[0].finalText!)).toBe(true);
+    expect(hasFinalMessage(segments, "A separate answer")).toBe(false);
   });
 
   it("folds a fallback tool call and the confirmed report into one card", () => {
@@ -1246,10 +1252,11 @@ describe("browser and canvas cards", () => {
       completed(9, "Done"),
     ]);
     const segments = segmentWork(turns[0]);
-    const card = segments[0].trailing as ToolGroup;
+    expect(eventOf(segments[0].trailing)?.id).toBe("e-5");
+    const card = segments[1].trailing as ToolGroup;
     expect(card.surface).toBe("browser");
     expect(segments[0].toolCalls).toBe(2);
-    expect(turns[0].rows).toBe(2);
+    expect(turns[0].rows).toBe(1);
   });
 
   it("titles the card with the newest step and pictures the newest frame", () => {
@@ -1465,10 +1472,10 @@ describe("messageView", () => {
       "error",
       "The model refused this request.",
     ]);
-    // The task view still has every notice to fold and draw.
+    // The thread still shows every notice, even with work folded.
     const notices = turns[0].work.filter((item) => !isToolGroup(item) && item.payload.type === "notice");
     expect(notices).toHaveLength(5);
-    expect(segmentWork(turns[0])[0].rows).toBe(6);
+    expect(segmentWork(turns[0]).map(s => s.trailing).filter(t => eventOf(t)?.payload.type === "notice")).toEqual(notices);
   });
 
   it("ends a failed turn on the red row, without the text it repeats", () => {
@@ -1631,7 +1638,7 @@ describe("messageView", () => {
     messageView(turns[0], resultByCallId);
     expect(JSON.stringify({ turns, segments: segmentWork(turns[0]) })).toEqual(before);
     expect(turns[0].work.some(isToolGroup)).toBe(false);
-    expect(segmentWork(turns[0])[0].toolCalls).toBe(2);
+    expect(segmentWork(turns[0]).map(s => s.toolCalls)).toEqual([0, 2, 0]);
   });
 });
 

@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { ChevronDown, Settings as SettingsIcon } from "lucide-react";
+import LogoOrb from "../LogoOrb";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select-field";
@@ -155,16 +158,28 @@ export function ReviewForm({ w, project, overview, pull }: { pull?: number; w: W
   }
   if (pull != null) {
     const latest = settings.history.find(r => r.pr === pull);
-    return <div className="grid gap-2 rounded-xl border p-3">
+    const running = !!latest && active(latest);
+    const configure = () => openCloudSettings.emit("workspaceReviews");
+    return <div className="pull-review">
       {workflow.notice}
-      {latest && <p>Latest review · {latest.state}</p>}
+      <span role="status">{latest ? "Latest review · " + latest.state : "Not reviewed yet"}</span>
+      <button className="pull-blue" onClick={configure}><SettingsIcon/>Review settings</button>
       {error && <p role="alert" className="text-destructive">{error}</p>}
       {canRun ? <>
-        <p className="text-muted-foreground">Uses workspace minutes{hosted ? " and your Anthropic key" : " and may post comments on GitHub"}.</p>
-        <Button size="sm" className="rounded-full" disabled={busy || !!latest && active(latest)}
-          onClick={() => void run(pull)}>Review #{pull}</Button>
+        <div className="pull-control">
+          <button disabled={busy || running} onClick={() => void run(pull)}>
+            <LogoOrb state="idle" size={15}/>{busy || running ? "Reviewing…" : "Run Carbon review"}
+          </button>
+          <DropdownMenu>
+            <DropdownMenuTrigger aria-label="Review options"><ChevronDown/></DropdownMenuTrigger>
+            <DropdownMenuContent className="pull-menu" align="end">
+              <DropdownMenuItem disabled>Per-review depth unavailable</DropdownMenuItem>
+              <DropdownMenuItem onSelect={configure}><SettingsIcon/>Review settings</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+        <span className="text-center">Uses workspace minutes{hosted ? " and your Anthropic key" : " and may post comments on GitHub"}.</span>
       </> : <p>Review unavailable with the saved settings.</p>}
-      <Button variant="ghost" size="sm" onClick={() => openCloudSettings.emit("workspaceReviews")}>Review settings</Button>
     </div>;
   }
   return <>

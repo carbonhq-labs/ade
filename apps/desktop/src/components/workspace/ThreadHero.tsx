@@ -1,6 +1,7 @@
-import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useContext, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Check, Ellipsis, Plus, Search, Settings, SquarePen, Upload } from "lucide-react";
 import { useCloudAccount, selectWorkspace } from "@/lib/workspaceCloud";
+import { WorkspaceData } from "./data";
 import { ThreadActivity } from "./ThreadActivity";
 import AgentIcon from "@/components/AgentIcon";
 import AtomAvatar from "@/components/atoms/AtomAvatar";
@@ -161,13 +162,12 @@ function Onboarding({ close }: { close: () => void }) {
 }
 
 export function WorkspaceIdentity() {
-  const { current } = useWorkspaces();
-  const demo = useWorkspacePreview()?.demo;
+  const { current, canCreate } = useWorkspaces();
   const [creating, setCreating] = useState(false);
   return <section className="settings-section">
     <h2>Workspace</h2>
     <div className="settings-card p-4"><WorkspaceForm key={current.id} workspace={current} /></div>
-    {demo && <Button variant="outline" size="sm" className="mt-3" onClick={() => setCreating(true)}><Plus />New workspace</Button>}
+    <Button disabled={!canCreate} variant="outline" size="sm" className="mt-3" onClick={() => setCreating(true)}><Plus />New workspace{!canCreate && " · Unavailable"}</Button>
     {creating && <Onboarding close={() => setCreating(false)} />}
   </section>;
 }
@@ -181,8 +181,16 @@ function Action({ label, icon, onClick }: { label: string; icon: ReactNode; onCl
 function AtomRow({ atom, selected, onSelect }: Pick<PreviewHeroProps, "selected" | "onSelect"> & { atom: Atom }) {
   const preview = useSessionDerived(atom.sessionId, atomPreview);
   const last = useSessionDerived(atom.sessionId, events => events.at(-1)?.ts);
-  const active = useSessionDerived(atom.sessionId, (_, session) => session?.status === "in_progress");
-  const age = relativeTime(last ?? atom.created);
+  const workspace = useContext(WorkspaceData);
+  const item = workspace?.items.find(t => t.sessionId === atom.sessionId);
+  const loadedStatus = useSessionDerived(atom.sessionId, (_, session) => session?.status);
+  const active = (workspace?.status[atom.sessionId] ?? loadedStatus ?? item?.status) === "in_progress";
+  const age = relativeTime(last ?? item?.modified ?? atom.created);
+  const listed = !!item;
+  const warm = useEffectEvent(() => workspace?.prefetch(atom.sessionId));
+  useEffect(() => {
+    if (listed) warm();
+  }, [atom.sessionId, listed]);
   const card = useWarmHoverCard();
   const ui = useWorkspacePreview();
   return <HoverCard.Root open={card.open} onOpenChange={card.onOpenChange} openDelay={0} closeDelay={100}>

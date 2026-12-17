@@ -1,3 +1,5 @@
+import { changeDisplay } from "@/components/workspace/pullDisplayState";
+export { changeDisplay, toggleReview, type Display } from "@/components/workspace/pullDisplayState";
 import { basename } from "@/lib/format";
 import { branchChanged, repoChanged } from "@/lib/prSync";
 import type { PrMark, SessionIndexItem as Thread } from "@/types/events";
@@ -22,26 +24,6 @@ export function mergeAnswer(text: string, ready = false): MergeDecision {
   if (ready) return answer === "2" || /^merge(?: it| the pr)?(?: now)?$/.test(answer) ? "Merge now" : "Hold";
   if (answer === "2" || merge.test(answer)) return "Merge after CI";
   return "Hold";
-}
-
-export function changeDisplay() {
-  return {
-    split: false, blue: false, wrap: false, summaryOpen: true, commit: "all",
-    collapsed: new Set<string>(), reviewed: new Set<string>(), sections: new Set<string>(), source: new Set<string>(),
-  };
-}
-
-export type Display = ReturnType<typeof changeDisplay>;
-
-export function toggleReview(display: Display, path: string, section: boolean) {
-  const set = section ? display.sections : display.reviewed;
-  if (set.has(path)) {
-    set.delete(path);
-    display.collapsed.delete(path);
-  } else {
-    set.add(path);
-    display.collapsed.add(path);
-  }
 }
 
 const hashes: Record<number, string> = {

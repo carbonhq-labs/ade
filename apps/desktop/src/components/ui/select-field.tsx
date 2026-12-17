@@ -30,6 +30,7 @@ export function SelectField<T extends Value>({
   className,
   roundedMenu,
   triggerContent,
+  renderIcon,
   onCloseAutoFocus,
 }: {
   label: string;
@@ -44,6 +45,7 @@ export function SelectField<T extends Value>({
   className?: string;
   roundedMenu?: boolean;
   triggerContent?: ReactNode;
+  renderIcon?: (value: T) => ReactNode;
   onCloseAutoFocus?: ComponentProps<typeof Select.Content>["onCloseAutoFocus"];
 }) {
   const id = useId();
@@ -69,6 +71,7 @@ export function SelectField<T extends Value>({
             className,
           )}
         >
+          {selected && !triggerContent && renderIcon && <span aria-hidden className="shrink-0">{renderIcon(selected.value)}</span>}
           <span className={triggerContent ? "sr-only" : "truncate"}>
             <Select.Value placeholder={placeholder}>{selected?.label}</Select.Value>
           </span>
@@ -106,6 +109,7 @@ export function SelectField<T extends Value>({
                     roundedMenu ? "rounded-full ps-3" : "rounded-[calc(var(--radius-lg)-4px)] ps-2",
                   )}
                 >
+                  {renderIcon && <span aria-hidden className="me-2 shrink-0">{renderIcon(value)}</span>}
                   <span className="min-w-0 [overflow-wrap:anywhere]">
                     <Select.ItemText>{label}</Select.ItemText>
                     {description && <span id={descriptionId} className="block text-xs opacity-70">{description}</span>}

@@ -164,3 +164,14 @@ export function stamp(instant: string, timeZone: string) {
     return date.toISOString();
   }
 }
+
+export function scheduleSummary(schedule: Schedule) {
+  const { frequency, time, timezone, weekday, date, every } = schedule;
+  const [hour, minute] = time.split(":");
+  const clock = hour && minute ? (Number(hour) % 12 || 12) + ":" + minute + (Number(hour) < 12 ? " AM" : " PM") : "…";
+  const prefix = {
+    once: date || "Choose a date", daily: "Every day", weekdays: "Weekdays",
+    weekly: weekdays[weekday ?? 0] + "s", interval: "Every " + duration(every ?? 60) + " starting",
+  }[frequency];
+  return prefix + " at " + clock + " " + timezone;
+}

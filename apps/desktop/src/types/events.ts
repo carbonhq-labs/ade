@@ -1676,7 +1676,7 @@ replies: Array<PrComment>, };
  * what became of it" and nothing else, so carrying checks, comments and review
  * threads for every session in the list would be payload nobody reads.
  */
-export type PrMark = { number: number, 
+export type PrMark = { number: number, title?: string, author?: string, avatarUrl?: string, additions?: number, deletions?: number,
 /**
  * The branch it was opened from — what the caller matches a session by.
  */

@@ -21,6 +21,7 @@ export const ChatSessionContext = createContext<{
   cwd: string | null;
   sessionId: string | null;
   issueDrafting?: boolean;
+  canReply?: boolean;
 }>({ cwd: null, sessionId: null });
 
 export function useChatSession() {

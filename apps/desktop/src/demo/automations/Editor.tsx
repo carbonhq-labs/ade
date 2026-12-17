@@ -1,9 +1,9 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { ChevronRight, Copy, Plus, Sparkles, SquarePen, X } from "lucide-react";
 import AgentIcon from "@/components/AgentIcon";
 import BoardFields, { useBoardChannel } from "@/components/automations/BoardFields";
-import TimezoneField from "@/components/automations/TimezoneField";
-import { frequencies, MAX_INTERVAL, MIN_INTERVAL, stances, weekdays, type Schedule } from "@/components/automations/types";
+import { ScheduleRow } from "@/components/automations/ScheduleRow";
+import { stances } from "@/components/automations/types";
 import { useBoardOwner } from "@/components/board/BoardOwner";
 import ProfileAvatar from "@/components/profile/ProfileAvatar";
 import { Button } from "@/components/ui/button";
@@ -11,33 +11,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { honoursMode } from "@/lib/permission";
 import type { Project } from "@/types/events";
 import { models } from "../composerModels";
-import { IconButton, Mark, Pick } from "./Controls";
+import { IconButton, Mark, Pick } from "@/components/automations/Controls";
 import { sources, trigger, when, type Recipe, type Trigger } from "./recipes";
-
-function ScheduleRow({ value, update }: { value: Schedule; update: (s: Schedule) => void }) {
-  const { frequency, weekday, time, date, timezone, every } = value;
-  const set = (patch: Partial<Schedule>) => update({ ...value, ...patch });
-  return <>
-    <Pick compact label="Frequency" selected={frequencies[frequency]} options={Object.values(frequencies)}
-      onPick={label => {
-        const frequency = (Object.keys(frequencies) as Schedule["frequency"][]).find(key => frequencies[key] === label)!;
-        set({ frequency, weekday: frequency === "weekly" ? 0 : null, date: null, every: frequency === "interval" ? 60 : null });
-      }} />
-    {frequency === "weekly" && <Pick compact label="Day" selected={weekdays[weekday ?? 0]} options={weekdays}
-      onPick={day => set({ weekday: weekdays.indexOf(day) })}><span>on</span>{weekdays[weekday ?? 0]}</Pick>}
-    {frequency === "once" && <input type="date" required aria-label="Date" value={date ?? ""} onChange={e => set({ date: e.target.value })} />}
-    {frequency === "interval" && <>
-      every <input type="number" aria-label="Interval in minutes" required min={MIN_INTERVAL} max={MAX_INTERVAL} value={every ?? ""}
-        onChange={e => set({ every: e.target.value ? Number(e.target.value) : null })} /> minutes starting
-    </>}
-    <label className="inline-flex items-center gap-1.5">
-      <span className="text-muted-foreground">at</span>
-      <input type="time" required aria-label="Time" value={time.slice(0, 5)}
-        onChange={e => set({ time: e.target.value && e.target.value + ":00" })} />
-    </label>
-    <div className="auto-value"><span>in</span><TimezoneField value={timezone} onChange={timezone => set({ timezone })} /></div>
-  </>;
-}
 
 function BoardTriggerFields({ value, update, bypass }: {
   value: Extract<Trigger, {source: "Board"}>; update: (t: Trigger) => void; bypass: boolean;
@@ -76,7 +51,8 @@ const choices = (["claude_code", "codex", "grok", "vibe"] as const).flatMap(harn
   models[harness].map(model => ({ ...model, harness, name: (harness === "claude_code" ? "Claude " : "") + model.label })));
 const zones = new Set(["UTC", ...(Intl.supportedValuesOf?.("timeZone") ?? [])]);
 
-export function Editor({ initial, editing, projects, error, onClose, onSave }: {
+export function Editor({ page, initial, editing, projects, error, onClose, onSave }: {
+  page: RefObject<HTMLDivElement | null>;
   initial: Recipe; error: string; editing: boolean; projects: Project[]; onClose: () => void; onSave: (draft: Recipe) => void;
 }) {
   const owner = useBoardOwner();
@@ -100,7 +76,7 @@ export function Editor({ initial, editing, projects, error, onClose, onSave }: {
       <Button type="button" variant="ghost" size="sm" className="rounded-full text-muted-foreground" onClick={onClose}>Cancel</Button>
       <button className="auto-pill" type="submit" disabled={!valid}>{editing ? "Save changes" : "Create automation"}</button>
     </header>
-    <div className="min-h-0 flex-1 overflow-y-auto scrollbar-overlay">
+    <div ref={page} className="min-h-0 flex-1 overflow-y-auto scrollbar-overlay">
       <div className="mx-auto grid grid-cols-1 max-w-3xl gap-8 px-4 py-8">
         {error && <p role="alert" className="text-destructive">{error}</p>}
         <div className="grid grid-cols-1 min-w-0 gap-4">
@@ -120,7 +96,8 @@ export function Editor({ initial, editing, projects, error, onClose, onSave }: {
                 name={spec.assignee === "Me" ? owner?.name ?? "Matthieu" : spec.assignee} className="rounded-md" />
               {spec.assignee === "Me" ? owner?.name ?? "Matthieu" : spec.assignee}
             </Pick>
-            <Pick label="Model" options={choices.map(c => c.name)} selected={agent?.name} onPick={name => {
+            <Pick label="Model" renderIcon={name => <AgentIcon brand harness={choices.find(c => c.name === name)!.harness} className="size-3.5" />}
+              options={choices.map(c => c.name)} selected={agent?.name} onPick={name => {
               const selected = choices.find(c => c.name === name)!;
               set({ harness: selected.harness, model: selected.id, effort: null,
                 stance: honoursMode(selected.harness, spec.stance) ? spec.stance : "manual" });

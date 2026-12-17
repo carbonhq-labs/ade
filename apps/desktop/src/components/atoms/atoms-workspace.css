@@ -122,7 +122,7 @@ body.session-drag.atom-drag-refused * { cursor: not-allowed !important; }
   padding-top: calc(var(--atom-identity-height) + 2.5rem + var(--snap, 0px));
 }
 .atom-composer form { max-width: var(--atom-column); }
-.atom-conversation .assistant-prose, .atom-conversation .user-bubble {
+:is(.atom-conversation, .live-atom) .assistant-prose, :is(.atom-conversation, .live-atom) .user-bubble {
   width: fit-content;
   max-width: 72%;
   min-width: 0;
@@ -131,8 +131,8 @@ body.session-drag.atom-drag-refused * { cursor: not-allowed !important; }
   overflow-wrap: anywhere;
   box-shadow: inset 0 0 0 1px var(--hairline);
 }
-.atom-conversation .assistant-prose { background: var(--card); }
-.atom-conversation .user-bubble { background: color-mix(in oklab, var(--foreground) 12%, var(--card)); }
+:is(.atom-conversation, .live-atom) .assistant-prose { background: var(--card); }
+:is(.atom-conversation, .live-atom) .user-bubble { background: color-mix(in oklab, var(--foreground) 12%, var(--card)); }
 .atom-quoted-message {
   max-width: min(72%, 16rem);
   overflow: hidden;
@@ -144,15 +144,15 @@ body.session-drag.atom-drag-refused * { cursor: not-allowed !important; }
   color: var(--muted-foreground);
   font-size: var(--text-ui);
 }
-.atom-conversation :is(.chat-turn, .chat-live-rows) { gap: 4px; }
-.atom-conversation .chat-turn > .user-message:not(:last-child) { margin-bottom: 6px; }
+:is(.atom-conversation, .live-atom) :is(.chat-turn, .chat-live-rows) { gap: 4px; }
+:is(.atom-conversation, .live-atom) .chat-turn > .user-message:not(:last-child) { margin-bottom: 6px; }
 
-.atom-conversation .assistant-message { flex-direction: row; align-items: center; gap: 4px; }
-.atom-conversation .assistant-message:has(> [data-message-reactions]) { flex-wrap: wrap; }
+:is(.atom-conversation, .live-atom) .assistant-message { flex-direction: row; align-items: center; gap: 4px; }
+:is(.atom-conversation, .live-atom) .assistant-message:has(> [data-message-reactions]) { flex-wrap: wrap; }
 
 /* Dense placement puts the trailing actions in the free cell beside the text.
    The actions track can shrink so a full-row quote cannot size it to untruncated text. */
-.atom-conversation .user-message:has(> .sent-actions) {
+:is(.atom-conversation, .live-atom) .user-message:has(> .sent-actions) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) fit-content(72%);
   grid-auto-flow: row dense;
@@ -160,23 +160,23 @@ body.session-drag.atom-drag-refused * { cursor: not-allowed !important; }
   justify-items: end;
   gap: 4px;
 }
-.atom-conversation .user-message > * { grid-column: 1 / -1; }
-.atom-conversation .user-message > .user-bubble { grid-column: 2; }
-.atom-conversation .user-message:has(> .sent-actions) > .user-bubble { max-width: 100%; }
-.atom-conversation .user-message > .sent-actions { grid-column: 1; }
+:is(.atom-conversation, .live-atom) .user-message > * { grid-column: 1 / -1; }
+:is(.atom-conversation, .live-atom) .user-message > .user-bubble { grid-column: 2; }
+:is(.atom-conversation, .live-atom) .user-message:has(> .sent-actions) > .user-bubble { max-width: 100%; }
+:is(.atom-conversation, .live-atom) .user-message > .sent-actions { grid-column: 1; }
 
 @container (max-width: 600px) {
-  .atom-conversation .assistant-prose { max-width: calc(100% - 56px); }
-  .atom-conversation .assistant-message:has(.message-reaction-trigger) > .assistant-prose { max-width: calc(100% - 84px); }
-  .atom-conversation .user-message:has(> .sent-actions) {
+  :is(.atom-conversation, .live-atom) .assistant-prose { max-width: calc(100% - 56px); }
+  :is(.atom-conversation, .live-atom) .assistant-message:has(.message-reaction-trigger) > .assistant-prose { max-width: calc(100% - 84px); }
+  :is(.atom-conversation, .live-atom) .user-message:has(> .sent-actions) {
     grid-template-columns: minmax(0, 1fr) fit-content(calc(100% - 60px));
   }
-  .atom-conversation .user-message:has(.message-reaction-trigger) {
+  :is(.atom-conversation, .live-atom) .user-message:has(.message-reaction-trigger) {
     grid-template-columns: minmax(0, 1fr) fit-content(calc(100% - 84px));
   }
-  .atom-conversation .sent-actions { flex-wrap: wrap; justify-content: end; max-width: 100%; }
-  .atom-conversation .sent-actions .message-time { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
-  .atom-conversation .user-bubble { max-width: 94%; }
+  :is(.atom-conversation, .live-atom) .sent-actions { flex-wrap: wrap; justify-content: end; max-width: 100%; }
+  :is(.atom-conversation, .live-atom) .sent-actions .message-time { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  :is(.atom-conversation, .live-atom) .user-bubble { max-width: 94%; }
 }
 
 .atom-link {

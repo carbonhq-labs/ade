@@ -37,6 +37,7 @@ Object.assign(window, {
     invoke: async (command: string, args?: { cmd?: string; args?: Record<string, unknown> }) => {
       const cmd = command === "server_invoke" ? args?.cmd : command;
       const params = (command === "server_invoke" ? args?.args : args) as Record<string, unknown> | undefined;
+      if (cmd === "board_status") return { on: false };
       if (cmd === "preview_automation") return preview(params!.schedule as Schedule);
       if (cmd === "list_models")
         return [
@@ -76,6 +77,7 @@ function Demo() {
         </ul>
         {open !== undefined && (
           <AutomationEditor
+            viewsHost={null} alignX={0}
             automation={open}
             server="local"
             projects={PROJECTS}

@@ -1840,6 +1840,7 @@ async fn dispatch_core(cmd: &str, args: Value, sink: Sink, canvas_watch: Option<
         delete_branch(cwd: String, number: u64) => github::delete_branch(cwd, number).await;
         reopen_pr(cwd: String, number: u64) => github::reopen_pr(cwd, number).await;
         pr_options(cwd: String, number: u64) => github::pr_options(cwd, number).await;
+        pr_commit_diff(cwd: String, oid: String) => github::pr_commit_diff(cwd, oid).await;
         pr_diff(cwd: String, number: u64) => github::pr_diff(cwd, number).await;
         edit_pr(cwd: String, number: u64, url: String, edit: github::PrChange) => github::edit_pr(cwd, number, url, edit).await;
         mark_pr_ready(cwd: String, number: u64) => github::mark_pr_ready(cwd, number).await;

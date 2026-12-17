@@ -1,7 +1,7 @@
 import { useContext, type ComponentProps, type ReactNode } from "react";
 import { CircleDot, GitCommitHorizontal, Globe, MessageSquare, PanelsTopLeft, PenTool } from "lucide-react";
 import { PreviewNavigation } from "@/components/WorkspacePreview";
-import PrStateIcon from "@/components/PrStateIcon";
+import PrStateIcon, { prStateLabel } from "@/components/PrStateIcon";
 import { Anchor } from "@/components/chat/Markdown";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useChatSession } from "@/hooks/useChatSession";
@@ -93,7 +93,7 @@ function Link(props: ComponentProps<"a">) {
     const matches = candidates.flatMap(t => {
       const mark = data.prFor(t.projectPath, sessionBranch(t));
       const pr = data.pullOwner === t.sessionId ? data.pulls.find(p => p.number === number) : undefined;
-      const pull = pr ?? (mark?.number === number ? mark : null);
+      const pull = pr ?? (mark?.number === number ? mark : mark?.others?.find(p => p.number === number));
       if (!pull) return [];
       const slug = pr?.url.match(/^https?:\/\/[^/]+\/([^/]+\/[^/]+)\/pull\//)?.[1] ?? slugFor(t.projectPath);
       const name = basename(slug || t.projectPath);
@@ -103,13 +103,21 @@ function Link(props: ComponentProps<"a">) {
     const match = matches.find(m => m.pr?.url === href || m.t === thread) ?? (matches.length === 1 ? matches[0] : null);
     if (match) {
       const { t, pull, pr, name } = match;
-      return <Reference href={pr?.url ?? href} name={name + "#" + number} title={pr?.title ?? t.title}
-        icon={<PrStateIcon pr={pull} className="size-3"/>} detail={pr && <span className="flex gap-1 font-mono text-xs">
-          <span className="text-accent-add">+{pr.additions}</span><span className="text-destructive">−{pr.deletions}</span></span>}
-        onOpen={() => open(t.sessionId, "pr")}>{children}</Reference>;
+      const slug = slugFor(t.projectPath);
+      const url = pr?.url ?? (slug ? `https://github.com/${slug}/pull/${number}` : href);
+      return <Reference href={url} name={name + "#" + number} title={pull.title ?? t.title}
+        icon={<PrStateIcon pr={pull} className="size-3"/>} detail={pull.additions != null && pull.deletions != null && <span className="flex gap-1 font-mono text-xs">
+          <span className="text-accent-add">+{pull.additions}</span><span className="text-destructive">−{pull.deletions}</span></span>}
+        onOpen={() => open(t.sessionId, { pull: number })}>{children}</Reference>;
     }
   }
   if (label) {
+    const qualified = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(label);
+    if (qualified && !qualified[1].split("/").some(part => /^\.+$/.test(part))) {
+      const link = `https://github.com/${qualified[1]}/issues/${qualified[2]}`;
+      return <Reference href={link} name="GitHub" title={label} icon={<CircleDot size={12}/>}
+        onOpen={() => openLink(link)}>{children}</Reference>;
+    }
     const slug = slugFor(thread.projectPath);
     if (slug && /^[a-f\d]{7,40}$/i.test(label) && /[a-f]/i.test(label)) {
       const link = `https://github.com/${slug}/commit/${label}`;
@@ -123,3 +131,34 @@ function Link(props: ComponentProps<"a">) {
 }
 
 export const referenceComponents = { a: Link };
+
+export function ThreadPullSummary({ text }: { text: string }) {
+  const data = useContext(WorkspaceData);
+  const open = useContext(PreviewNavigation);
+  const { sessionId } = useChatSession();
+  const thread = data?.items.find(item => item.sessionId === sessionId);
+  if (!data || !thread || !sessionId) return null;
+  const mark = data.prFor(thread.projectPath, sessionBranch(thread));
+  if (!mark) return null;
+  const pull = (data.pullOwner === sessionId && data.pulls.find(p => p.number === mark.number)) || mark;
+  const slug = githubSlug(data.projects.find(p => p.path === thread.projectPath)?.remote);
+  const repo = basename(slug || thread.projectPath);
+  const name = repo + "#" + pull.number;
+  const mentions = text.match(/(?:[\w.-]+\/)?[\w.-]+#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/gi);
+  if (!mentions?.some(value => value.toLowerCase() === name.toLowerCase() ||
+    (slug && value.toLowerCase() === slug.toLowerCase() + "#" + pull.number) ||
+    ("url" in pull && value === pull.url))) return null;
+  return <div className="thread-pull mt-4 text-chat leading-normal">
+    <div className="px-3 py-2 text-xs leading-4 text-muted-foreground">{prStateLabel(pull)} {name}</div>
+    <button type="button" className="flex h-9 w-full items-center gap-2 px-3 text-left"
+      onClick={() => open(sessionId, { pull: pull.number })}>
+      <PrStateIcon pr={pull} className="size-3.5 shrink-0"/>
+      <span className="shrink-0 text-muted-foreground">{name}</span>
+      <span className="min-w-0 flex-1 truncate">{pull.title || "View pull request"}</span>
+      {pull.additions != null && pull.deletions != null && <span className="flex shrink-0 gap-1 font-mono text-xs">
+        <span className="text-accent-add">+{pull.additions}</span>
+        <span className="text-destructive">−{pull.deletions}</span>
+      </span>}
+    </button>
+  </div>;
+}

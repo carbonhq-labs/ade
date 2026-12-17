@@ -11,7 +11,8 @@ import { IS_MAC } from "@/lib/platform";
 import { PreviewNavigation } from "@/components/WorkspacePreview";
 import GitHubIcon from "@/components/GitHubIcon";
 import LogoOrb from "@/components/LogoOrb";
-import { DisplayTools, PullChanges, PullSub } from "./PullChanges";
+import { PullChanges } from "./PullChanges";
+import { DisplayTools, PullSub } from "@/components/workspace/PullDisplayTools";
 import { PullPicker } from "./PullPicker";
 import PrStateIcon from "@/components/PrStateIcon";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup,
@@ -25,7 +26,7 @@ import { WorkspaceLogo } from "@/components/workspace/ThreadHero";
 import type { Team } from "./threadTeam";
 import { defaultReviewDepth, type Details, type PullPreview, type PullState } from "./pullPreview";
 import author from "./pullAuthor.jpg";
-import "./thread-pull-panel.css";
+import "@/components/workspace/thread-pull-panel.css";
 
 type View = "Overview" | "Guide" | "Diff";
 const views: View[] = ["Overview", "Guide", "Diff"];
@@ -267,7 +268,7 @@ function Panel({ data, demo, team }: { data: Details; demo: PullPreview; team: T
       {views.map(tab => <button key={tab} aria-pressed={view === tab} className="pull-control" onClick={() => switchTo(tab)}>{tab}</button>)}
       <span className="flex-1" />
       {view === "Guide" && <>
-        <DisplayTools data={data} refresh={team.refresh} />
+        <DisplayTools files={data.repo.changes} display={data.state.display} refresh={team.refresh} />
         {!merged && !state.closed && <ReviewMenu state={state} refresh={team.refresh}
           trigger={<button className="pull-control guide-review" aria-label="Carbon Review">
             <WorkspaceLogo size={14} /><span>Carbon Review</span><ChevronDown />

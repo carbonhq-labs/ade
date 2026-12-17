@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { RefreshCw, Search } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -27,6 +27,7 @@ export default function ModelLibraryDialog({
   open,
   onOpenChange,
   models,
+  renderModelLabel,
   starred,
   onStarredChange,
   onRefresh,
@@ -35,6 +36,7 @@ export default function ModelLibraryDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   models: Model[];
+  renderModelLabel: (model: Model) => ReactNode;
   starred: ModelId[];
   onStarredChange: (next: ModelId[]) => void;
   onRefresh: () => void;
@@ -136,7 +138,7 @@ export default function ModelLibraryDialog({
                     onClick={() => onStarredChange(toggleStar(starred, model.id))}
                     className="flex w-full items-center gap-2 rounded-md px-3 py-1.5 text-left text-ui hover:bg-accent"
                   >
-                    <span className="truncate">{model.label}</span>
+                    {renderModelLabel(model)}
                     {/* The id used to sit here, and for most models it is the
                         label again with a slash in it — the same name twice on
                         one row. The state is what the row is for, so it takes

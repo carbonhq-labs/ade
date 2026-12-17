@@ -1,3 +1,4 @@
+import { AtomConversation, useAtomConversation } from "@/components/atoms/AtomConversation";
 import { useDesktopWorkspace, WorkspaceData } from "@/components/workspace/DesktopWorkspace";
 import { WorkspacePreview, PreviewNavigation, useInspectedThread, useWorkspacePreview, type PreviewSearchProps } from "@/components/WorkspacePreview";
 import TaskControls from "@/components/composer/TaskControls";
@@ -917,7 +918,9 @@ function App() {
   const atoms = useAtoms(atomsOpen, indexSide === false);
   // Atom chats and their tasks live on the active side, whichever side the sidebar shows.
   const atomItems = indexSide === false ? sessionIndexItems : atoms.active ?? NO_ITEMS;
-  const desktopUI = useDesktopWorkspace(atoms.inventory?.atoms, atomItems);
+  const workspaceItems = useMemo(() => indexSide === false ? sessionIndexItems : [...atomItems, ...sessionIndexItems],
+    [atomItems, indexSide, sessionIndexItems]);
+  const desktopUI = useDesktopWorkspace(atoms.inventory?.atoms, workspaceItems);
   const previewUI = demoUI ?? desktopUI;
   const atomSessionKey = (atoms.inventory?.atoms ?? []).map((a) => a.sessionId).join("\n");
   const atomSessionIds = useMemo(() => new Set(atomSessionKey.split("\n").filter(Boolean)), [atomSessionKey]);
@@ -1588,6 +1591,7 @@ function App() {
   );
 
   const threads = useThreadView();
+  const [createdAtom, setCreatedAtom] = useState<string>();
   const [atomSource, setAtomSource] = useState<SessionIndexItem | null>();
   const { grouping, filter } = threads;
   const sidebarSessions = useMemo(() => (demoUI ? visibleSessions : inSidebar(visibleSessions))
@@ -1748,7 +1752,7 @@ function App() {
     const status = atomStatus(atom.sessionId);
     const tasks = atomTasks(atom);
     return {
-      presence: atomPresence(status, !!atoms.activity.get(atom.sessionId)?.thinking, askingSessions.has(atom.sessionId), tasks),
+      atom, presence: atomPresence(status, !!atoms.activity.get(atom.sessionId)?.thinking, askingSessions.has(atom.sessionId), tasks),
       needsYou: atomNeedsYou(atom, tasks, status, askingSessions),
     };
   });
@@ -1788,6 +1792,7 @@ function App() {
   const hiddenParent =
     loadedParent ?? (fetchedParent?.sessionId === hiddenParentId ? fetchedParent : undefined);
   const sources = useSessionDerived(selectedSession?.sessionId, summarySources, similar);
+  const [requestedPull, setRequestedPull] = useState<{ id: string; number: number }>();
   const [previewPullId, setPreviewPullId] = useState<string>();
   const previewPull = previewAtom ? sessionIndexItems.find(t => t.sessionId === previewPullId && t.parentSessionId === previewAtom) : undefined;
   const pullBranch = previewPull ? sessionBranch(previewPull) : prBranch;
@@ -3451,12 +3456,12 @@ function App() {
     }
   };
 
-  const dictateControl = (
+  const renderDictation = (target?: string) => (
     <DictateControl
       state={recorder.state}
       level={recorder.level}
       savedAudio={recorder.savedAudio}
-      onStart={() => void recorder.start()}
+      onStart={() => void recorder.start(target)}
       onStop={() => void recorder.stop()}
       onCancel={() => void recorder.cancel()}
       onRetry={() => void recorder.retry()}
@@ -3466,6 +3471,7 @@ function App() {
       onReveal={() => recorder.savedAudio && void revealItemInDir(recorder.savedAudio)}
     />
   );
+  const dictateControl = renderDictation();
   const cancelRecording = () => {
     if (recorder.state !== "recording") return false;
     void recorder.cancel();
@@ -3790,7 +3796,10 @@ function App() {
     onAttach: () => void pickAttachments(attachmentKey(composerKey, composerProject)),
     onMentionPage: pagesEnabled ? () => setPagePickerOpen(true) : undefined,
   };
+  const activeAtom = demoUI ? undefined : atomStates.find(({ atom }) => atom.sessionId === previewAtom);
+  const atomContext = useAtomConversation(activeAtom?.atom, activeAtom?.presence ?? "idle", atoms.act);
   const composer = (floating: boolean) => (
+    <AtomConversation value={atomContext}>
     <ChatInput
       floating={floating}
       inlineContext={conversation && <AddContext {...contextActions} />}
@@ -3971,6 +3980,7 @@ function App() {
         />
       }
     />
+    </AtomConversation>
   );
   const issuesSidebar = (
     <IssuesSidebar floating={sidebarMode !== "docked"}
@@ -4036,7 +4046,7 @@ function App() {
       // full view was ⌘-clicking it over in the crew, or clicking away to
       // another row and back.
       onSelect={(sessionId) => goToSession(() => void selectAndLeaveCrew(sessionId))}
-      onPrefetch={(sessionId) => void ensureLoaded(sessionId)}
+      onPrefetch={(sessionId) => void ensureLoaded(sessionId, false)}
       groups={spaceGroups}
       onDropSession={dropSession}
       onNewSession={() => goToSession(handleNewSession)}
@@ -4094,9 +4104,47 @@ function App() {
       goToChat={selectedItem ? () => setViewTab("chat") : undefined}
     />
   );
+  const stopManaged = (sessionId: string) => {
+    void invoke("interrupt_session", { sessionId }).catch(e => setError(String(e)));
+  };
+  const managedComposer: ComponentProps<typeof previewUI.ThreadPanel>["composer"] = (item, busy, focus) => {
+    const { sessionId, cwd, harness, model, effort, permissionMode, fast, projectPath } = item;
+    const tray = attachmentKey(sessionId, projectPath);
+    return <div key={sessionId} className="managed-composer shrink-0">
+      <ChatInput sessionId={sessionId} cwd={cwd} sessions={sessionIndexItems} busy={busy}
+        canvasInputRef={focus} issueTrackers={integrations.connected} issuesConnected={issuesConnected}
+        inlineContext={<AddContext onAttach={() => void pickAttachments(tray)} />}
+        onStop={() => stopManaged(sessionId)}
+        onSend={(text, attachments, annotations, delivery) => {
+          if (!getSession(sessionId)) {
+            void ensureLoaded(sessionId);
+            setError("The thread is still loading. Try sending again in a moment.");
+            return false;
+          }
+          const pick = { harness, modelId: model, effort, permissionMode, fast, projectPath, branch: null, useWorktree: false };
+          void handleSendMsg(text, attachments, null, { id: sessionId, isNew: false, pick }, annotations, undefined, delivery)
+            .then(sent => {
+              if (sent) return;
+              appendToDraft(sessionId, text);
+              restoreAttachments(tray, attachments);
+              restoreAnnotations(tray, annotations);
+            });
+        }} />
+    </div>;
+  };
+  const pullOwner = previewPull?.sessionId ?? selectedSessionId;
+  const prs = pullRequests.prs;
+  const requested = requestedPull?.id === pullOwner ? requestedPull.number : undefined;
+  const focused = prs.find(pr => pr.number === requested);
+  const orderedPulls = focused ? [focused, ...prs.filter(pr => pr !== focused)] : prs;
   const toolBodies = shownSession && {
     threads: previewUI && <previewUI.ThreadPanel sessionId={shownSession.sessionId}
       onDetach={detachSession} onArchive={id => handleSetSessionFlags(id, { archived: true })}
+      composer={managedComposer} onStop={stopManaged} onStart={() => {
+        const draft = readDraft(shownSession.sessionId);
+        writeDraft(shownSession.sessionId, draft + (draft ? "\n\n" : "") + "Start a new thread to ");
+        focusComposerEnd();
+      }}
       transcript={id => <Chat key={id} {...paneState(id)} {...paneChat} crowded rail={false} active={false} />}
       onOpen={id => goToSession(() => void selectAndLeaveCrew(id))} />,
     design: selectedCanvas && <EmbeddedCanvas.Provider value={true}>
@@ -4117,7 +4165,15 @@ function App() {
       subagents={{ runs: subagents, selectedId: selectedSubagentId, resultByCallId,
         live: busy || hasBackgroundTasks, onSelect: setSelectedSubagentId, onStopTask: handleStopTask }} />,
     pr: previewUI.PullPanel ? <previewUI.PullPanel sessionId={previewPull?.sessionId ?? shownSession.sessionId} />
-      : <PrPanel branch={pullBranch} cwd={previewPull?.cwd ?? shownSession.cwd} {...pullRequests} />,
+      : <PrPanel branch={pullBranch} cwd={previewPull?.cwd ?? shownSession.cwd} {...pullRequests}
+          dictation={serverOfPath(previewPull?.cwd ?? shownSession.cwd) === LOCAL ? renderDictation : undefined}
+          newThread={pr => goToSession(() => {
+            handleNewSession(previewPull?.projectPath ?? shownSession.projectPath);
+            appendToDraft(null, "Review " + pr.url);
+            focusComposerEnd();
+          })}
+          select={number => { if (pullOwner) setRequestedPull({ id: pullOwner, number }); }}
+          prs={orderedPulls} missing={requested && !focused ? { number: requested, clear: () => setRequestedPull(undefined) } : undefined} />,
     docs: <DocsPanel sessionId={selectedSessionId} active={visibleTool("docs")} />,
     plan: <PlanPanel sessionId={selectedSessionId} />,
     issue: <IssuePanel sessionId={selectedSessionId} issues={sessionIssues} onUnlink={unlinkIssue} {...issueData} />,
@@ -4480,6 +4536,10 @@ function App() {
 
   const openPreviewThread: PreviewSearchProps["onOpen"] = (id, target) => {
     if (target === "tab") return openThreadTab(id);
+    if (typeof target === "object" && "pull" in target) {
+      setRequestedPull({ id, number: target.pull });
+      target = "pr";
+    } else if (target === "pr") setRequestedPull(undefined);
     if (!target && inspectManaged(id)) return;
     if (target === "pr" && previewAtom && sessionIndexItems.some(t => t.sessionId === id && t.parentSessionId === previewAtom)) {
       setPreviewPullId(id);
@@ -4493,6 +4553,15 @@ function App() {
       else setViewTabs(prev => ({ ...prev, [id]: "chat" }));
     }));
   };
+
+  useEffect(() => {
+    if (!createdAtom) return;
+    const sessionId = previewUI.atomSession(createdAtom);
+    if (!sessionId && !atoms.error) return;
+    setCreatedAtom(undefined);
+    if (sessionId) goToSession(() => void selectAndLeaveCrew(sessionId));
+    else setError(atoms.error);
+  }, [createdAtom, previewUI, atoms.error]);
 
   const activityCards = (heatmap?: ProfileHeatmap) => (
     <HomeCards
@@ -4511,8 +4580,9 @@ function App() {
     <TooltipProvider>
     <DiffWorkerPool pair={codeThemePair} enabled={!demoUI}>
     <WorkspacePreview value={previewUI}>
-    <WorkspaceData value={{ items: atomItems, atoms: atoms.inventory?.atoms ?? [], projects, status: statusBySession,
-      prFor: prMarks.prFor, pullOwner: previewPull?.sessionId ?? selectedSessionId, pulls: pullRequests.prs ?? [], selected: selectedSessionId, files: changesData.changes?.files.map(f => f.path) ?? [], error: setError }}>
+    <WorkspaceData value={{ items: workspaceItems, prefetch: id => void ensureLoaded(id, false), drafts, projectPath, atoms: atoms.inventory?.atoms ?? [], projects, status: statusBySession,
+      modelLabel: item => canvasModelFor(serverOfPath(item.cwd), item).model?.label ?? item.model,
+      prFor: prMarks.prFor, pullOwner, pulls: requested && !focused ? [] : orderedPulls, selected: selectedSessionId, files: changesData.changes?.files.map(f => f.path) ?? [], error: setError }}>
     <PreviewNavigation value={openPreviewThread}>
     <BoardOwnerContext value={boardOverview.data?.owner}>
     {previewUI && commandMenu && <previewUI.Search initial={commandMenu} onClose={() => setCommandMenu(null)}
@@ -4524,16 +4594,14 @@ function App() {
         focusComposerEnd();
       })}
       onOpen={openPreviewThread}
+      pages={{ home: openRailHome, design: openDesign, issues: openIssues, spaces: pagesEnabled ? openSpaces : undefined }}
       onFlags={handleSetSessionFlags} onUnread={markSessionUnread} onAtom={setAtomSource} onBoard={openAtoms}
       onAutomations={id => id ? void automateSession(id) : openAutomations()} onSettings={openSettings} onError={setError} />}
     {atomSource !== undefined && <NewAtomDialog source={atomSource ?? undefined} act={atoms.act} agents={atomAgents} harness={atomSource?.harness ?? harness}
       onClose={() => setAtomSource(undefined)}
       onCreated={atomId => {
         setAtomSource(undefined);
-        const sessionId = previewUI?.atomSession(atomId);
-        if (sessionId) return goToSession(() => void selectAndLeaveCrew(sessionId));
-        openAtoms();
-        editAtomsTabs(s => openAtomsTabIn(s, { kind: "atom", atomId }));
+        setCreatedAtom(atomId);
       }} />}
     {atomsOpen && !settingsOpen && creatingBoardChannel && <CreateBoardChannelDialog onClose={() => setCreatingBoardChannel(false)}
       onCreate={async (path) => {
@@ -4959,9 +5027,12 @@ function App() {
         {offlineServer && !selectedSession && mainSessionId === selectedSessionId ? (
           <TranscriptSkeleton />
         ) : (
+          <AtomConversation value={mainSessionId === selectedSessionId ? atomContext : null}>
           <Chat
             {...paneState(mainSessionId ?? "")}
             {...paneChat}
+            canReply={!!conversation && !managedTask}
+            onStop={mainSessionId === selectedSessionId ? handleInterrupt : undefined}
             childAsks={askOwner && askOwner === mainSessionId ? atomChildCards : undefined}
             crowded={!collapsed && (panelShown || crewUp || (issuesOpen && !!pickedIssue))}
             // Its own chords only while the composer is pointed here — the same
@@ -4969,6 +5040,7 @@ function App() {
             // the session being written to.
             active={!designOpen && !issuesOpen && viewTab === "chat" && mainSessionId === selectedSessionId}
           />
+          </AtomConversation>
         )}
       </div>
       {singleDrop && <DropZone region={singleDrop.region} label={singleDrop.label} />}

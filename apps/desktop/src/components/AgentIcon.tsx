@@ -216,3 +216,20 @@ export function ProviderIcon({
       return <VercelIcon className={className} />;
   }
 }
+
+export function ModelIcon({ harness, provider, server }: {
+  harness: Harness;
+  provider?: string;
+  server?: ServerId;
+}) {
+  if (harness === "fx" && provider && ["gateway", "codex", "grok"].includes(provider)) {
+    return <ProviderIcon provider={provider} className="size-3.5 shrink-0" />;
+  }
+  const vendor = provider?.toLowerCase();
+  const agent = vendor === "anthropic" ? "claude_code"
+    : vendor === "openai" || vendor === "openai-codex" ? "codex"
+    : vendor === "xai" ? "grok"
+    : vendor === "mistral" ? "vibe"
+    : harness;
+  return <AgentIcon brand harness={agent} server={server} className="size-3.5 shrink-0" />;
+}
