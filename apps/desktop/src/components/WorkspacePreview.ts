@@ -1,3 +1,4 @@
+import type { ComposerAnswer } from "@/hooks/useQuestionComposer";
 import { createContext, useContext, useSyncExternalStore, type ComponentProps, type ComponentType, type ReactNode } from "react";
 import type { MarkState } from "./Orb";
 import type { Atom } from "./atoms/types";
@@ -51,10 +52,11 @@ export type PreviewSearchProps = {
   selected: string | null;
   onClose: () => void;
   onNew: (prompt: string) => void;
-  onOpen: (id: string, target?: "pr" | "tab" | { file: string }) => void;
+  onOpen: (id: string, target?: "pr" | "tab" | { file: string } | { pull: number }) => void;
   onFlags: (id: string, flags: { pinned?: boolean; aside?: boolean; archived?: boolean }) => void;
   onUnread: (id: string) => void;
   onAtom: (item: SessionIndexItem | null) => void;
+  pages?: { home: () => void; design: () => void; issues: () => void; spaces?: () => void };
   onBoard: () => void;
   onAutomations: (id?: string) => void;
   onSettings: (tab: SettingsTab) => void;
@@ -72,10 +74,7 @@ export type PreviewHomeRowProps = {
 
 export const PreviewNavigation = createContext<PreviewSearchProps["onOpen"]>(() => {});
 
-export type PreviewAutomationsProps = ComponentProps<typeof AutomationsPage> & {
-  viewsHost: HTMLDivElement | null;
-  alignX: number;
-};
+export type PreviewAutomationsProps = ComponentProps<typeof AutomationsPage>;
 
 export const WorkspacePreview = createContext<{
   demo: boolean;
@@ -88,6 +87,9 @@ export const WorkspacePreview = createContext<{
   ThreadPanel: ComponentType<{
     sessionId: string;
     transcript: (id: string) => ReactNode;
+    composer: (item: SessionIndexItem, busy: boolean, focus: (element: HTMLElement | null) => void) => ReactNode;
+    onStart: () => void;
+    onStop: (id: string) => void;
     onDetach: (id: string) => Promise<void>;
     onArchive: (id: string) => Promise<void>;
     onOpen: (id: string) => void;
@@ -114,7 +116,7 @@ export const WorkspacePreview = createContext<{
   ThreadActions?: ComponentType<PreviewThreadActionsProps>;
   question?: {
     subscribe: (notify: () => void) => () => void;
-    answerFor: (sessionId: string) => ((text: string) => boolean | Promise<boolean>) | undefined;
+    answerFor: (sessionId: string) => ComposerAnswer | ((text: string) => boolean | Promise<boolean>) | undefined;
   };
   AtomStatus?: ComponentType<{ sessionId: string }>;
   Settings: ComponentType;

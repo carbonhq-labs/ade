@@ -66,11 +66,13 @@ export function ScrollingTitle({
   title,
   hovered,
   reserve,
+  fadeOverflow = false,
   className,
 }: {
   title: string;
   hovered: boolean;
   reserve: number;
+  fadeOverflow?: boolean;
   className?: string;
 }) {
   const ref = useRef<HTMLSpanElement>(null);
@@ -82,32 +84,41 @@ export function ScrollingTitle({
   useLayoutEffect(() => {
     const el = ref.current;
     setMoving(false);
-    if (!hovered || !el || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (!el || (!hovered && !fadeOverflow)) {
       setShift(0);
       return;
     }
-    const over = Math.max(0, el.scrollWidth - (el.clientWidth - reserve));
-    setShift(over);
-    if (!over) return;
-    // Two frames: the first runs before the rest layout has painted.
-    let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() => setMoving(true));
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [hovered, title, reserve]);
+    let frame = 0;
+    const measure = () => {
+      cancelAnimationFrame(frame);
+      const over = Math.max(0, el.scrollWidth - el.clientWidth + reserve);
+      setShift(over);
+      setMoving(false);
+      if (!over || !hovered || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => setMoving(true));
+      });
+    };
+    measure();
+    const observer = fadeOverflow ? new ResizeObserver(measure) : null;
+    observer?.observe(el);
+    return () => {
+      observer?.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [hovered, title, reserve, fadeOverflow]);
 
   const sliding = shift > 0;
+  const distance = shift + (fadeOverflow ? FADE : 0);
+  const right = reserve + (fadeOverflow ? FADE : 0);
+  const left = moving ? `transparent, black ${FADE}px` : "black";
   return (
     <span
       ref={ref}
-      className={cn("min-w-0 flex-1 text-ui", sliding ? "overflow-hidden whitespace-nowrap" : "truncate", className)}
-      style={
-        sliding
-          ? {
-              maskImage: `linear-gradient(to right, transparent, black ${FADE}px, black calc(100% - ${reserve}px), transparent calc(100% - ${reserve - FADE}px))`,
-            }
-          : undefined
-      }
+      className={cn("min-w-0 flex-1 text-ui", sliding || fadeOverflow ? "overflow-hidden whitespace-nowrap" : "truncate", className)}
+      style={sliding ? {
+        maskImage: `linear-gradient(to right, ${left}, black calc(100% - ${right}px), transparent calc(100% - ${right - FADE}px))`,
+      } : undefined}
     >
       {/* Inline at rest, since an inline-block is one atom to `text-overflow`
           and would vanish whole rather than end in an ellipsis. */}
@@ -116,8 +127,8 @@ export function ScrollingTitle({
         style={
           sliding && moving
             ? {
-                transform: `translateX(${-shift}px)`,
-                transition: `transform ${Math.max(0.5, shift / SLIDE_SPEED)}s linear 400ms`,
+                transform: `translateX(${-distance}px)`,
+                transition: `transform ${Math.max(0.5, distance / SLIDE_SPEED)}s linear 400ms`,
               }
             : undefined
         }

@@ -1,9 +1,9 @@
-import { useState, type ReactNode } from "react";
+import { useContext, useRef, useState, type ReactNode } from "react";
 
 import { invoke, LOCAL, serverOfPath } from "@/lib/transport";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
-  Check,
+  Check, Ellipsis, Eye, Settings, GitPullRequest, GitPullRequestDraft, GitMerge, Link, GitBranch, MessageSquare, Plus, ArrowUpRight,
   ChevronDown,
   ChevronRight,
   CircleDashed,
@@ -14,20 +14,26 @@ import {
   X,
 } from "lucide-react";
 
-import { PullFields, PullComment, PullDiff } from "./workspace/PullControls";
-import { PullOverview, PullGuide } from "./workspace/PullDetails";
+import { PullFields, PullComment, usePullOptions, edit } from "./workspace/PullControls";
+import type { Display } from "./workspace/pullDisplayState";
+import { PullDiff } from "./workspace/PullDiff";
+import { PullSub } from "./workspace/PullDisplayTools";
+import { WorkspaceData } from "./workspace/data";
+import { PreviewNavigation } from "./WorkspacePreview";
+import { openCloudSettings } from "@/lib/workspaceCloud";
+import LogoOrb from "./LogoOrb";
+import "./workspace/thread-pull-panel.css";
+import { PullOverview, PullActivity, PullReview, PullHeading, checkLabel } from "./workspace/PullDetails";
 import Avatar from "@/components/Avatar";
 import OpenInButton from "@/components/OpenInButton";
 import PrStateIcon from "@/components/PrStateIcon";
-import Counts from "@/components/changes/Counts";
 import { Markdown } from "@/components/chat/Markdown";
 import { Button } from "@/components/ui/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import Spinner from "@/components/ui/spinner";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useCopied } from "@/hooks/useCopied";
@@ -38,9 +44,8 @@ import {
   firstLine,
   mergeReadiness,
   stripBotMarkers,
-  summarizeChecks,
+  sessionBranch,
   threadLabel,
-  type Tone,
 } from "@/lib/pr";
 import { cn } from "@/lib/utils";
 import type {
@@ -57,6 +62,10 @@ import type {
 type PrData = ReturnType<typeof usePullRequest>;
 
 type PrPanelProps = PrData & {
+  select: (number: number) => void;
+  newThread: (pr: PullRequest) => void;
+  dictation?: (target: string) => ReactNode;
+  missing?: { number: number; clear: () => void };
   /// The branch this session's work lands on. Null for a session in a
   /// directory that is not a repo.
   branch: string | null;
@@ -66,14 +75,6 @@ type PrPanelProps = PrData & {
   cwd: string;
   /// What a null `branch` says, for a caller that is not a session.
   noBranch?: string;
-};
-
-const TONE_TEXT: Record<Tone, string> = {
-  ready: "text-accent-add",
-  blocked: "text-accent-command",
-  conflict: "text-destructive",
-  pending: "text-accent-command",
-  neutral: "text-muted-foreground",
 };
 
 /// What to say when we couldn't ask, in the words of what the reader would do
@@ -97,15 +98,9 @@ const INSTALL_COMMAND = "brew install gh";
 const SERVER_INSTALL_COMMAND = "carbon setup";
 const LOGIN_COMMAND = "gh auth login";
 
-/// The pull requests opened from this session's branch, one collapsible row
-/// each — the shape the changes panel already uses, because the question is the
-/// same: a list of things that changed, any one of which can be opened.
-///
-/// The PR body is deliberately absent from the expanded row. It is the one
-/// thing here the reader wrote themselves, it is usually the longest thing on
-/// the page, and it pushes the checks — the part that changes — below the fold.
-/// The title links out for anyone who wants the rest.
 export default function PrPanel({
+  select, newThread, dictation,
+  missing,
   branch,
   cwd,
   prs,
@@ -129,7 +124,17 @@ export default function PrPanel({
   if (!prs.length && error) {
     return <Empty tone="error">{UNAVAILABLE[error.kind] || errorText(error)}</Empty>;
   }
-  if (!prs.length && loading) return <Empty>Looking for a pull request…</Empty>;
+  if ((!prs.length || missing) && loading) return <Empty>Looking for a pull request…</Empty>;
+  if (missing) {
+    const repo = prs[0]?.url.match(/^(https:\/\/[^/]+\/[^/]+\/[^/]+)\/pull\/\d+$/)?.[1];
+    return <Empty>
+      Pull request #{missing.number} is unavailable in this panel.
+      <span className="mt-3 flex flex-wrap justify-center gap-2">
+        {repo && <Button size="sm" variant="outline" onClick={() => void openUrl(`${repo}/pull/${missing.number}`)}>Open on GitHub</Button>}
+        <Button size="sm" variant="ghost" onClick={missing.clear}>Show recent pull requests</Button>
+      </span>
+    </Empty>;
+  }
   if (!prs.length) {
     return (
       <Empty>
@@ -138,36 +143,10 @@ export default function PrPanel({
     );
   }
 
-  // No header line of its own. The count rides the tab's own badge — the same
-  // place the subagent count already sits — and the refresh button belongs to
-  // the frame, so a strip repeating the word "pull request" above a list of
-  // pull requests was the only thing left on it.
-  return (
-    <>
-      <div className="min-h-0 flex-1 overflow-y-auto pt-0.5">
-        {error && (
-          <p className="px-3 py-2 text-ui text-destructive">
-            {UNAVAILABLE[error.kind] || errorText(error)}
-          </p>
-        )}
-
-        {prs.map((pr, i) => (
-          // Newest first, and the first one open: the backend sorts open PRs
-          // ahead of settled ones, so row zero is the one being worked on and
-          // opening it costs the reader nothing they didn't want.
-          <PrRow
-            key={cwd + pr.url}
-            cwd={cwd} refresh={refresh}
-            pr={pr}
-            defaultOpen={i === 0}
-            collapsible={prs.length > 1}
-            acting={acting}
-            act={act}
-          />
-        ))}
-      </div>
-    </>
-  );
+  return <>
+    {error && <p role="alert" className="px-3 py-2 text-ui text-destructive">{UNAVAILABLE[error.kind] || errorText(error)}</p>}
+    <PrRow key={cwd + prs[0].url} {...{cwd, prs, act, acting, refresh, select, newThread, dictation}}/>
+  </>;
 }
 
 function errorText(error: PrUnavailable): string {
@@ -293,175 +272,168 @@ export function MissingCli({
   );
 }
 
-/// One pull request: a row that says what it is and how big it is, opening onto
-/// whether it can land, what the checks say, and what was left on it.
-function PrRow({
-  cwd, refresh, pr,
-  defaultOpen,
-  collapsible,
-  acting,
-  act,
-}: {
-  cwd: string;
-  refresh: () => void;
-  pr: PullRequest;
-  defaultOpen: boolean;
-  /// False when this is the only PR on the branch. It is then always open, its
-  /// header is a label rather than a control, and the chevron goes: a disclosure
-  /// arrow that can only ever point down is an affordance for nothing, and
-  /// collapsing the single row leaves the tab showing one line.
-  collapsible: boolean;
-  acting: boolean;
-  act: (number: number, action: PrAction) => Promise<void>;
-}) {
-  const [collapsed, setCollapsed] = useState(!defaultOpen);
-  const [view, setView] = useState("Overview");
+type View = "Overview" | "Guide" | "Diff";
+
+function PrRow({ cwd, prs, refresh, select, newThread, dictation, act, acting }: Pick<PrPanelProps,
+  "cwd" | "prs" | "refresh" | "select" | "newThread" | "dictation" | "act" | "acting">) {
+  const pr = prs[0];
   const controls = { cwd, pr, refresh };
-  const open = !collapsible || !collapsed;
-  const checks = summarizeChecks(pr.checks);
-
-  const toggle = () => setCollapsed((prev) => !prev);
-
-  return (
-    <div className="border-b border-border last:border-b-0">
-      {/* A div rather than a button, even though it behaves as one: the link
-          inside it is a real button, and a button cannot nest a button. Same
-          shape `SessionRow` uses to carry its pin and settle controls. */}
-      <div
-        {...(collapsible
-          ? {
-              role: "button",
-              tabIndex: 0,
-              onClick: toggle,
-              onKeyDown: (e: React.KeyboardEvent) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  toggle();
-                }
-              },
-            }
-          : {})}
-        className={cn(
-          "flex w-full items-center gap-2 px-3 py-2.5 text-left text-ui",
-          collapsible &&
-            "cursor-pointer transition-colors hover:bg-sidebar-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring",
-        )}
-      >
-        {collapsible && (
-          <ChevronRight
-            className={cn(
-              "size-3.5 shrink-0 text-muted-foreground transition-transform",
-              open && "rotate-90",
-            )}
-          />
-        )}
-        <PrStateIcon pr={pr} />
-        <span className="shrink-0 text-muted-foreground">#{pr.number}</span>
-        <span className="min-w-0 flex-1 truncate text-sidebar-foreground">{pr.title}</span>
-        <Counts added={pr.additions} removed={pr.deletions} className="shrink-0" />
-
-        {/* Beside the PR's own name, which is what it points at — and not in
-            the readiness block, where it only existed on the states that draw
-            one. A merged PR draws none at all now, and this is the button that
-            would otherwise have kept that row alive. */}
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              className="-mr-1 shrink-0 text-muted-foreground/60 hover:text-muted-foreground"
-              aria-label="Open on GitHub"
-              onClick={(e) => {
-                // The row toggles on click, and this sits inside it.
-                e.stopPropagation();
-                void openUrl(pr.url);
-              }}
-            >
-              <ExternalLink className="size-3" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="top">Open on GitHub</TooltipContent>
-        </Tooltip>
-      </div>
-
-      {open && (
-        <div className="flex flex-col gap-4 pb-3">
-          <div className="flex flex-wrap gap-1 px-3">
-            {["Overview", "Guide", "Diff"].map(tab =>
-              <Button key={tab} variant={view === tab ? "secondary" : "outline"} size="sm" className="rounded-full px-3"
-                aria-pressed={view === tab} onClick={() => setView(tab)}>{tab}</Button>)}
-          </div>
-          {view === "Guide" ? <PullGuide pr={pr} /> : view === "Diff" ? <PullDiff {...controls}/> : null}
-          <div className={view === "Overview" ? "contents" : "hidden"}>
-          <PullOverview pr={pr}><PullFields {...controls}/></PullOverview>
-          {/* Nothing left to say about a merged PR's *readiness*: it has no base
-              worth naming once the work is on it, and the header already carries
-              the merge glyph. The word "Merged" alone was a whole row repeating
-              the icon two lines above it. */}
-          {pr.state !== "MERGED" && <Readiness pr={pr} acting={acting} act={act} />}
-
-          {/* Its branch is another matter, and the one thing nothing else here
-              cleans up: settling a session deletes the local branch and the
-              worktree, never the remote ref. Drawn on merged and closed alike,
-              which is where GitHub puts it too. */}
-          {pr.state !== "OPEN" && pr.headRefExists && !pr.isCrossRepository && (
-            <BranchCleanup pr={pr} acting={acting} act={act} />
-          )}
-
-          <Section
-            title="Checks"
-            count={
-              checks.total
-                ? [
-                    checks.failed && `${checks.failed} failing`,
-                    checks.pending && `${checks.pending} running`,
-                    checks.passed && `${checks.passed} passed`,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")
-                : undefined
-            }
-          >
-            {pr.checks.length ? (
-              pr.checks.map((check, i) => <CheckRow key={`${check.name}-${i}`} check={check} />)
-            ) : (
-              <p className="px-3 py-1 text-ui text-muted-foreground">No checks on this branch.</p>
-            )}
-          </Section>
-
-          <Section title="Comments" count={pr.comments.length || undefined}>
-            {pr.comments.length ? (
-              // Checks are a dense column of one-line facts; comments are
-              // separate things people said, so they get air between them
-              // rather than the same tight rhythm.
-              <div className="flex flex-col gap-2">
-                {pr.comments.map((comment, i) => (
-                  <CommentCard
-                    key={`${comment.author}-${comment.createdAt}-${i}`}
-                    comment={comment}
-                  />
-                ))}
-              </div>
-            ) : (
-              <p className="px-3 py-1 text-ui text-muted-foreground">Nothing left on it yet.</p>
-            )}
-          </Section>
-          <PullComment {...controls}/>
-          </div>
-        </div>
-      )}
+  const options = usePullOptions(controls);
+  const info = options.data?.pullRequest;
+  const workspace = useContext(WorkspaceData);
+  const thread = workspace?.items.find(t => t.sessionId === workspace.pullOwner);
+  const open = useContext(PreviewNavigation);
+  const [displays] = useState(() => new Map<string, Display>());
+  const [view, setView] = useState<View>("Overview");
+  const [filter, setFilter] = useState("All");
+  const [copied, copy, failed] = useCopied();
+  const [confirm, setConfirm] = useState<MergeMethod | "close" | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState("");
+  const scroll = useRef<HTMLDivElement>(null);
+  const checks = useRef<HTMLDetailsElement>(null);
+  const review = useRef<HTMLDivElement>(null);
+  const busy = acting || saving;
+  const readiness = mergeReadiness(pr);
+  const editable = info?.viewerCanUpdate && !options.error;
+  const canMerge = pr.state === "OPEN" && !pr.isDraft && readiness.tone === "ready";
+  function switchTo(tab: View) {
+    setConfirm(null);
+    setView(tab);
+    scroll.current?.scrollTo(0, 0);
+  }
+  function showReview() {
+    switchTo("Overview");
+    requestAnimationFrame(() => {
+      const section = review.current?.querySelector("details");
+      if (section) section.open = true;
+      review.current?.scrollIntoView({ block: "center" });
+    });
+  }
+  async function change(kind: "draft" | "close") {
+    if (busy || !editable) return;
+    setFailure("");
+    setSaving(true);
+    try {
+      await edit(controls, kind);
+      refresh();
+    } catch (e) { setFailure(String(e)); }
+    finally { setSaving(false); }
+  }
+  const statusItems = pr.isDraft ?
+    <DropdownMenuItem disabled={busy} onSelect={() => void act(pr.number, { kind: "ready" })}><GitPullRequest/>Mark ready for review</DropdownMenuItem> :
+    <DropdownMenuItem disabled={busy || !editable} onSelect={() => void change("draft")}><GitPullRequestDraft/>Convert to draft</DropdownMenuItem>;
+  const status = pr.state === "OPEN" ? <DropdownMenu>
+    <DropdownMenuTrigger><PrStateIcon pr={pr}/>{pr.isDraft ? "Draft" : readiness.label}<ChevronDown/></DropdownMenuTrigger>
+    <DropdownMenuContent align="start" className="pull-menu">{statusItems}</DropdownMenuContent>
+  </DropdownMenu> : <><PrStateIcon pr={pr}/>{pr.state === "MERGED" ? "Merged" : "Closed"}</>;
+  const heading = <PullHeading pr={pr} info={info}/>;
+  const toolbar = (tools: ReactNode) => <>
+    <div className="pull-toolbar">
+      {(["Overview", "Guide", "Diff"] as const).map(tab =>
+        <button key={tab} className="pull-control" aria-pressed={tab === view} onClick={() => switchTo(tab)}>{tab}</button>)}
+      <span className="flex-1"/>
+      {tools}
+      {view === "Guide" && pr.state === "OPEN" && <DropdownMenu>
+        <DropdownMenuTrigger className="pull-control guide-review" aria-label="Carbon Review">
+          <LogoOrb state="idle" size={14}/><span>Carbon Review</span><ChevronDown/>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="pull-menu">
+          <DropdownMenuItem onSelect={showReview}><Eye/>View review</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => openCloudSettings.emit("workspaceReviews")}><Settings/>Review settings</DropdownMenuItem>
+          <DropdownMenuItem disabled>Per-review depth unavailable</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>}
+      {pr.state === "OPEN" && <DropdownMenu>
+        <DropdownMenuTrigger disabled={busy} className="pull-control" aria-label="Merge">
+          {busy ? <Spinner/> : <GitPullRequest/>}<span>Merge</span><ChevronDown/>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent className="pull-menu w-72" align="end">
+          <DropdownMenuLabel>Merge into {pr.baseRefName}</DropdownMenuLabel>
+          {!canMerge && <p className="px-2 py-1 text-xs text-muted-foreground">{readiness.label} {readiness.detail}</p>}
+          {(["squash","merge","rebase"] as const).map(method => <DropdownMenuItem key={method}
+            disabled={!canMerge} onSelect={() => setConfirm(method)}>
+            <div>{METHOD_LABEL[method]}<p className="text-xs text-muted-foreground">{METHOD_DETAIL[method]}</p></div>
+          </DropdownMenuItem>)}
+        </DropdownMenuContent>
+      </DropdownMenu>}
+      <DropdownMenu>
+        <DropdownMenuTrigger aria-label="Pull request options"><Ellipsis/></DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="pull-menu min-w-52 max-w-80">
+          <DropdownMenuItem onSelect={() => void openUrl(pr.url)}><ExternalLink/>Open in GitHub</DropdownMenuItem>
+          <PullSub label="Copy" icon={<Copy/>}>
+            <DropdownMenuItem disabled><Link/>Copy link to guide · Unavailable</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void copy(pr.url)}><Link/>Copy GitHub link</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void copy(pr.headRefName)}><GitBranch/>Copy branch name</DropdownMenuItem>
+          </PullSub>
+          <PullSub label="Threads" icon={<MessageSquare/>}>
+            {thread && workspace?.items.filter(t => t.sessionId === thread.sessionId ||
+              t.projectPath === thread.projectPath && sessionBranch(t) === pr.headRefName).map(t =>
+              <DropdownMenuItem className="max-w-64" key={t.sessionId} onSelect={() => open(t.sessionId)}>
+                <MessageSquare/><span className="truncate">{t.title || t.branch}</span>
+              </DropdownMenuItem>)}
+            <DropdownMenuSeparator/>
+            <DropdownMenuItem onSelect={() => newThread(pr)}><Plus/>New thread with PR</DropdownMenuItem>
+          </PullSub>
+          {pr.state !== "MERGED" && <DropdownMenuSeparator/>}
+          {pr.state === "OPEN" && <>
+            {statusItems}
+            <DropdownMenuItem disabled={!canMerge || busy} onSelect={() => setConfirm("squash")}><GitMerge/>Merge pull request</DropdownMenuItem>
+            <DropdownMenuItem variant="destructive" disabled={busy || !editable} onSelect={() => setConfirm("close")}><X/>Close pull request</DropdownMenuItem>
+          </>}
+          {pr.state === "CLOSED" && <DropdownMenuItem disabled={busy} onSelect={() => void act(pr.number, {kind:"reopen"})}>
+            <GitPullRequest/>Reopen pull request
+          </DropdownMenuItem>}
+          {prs.length > 1 && <>
+            <DropdownMenuSeparator/><DropdownMenuLabel>On this branch</DropdownMenuLabel>
+            {prs.map(p => <DropdownMenuItem key={p.url} onSelect={() => select(p.number)}>
+              <PrStateIcon pr={p}/>#{p.number}<span className="truncate">{p.title}</span>{p === pr && <Check className="ml-auto"/>}
+            </DropdownMenuItem>)}
+          </>}
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
-  );
+    {confirm && <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-ui">
+      <span className="mr-auto wrap-anywhere">{confirm === "close" ? "Close #" + pr.number : METHOD_LABEL[confirm] + " #" + pr.number + " into " + pr.baseRefName}?</span>
+      <Button variant="ghost" size="sm" onClick={() => setConfirm(null)}>Cancel</Button>
+      <Button size="sm" disabled={busy || (confirm === "close" ? !editable : !canMerge)}
+        variant={confirm === "close" ? "destructive" : "default"}
+        onClick={() => {
+          setConfirm(null);
+          if (confirm === "close") void change("close");
+          else void act(pr.number, {kind: "merge", method: confirm});
+        }}>{confirm === "close" ? "Confirm close" : "Confirm merge"}</Button>
+    </div>}
+    {failure && <p role="alert" className="px-3 py-1 text-destructive">{failure}</p>}
+    {(copied || failed) && <span role="status" className="absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full border bg-popover px-3 py-1 shadow">{failed ? "Copy failed" : "Copied"}</span>}
+  </>;
+
+  return <section className="pull-panel relative" data-view={view}>
+    {view === "Overview" && toolbar(null)}
+    {view !== "Overview" && <PullDiff {...controls} displays={displays} guide={view === "Guide"} info={info} heading={heading} toolbar={toolbar} copy={copy}/>}
+    <div ref={scroll} className="pull-scroll scrollbar-overlay" hidden={view !== "Overview"}>
+      <PullOverview pr={pr} info={info} copy={copy} onDiff={() => switchTo("Diff")} status={status}
+        onChecks={() => {
+          if (!checks.current) return;
+          checks.current.open = true;
+          checks.current.scrollIntoView({block: "center"});
+        }}>
+        <PullFields {...controls} options={options}/>
+      </PullOverview>
+      {pr.state !== "OPEN" && pr.headRefExists && !pr.isCrossRepository && <BranchCleanup pr={pr} acting={busy} act={act}/>}
+      {!!pr.checks.length && <details open className="pull-section" ref={checks}>
+        <summary>Checks <ChevronDown/><span className="ml-auto">{checkLabel(pr)}</span></summary>
+        {pr.checks.map((check,i) => <CheckRow key={check.name + i} check={check}/>)}
+      </details>}
+      <div ref={review}><PullReview pr={pr}/></div>
+      <PullActivity pr={pr} info={info} filter={filter} setFilter={setFilter} render={comment => <CommentCard comment={comment}/>}/>
+      <PullComment {...controls} dictation={dictation} sent={() => {
+        if (filter === "Agents & bots") setFilter("Comments");
+        requestAnimationFrame(() => scroll.current?.scrollTo(0,scroll.current.scrollHeight));
+      }}/>
+    </div>
+  </section>;
 }
-
-
-/// GitHub's green, on both halves of the split button.
-///
-/// The primary fill is a near-white on this palette, which made the least
-/// reversible control on the pane also the brightest thing on it. Green is what
-/// the same button is on GitHub, so it is recognisable before it is read.
-const MERGE_FILL =
-  "bg-accent-merge text-accent-merge-foreground hover:bg-accent-merge-hover shadow-none";
 
 /// Kept clickable-looking while a write is in flight.
 ///
@@ -563,194 +535,6 @@ const METHOD_DETAIL: Record<MergeMethod, string> = {
   rebase: "Each commit is replayed onto the base. Linear history, new SHAs.",
 };
 
-/// Whether it can land, where it lands, and the button that lands it — one row.
-///
-/// The three were three stacked lines and did not need to be: the verdict is
-/// two words, the base is two more, and the button belongs beside the verdict
-/// it depends on rather than under it. `detail` is the one part that still
-/// wraps to its own line, because it is a sentence and only appears when
-/// something is wrong.
-function Readiness({
-  pr,
-  acting,
-  act,
-}: {
-  pr: PullRequest;
-  acting: boolean;
-  act: (number: number, action: PrAction) => Promise<void>;
-}) {
-  const [method, setMethod] = useState<MergeMethod>("squash");
-  const [confirming, setConfirming] = useState(false);
-
-  const readiness = mergeReadiness(pr);
-  const ready = readiness.tone === "ready";
-
-  return (
-    <section className="px-3">
-      <div className="flex min-h-7 items-center gap-2">
-        <p className={cn("shrink-0 text-ui font-medium", TONE_TEXT[readiness.tone])}>
-          {readiness.label}
-        </p>
-
-        {/* The base only. The head is this session's own branch, named in the
-            window header two inches away, so repeating it spends space saying
-            what the reader already knows — where the work is *going* is the
-            half that isn't on screen anywhere else, and the half that tells two
-            PRs from one branch apart. */}
-        {pr.state === "OPEN" && (
-          <p className="min-w-0 truncate text-ui text-muted-foreground">
-            <span className="text-muted-foreground/50">into</span> {pr.baseRefName}
-          </p>
-        )}
-
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
-          {pr.state === "CLOSED" && (
-            <Button
-              variant="outline"
-              size="sm"
-              className={BUSY}
-              disabled={acting}
-              onClick={() => void act(pr.number, { kind: "reopen" })}
-            >
-              {acting && <Spinner />}
-              {acting ? busyLabel("reopen") : "Reopen"}
-            </Button>
-          )}
-
-          {pr.state === "OPEN" &&
-            (pr.isDraft ? (
-              <Button
-                variant="outline"
-                size="sm"
-                className={BUSY}
-                disabled={acting}
-                onClick={() => void act(pr.number, { kind: "ready" })}
-              >
-                {acting && <Spinner />}
-                {acting ? busyLabel("ready") : "Ready for review"}
-              </Button>
-            ) : confirming ? (
-              <>
-                <Button variant="ghost" size="sm" onClick={() => setConfirming(false)}>
-                  Cancel
-                </Button>
-                <Button
-                  size="sm"
-                  className={cn(MERGE_FILL, "shadow-(--shadow-button)")}
-                  disabled={acting}
-                  onClick={() => {
-                    setConfirming(false);
-                    void act(pr.number, { kind: "merge", method });
-                  }}
-                >
-                  Confirm {METHOD_LABEL[method].toLowerCase()}
-                </Button>
-              </>
-            ) : (
-              // One green rectangle with a seam, not two buttons pushed
-              // together: the shadow and the radius belong to the pair, so they
-              // sit here and each half drops its own. The seam is an inset
-              // shadow on the right half — a border would be a line of a third
-              // colour across a single fill.
-              <div
-                className={cn(
-                  "flex items-center rounded-full shadow-(--shadow-button)",
-                  // The not-ready dim, which is about the PR rather than about
-                  // a write in flight — those two must not stack, or a merge
-                  // started from a not-ready PR fades twice.
-                  !ready && !acting && "opacity-60",
-                )}
-              >
-                {/* Not `disabled`: a disabled button explains nothing and can't
-                    be hovered for the reason. It stays clickable at reduced
-                    strength and the verdict beside it is the answer — the same
-                    bargain the update row's install button makes.
-
-                    No icon. The label already says "merge", and the glyph was
-                    the widest thing in a button that only ever names one of
-                    three near-identical actions. */}
-                <Button
-                  size="sm"
-                  className={cn(MERGE_FILL, BUSY, "rounded-l-full rounded-r-none")}
-                  disabled={acting}
-                  title={ready ? undefined : "This pull request is not ready to merge"}
-                  onClick={() => setConfirming(true)}
-                >
-                  {acting && <Spinner />}
-                  {acting ? busyLabel("merge") : METHOD_LABEL[method]}
-                </Button>
-
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      size="sm"
-                      className={cn(
-                        MERGE_FILL,
-                        BUSY,
-                        "rounded-r-full rounded-l-none px-1.5 shadow-(--accent-merge-seam)",
-                      )}
-                      disabled={acting}
-                      aria-label="Merge method"
-                    >
-                      <ChevronDown />
-                    </Button>
-                  </DropdownMenuTrigger>
-
-                  {/* Ends flush with the button, which sits at the pane's right
-                      edge — aligned to its start the menu would open off the
-                      window. Wide enough for the descriptions to sit on one or
-                      two lines: at the menu's default width each was five
-                      lines, and the menu was taller than the panel. */}
-                  <DropdownMenuContent align="end" className="w-80">
-                    {(["squash", "merge", "rebase"] as const).map((value) => (
-                      <DropdownMenuItem
-                        key={value}
-                        onSelect={() => setMethod(value)}
-                        className="flex-col items-start gap-0"
-                      >
-                        <span className="flex w-full items-center">
-                          {METHOD_LABEL[value]}
-                          {method === value && <Check className="ml-auto size-3.5" />}
-                        </span>
-                        <span className="text-ui text-muted-foreground">
-                          {METHOD_DETAIL[value]}
-                        </span>
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-            ))}
-        </div>
-      </div>
-
-      {readiness.detail && (
-        <p className="mt-0.5 text-ui text-muted-foreground">{readiness.detail}</p>
-      )}
-    </section>
-  );
-}
-
-function Section({
-  title,
-  count,
-  children,
-}: {
-  title: string;
-  count?: string | number;
-  children: React.ReactNode;
-}) {
-  return (
-    <section>
-      <h3 className="flex items-baseline gap-2 px-3 pb-1 text-ui text-sidebar-foreground">
-        {title}
-        {count !== undefined && <span className="text-muted-foreground">{count}</span>}
-      </h3>
-      {children}
-    </section>
-  );
-}
-
 const CHECK_ICON: Record<PrCheck["state"], { Icon: typeof Check; tone: string }> = {
   success: { Icon: Check, tone: "text-accent-add" },
   failure: { Icon: X, tone: "text-destructive" },
@@ -765,32 +549,16 @@ const CHECK_ICON: Record<PrCheck["state"], { Icon: typeof Check; tone: string }>
 function CheckRow({ check }: { check: PrCheck }) {
   const { Icon, tone } = CHECK_ICON[check.state];
 
-  // The whole row opens the log rather than a link inside it: a check is one
-  // fact and one destination, and a 12px target inside a row that does nothing
-  // is the harder thing to hit. No hover fill — a check row is a fact with a
-  // link on it, not a list item to pick from, and a band sweeping the pane on
-  // every pass of the cursor made a short static list feel like a menu.
-  return (
-    <button
-      type="button"
-      disabled={!check.url}
-      onClick={() => check.url && void openUrl(check.url)}
-      className={cn(
-        "flex w-full items-center gap-2 px-3 py-1 text-left text-ui",
-        check.url ? "cursor-pointer" : "cursor-default",
-      )}
-    >
-      {/* State first, in a column the eye can run down; the reporter's mark
-          second, where it reads as who is saying so. The state is why anyone
-          looks at this list, so it keeps the left edge. */}
-      <Icon className={cn("size-3.5 shrink-0", tone)} />
-      <Avatar src={check.avatar} name={check.name} />
-      <span className="truncate text-sidebar-foreground">{check.name}</span>
-      {check.workflow && (
-        <span className="shrink-0 truncate text-muted-foreground">{check.workflow}</span>
-      )}
-    </button>
-  );
+  return <details className="pull-check">
+    <summary><Icon className={tone}/><span className="min-w-0 truncate">{check.name}</span>
+      {check.url && <button className="ml-auto" aria-label={"Open log for " + check.name} onClick={e => {
+        e.preventDefault();
+        void openUrl(check.url!);
+      }}><ArrowUpRight/></button>}
+    </summary>
+    <span className="inline-flex items-center gap-1.5"><Avatar src={check.avatar} name={check.name}/>
+      {check.workflow && check.workflow + " · "}{check.state}</span>
+  </details>;
 }
 
 /// What a review's verdict is called, in the words GitHub uses. A plain comment
@@ -829,7 +597,7 @@ function CommentCard({ comment }: { comment: PrComment }) {
   const count = !open && replies.length > 0;
 
   return (
-    <article className="px-3">
+    <article className="mt-3 px-1">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -843,7 +611,7 @@ function CommentCard({ comment }: { comment: PrComment }) {
             !expandable && "invisible",
           )}
         />
-        <Avatar src={comment.avatar} name={comment.author} />
+        {/^carbon(?:-bot|\[bot\])?$/i.test(comment.author) ? <LogoOrb state="idle" size={13}/> : <Avatar src={comment.avatar} name={comment.author} />}
         <span className="shrink-0 text-sidebar-foreground">{comment.author}</span>
         {word && <span className={cn("shrink-0", tone)}>{word}</span>}
 
@@ -885,6 +653,7 @@ function CommentCard({ comment }: { comment: PrComment }) {
           {body && <Markdown className="text-ui">{body}</Markdown>}
 
           <Nest comments={replies} />
+          <button className="pull-blue w-fit" onClick={() => void openUrl(comment.url)}>View on GitHub <ExternalLink/></button>
         </div>
       )}
     </article>

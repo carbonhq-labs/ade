@@ -73,8 +73,10 @@
 html[data-mode="dark"] .atom-bubble { background: #202021; color: #ececed; }
 .atom-message.mine .atom-bubble { background: #3c5aff; color: white; }
 .atom-day + .atom-group .atom-bubble { max-width: min(380px, 100%); }
-.chat-turn:has(+ .chat-turn .atom-continuation) .atom-reply-avatar,
-.atom-continuation .atom-sender { display: none; }
+.chat-messages > [data-turn]:has(~ [data-turn] > .atom-turn > .atom-group) > .atom-turn > .atom-group,
+.atom-turn > .atom-group:has(~ .atom-group) {
+  & > :is(.atom-reply-avatar, .atom-sender) { display: none; }
+}
 .atom-continuation { margin-top: -8px; }
 .atom-bubble > :is(p, ul) + :is(p, ul) { margin-top: 7px; }
 .atom-bubble code { padding: 1px 4px; border-radius: 4px; background: #8883; font-size: .9em; }
@@ -120,6 +122,7 @@ html[data-mode="dark"] .atom-bubble { background: #202021; color: #ececed; }
 }
 .atom-bubble :is(.atom-thread-link, .atom-approval):hover { text-decoration: underline; }
 .atom-merge .atom-approval, .thread-question {
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 4px;

@@ -76,7 +76,7 @@ export function pickPrMark(prs: PrMark[]): PrMark | undefined {
   return best;
 }
 
-export type BranchMark = PrMark & { additional?: number };
+export type BranchMark = PrMark & { additional?: number; others?: PrMark[] };
 
 /// One repo's answer, narrowed to the one mark each branch draws.
 ///
@@ -95,7 +95,9 @@ export function marksByBranch(prs: PrMark[]): Map<string, BranchMark> {
   return new Map(
     [...byBranch].flatMap(([branch, list]) => {
       const pick = pickPrMark(list);
-      return pick ? [[branch, { ...pick, additional: list.length - 1 }] as const] : [];
+      if (!pick) return [];
+      const others = list.filter(pr => pr !== pick);
+      return [[branch, { ...pick, additional: others.length, others }] as const];
     }),
   );
 }

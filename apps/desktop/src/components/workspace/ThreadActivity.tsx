@@ -13,3 +13,14 @@ export function ThreadActivity({ sessionId, state = "working", label, size = 11,
   const motion = useMotion(current);
   return <ActivityDots state={current} {...{ motion, label, size, paused, speed }} />;
 }
+
+export function AtomProgress({ sessionId }: { sessionId: string }) {
+  const activity = useSessionDerived(sessionId, activityOf);
+  const stream = useStreamingKind(sessionId);
+  const state = stream === "thinking" ? "reasoning" : activity;
+  const label = state === "editing" ? "Editing" : stream === "tool" || state === "running" ? "Working" : "Thinking";
+  return <span className="atom-progress" role="status">
+    <span className="thread-shine">{label}</span>
+    <ThreadActivity state={label === "Thinking" ? "reasoning" : state}/>
+  </span>;
+}

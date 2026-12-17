@@ -134,6 +134,7 @@ function Demo() {
               // first check rather than anything about `gh`.
               branch={picked.id === "no_branch" ? null : "worktree-calm-sage-cedar"}
               cwd={CWD}
+              select={() => {}} newThread={() => {}}
               prs={picked.prs}
               error={picked.error}
               loading={picked.loading}

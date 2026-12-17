@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
-  Archive, Atom as AtomIcon, CornerDownLeft, FileText, GitPullRequest, Link2, MessageSquare,
+  House, PanelsTopLeft, PenTool, CircleDot, Archive, Atom as AtomIcon, CornerDownLeft, FileText, GitPullRequest, Link2, MessageSquare,
   MessageSquareDot, MessagesSquare, Pin, PinOff, RotateCw, SquarePen, Zap,
 } from "lucide-react";
 import type { PreviewSearchProps } from "@/components/WorkspacePreview";
@@ -10,6 +10,7 @@ import { NameDialog } from "@/components/sidebar/ThreadHeader";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { referenceHref } from "@/lib/board/context";
 import { basename, relativeTime } from "@/lib/format";
+import { useFileSearch } from "@/hooks/useFileSearch";
 import { invoke } from "@/lib/transport";
 import type { SessionIndexItem } from "@/types/events";
 import { WorkspaceLogo } from "./ThreadHero";
@@ -30,6 +31,7 @@ type Command = {
 type Props = PreviewSearchProps & {
   code: (thread: SessionIndexItem) => string | null;
   managed: (atomSessionId: string) => SessionIndexItem[];
+  indexedProject?: string | null;
   files: (item: SessionIndexItem) => string[];
   choosePull?: (id: string, number: number) => void;
   pulls: (item: SessionIndexItem) => { number: number; title: string }[];
@@ -46,6 +48,11 @@ export function ThreadSearch(props: Props) {
   const tabs = useRef<HTMLDivElement>(null);
   const settings = useVisibleSettingsTabs();
   const current = threads.find(item => item.sessionId === selected);
+  const fileOwner = current ?? threads.find(t => !t.archived && t.projectPath === props.indexedProject)
+    ?? threads.find(t => !t.archived);
+  const searchFiles = props.indexedProject !== undefined && fileOwner && !fileOwner.archived &&
+    (category === "Files" || (category === "All" && query.trim().length > 0));
+  const matches = useFileSearch(searchFiles ? fileOwner.cwd : null, searchFiles ? query.trim() : null);
   const items: Command[] = atoms.map(atom => ({
     group: "Atoms", label: atom.name, detail: relativeTime(atom.created), keywords: atom.role,
     icon: <AtomAvatar look={atom.look} presence="idle" size={16} />,
@@ -92,7 +99,10 @@ export function ThreadSearch(props: Props) {
       if (seen.has(ref)) continue;
       seen.add(ref);
       items.push({ group: "Pull requests", label: ref + "  " + pr.title, icon: <GitPullRequest />,
-        keywords: "pr " + thread.branch, run: () => { props.choosePull?.(thread.sessionId, pr.number); onOpen(thread.sessionId, "pr"); } });
+        keywords: "pr " + thread.branch, run: () => {
+          props.choosePull?.(thread.sessionId, pr.number);
+          onOpen(thread.sessionId, props.choosePull ? "pr" : { pull: pr.number });
+        } });
     }
   }
   items.push({ group: "Automations", label: "Manage automations", icon: <Zap />, run: () => props.onAutomations() });
@@ -102,7 +112,8 @@ export function ThreadSearch(props: Props) {
       keywords: item.title, icon: <Zap />, run: () => props.onAutomations(item.sessionId) });
   }
   for (const item of recent) {
-    for (const path of props.files(item)) {
+    const paths = searchFiles && item === fileOwner ? [...props.files(item), ...matches.map(m => m.path)] : props.files(item);
+    for (const path of paths) {
       const file = item.cwd + "/" + path;
       if (seen.has(file)) continue;
       seen.add(file);
@@ -115,6 +126,14 @@ export function ThreadSearch(props: Props) {
     { group: "Actions", label: "New Atom", icon: <AtomIcon />, run: () => props.onAtom(null) },
     { group: "Actions", label: "Open Board", icon: <MessagesSquare />, run: props.onBoard },
   );
+  if (props.pages) {
+    items.push(
+      { group: "Actions", label: "Open Home", icon: <House />, run: props.pages.home },
+      { group: "Actions", label: "Open Design", icon: <PenTool />, run: props.pages.design },
+      { group: "Actions", label: "Open Issues", icon: <CircleDot />, run: props.pages.issues },
+    );
+    if (props.pages.spaces) items.push({ group: "Actions", label: "Open Spaces", icon: <PanelsTopLeft />, run: props.pages.spaces });
+  }
   for (const { id, label, Icon, rows } of settings) {
     items.push({ group: "Settings", label: id === "workspace" ? "Workspace" : label, icon: <Icon />,
       keywords: id === "workspace" ? "avatar logo name" : rows.join(" "), run: () => props.onSettings(id) });

@@ -1,5 +1,5 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type KeyboardEvent } from "react";
-import { ArrowDown, Check, ChevronRight, ChevronUp, CornerDownLeft, GitPullRequest, Square, X } from "lucide-react";
+import { ArrowDown, Check, ChevronUp, CornerDownLeft, GitPullRequest, Square, X } from "lucide-react";
 import { Popover } from "radix-ui";
 import { PreviewNavigation, type PreviewThreadActionsProps } from "@/components/WorkspacePreview";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -11,6 +11,7 @@ import { mergeAnswer, type Details, type MergeDecision, type PullPreview } from 
 import type { ThreadMessageProps } from "./ThreadMessage";
 import type { Team } from "./threadTeam";
 import { decisionTurnKey } from "./threadChats";
+import { DecisionButton } from "@/components/workspace/Decisions";
 import { ThreadActivity } from "@/components/workspace/ThreadActivity";
 
 const answers = new Map<string, (text: string) => boolean>();
@@ -30,10 +31,10 @@ function useDecision(team: Team, pulls: PullPreview, sessionId: string) {
 export function DecisionTrigger({ sessionId, turnKey, className, children }: {
   sessionId: string; turnKey: string; className: string; children: string;
 }) {
-  return <button type="button" className={className} aria-haspopup="dialog"
+  return <DecisionButton className={className} aria-haspopup="dialog"
     onClick={event => openDecision.emit({ sessionId, turnKey, trigger: event.currentTarget })}>
-    {children}<ChevronRight size={12} />
-  </button>;
+    {children}
+  </DecisionButton>;
 }
 
 export function InlineDecision({ team, pulls, sessionId, turnKey }: {

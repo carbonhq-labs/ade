@@ -12,8 +12,9 @@ export function IconButton({ label, children, onClick }: { label: string; childr
   </TooltipTrigger><TooltipContent>{label}</TooltipContent></Tooltip>;
 }
 
-export function Pick<T extends string>({ label, options, selected, onPick, children, compact, end }: {
+export function Pick<T extends string>({ label, options, selected, onPick, renderIcon, children, compact, end }: {
   label: string; options: readonly T[]; selected?: string; onPick: (value: T) => void;
+  renderIcon?: (value: T) => ReactNode;
   children?: ReactNode; compact?: boolean; end?: boolean;
 }) {
   return <DropdownMenu>
@@ -25,7 +26,7 @@ export function Pick<T extends string>({ label, options, selected, onPick, child
     <DropdownMenuContent align={end ? "end" : "start"} className="workspace-menu min-w-44">
       <DropdownMenuLabel className="text-xs text-muted-foreground">{label}</DropdownMenuLabel>
       {options.map(option => <DropdownMenuItem key={option} onSelect={() => onPick(option)}>
-        {option}{option === selected && <Check className="ml-auto" />}
+        {renderIcon && <span aria-hidden>{renderIcon(option)}</span>}{option}{option === selected && <Check className="ml-auto" />}
       </DropdownMenuItem>)}
     </DropdownMenuContent>
   </DropdownMenu>;

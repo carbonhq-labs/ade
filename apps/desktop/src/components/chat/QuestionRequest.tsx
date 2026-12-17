@@ -1,3 +1,4 @@
+import { Questionnaire as Primitive } from "@shadcn/react/questionnaire";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -15,6 +16,7 @@ import {
   QuestionnaireSubmit,
   QuestionnaireTitle,
 } from "@/components/ui/questionnaire";
+import { useQuestionComposer } from "@/hooks/useQuestionComposer";
 import { questionDrafts, type QuestionDraft } from "@/lib/questionDrafts";
 import type { Question } from "@/types/events";
 
@@ -26,6 +28,7 @@ import type { Question } from "@/types/events";
 /// tells the agent it was ignored.
 export default function QuestionRequest({
   requestId,
+  composerId,
   questions,
   onAnswer,
   autoFocus = true,
@@ -34,6 +37,7 @@ export default function QuestionRequest({
   /// What the half-filled form is saved under, so a session switch that
   /// unmounts the card does not take the reader's picks with it.
   requestId: string;
+  composerId?: string;
   questions: Question[];
   /// Keyed by each question's verbatim text, because that is the key the
   /// harness matches on. A question the user skipped is absent rather than
@@ -50,24 +54,67 @@ export default function QuestionRequest({
   // a second submit during the round trip has nothing to answer.
   const [own, setSent] = useState(false);
   const sent = own || answered;
+  const submitting = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
+  const [draft, setDraft] = useState<QuestionDraft>(() =>
+    questionDrafts.get(requestId) ?? { picked: {}, text: {} }
+  );
+  const index = Math.max(0, questions.findIndex(q => q.question === draft.item));
+  const active = questions[index];
+  const message = draft.text[active?.question] ?? "";
 
-  // Read once: after mount the form owns its state and the store only follows.
-  const [saved] = useState(() => questionDrafts.get(requestId));
-  // The box is controlled where the choices are not: a textarea's
-  // `defaultValue` is its text node, which React rewrites on every render, and
-  // the questionnaire re-renders on any DOM mutation — so the two loop forever.
-  const [text, setText] = useState(() => saved?.text ?? {});
+  function update(next: QuestionDraft) {
+    if (sent || submitting.current) return;
+    questionDrafts.set(requestId, next);
+    setDraft(next);
+  }
 
-  // Deferred a tick because the primitive settles a pick in its own state —
-  // typing into the box unchecks a single-select's choice on the next commit —
-  // so the DOM read straight off the event is a step behind.
-  const persist = () => {
-    setTimeout(() => {
-      const form = formRef.current;
-      if (form) questionDrafts.set(requestId, readDraft(form, questions));
+  function edit(question: Question, value: string) {
+    const name = question.question;
+    update({
+      ...draft,
+      text: { ...draft.text, [name]: value },
+      picked: question.multiSelect || !value.trim() ? draft.picked : { ...draft.picked, [name]: [] },
     });
-  };
+  }
+
+  function pick(question: Question, label: string, checked: boolean) {
+    const name = question.question;
+    const others = question.multiSelect ? (draft.picked[name] ?? []).filter(v => v !== label) : [];
+    update({
+      ...draft,
+      picked: { ...draft.picked, [name]: checked ? [...others, label] : others },
+      text: question.multiSelect ? draft.text : { ...draft.text, [name]: "" },
+    });
+  }
+
+  async function send(value: QuestionDraft) {
+    if (sent || submitting.current) return;
+    submitting.current = true;
+    setSent(true);
+    const delivered = await onAnswer(collectAnswers(value, questions));
+    if (delivered === false) {
+      submitting.current = false;
+      setSent(false);
+    }
+  }
+
+  function advance(value: QuestionDraft) {
+    const next = questions[index + 1];
+    if (next) update({ ...value, item: next.question });
+    else {
+      if (value !== draft) update(value);
+      void send(value);
+    }
+  }
+
+  useQuestionComposer(active?.freeText && !sent ? composerId : undefined, {
+    key: requestId + "/" + index,
+    message,
+    focus: autoFocus && !active?.options.length,
+    setMessage: value => edit(active, value),
+    submit: () => { if (message.trim()) advance(draft); },
+  });
 
   // Nothing is required. Skipping is a real answer here — the harness honours a
   // partial set and only reports "did not answer" for an empty one — and
@@ -85,31 +132,11 @@ export default function QuestionRequest({
     [questions],
   );
 
-  // The questionnaire listens on its own form rather than on the window, so
-  // nothing is typeable until focus is inside it. Landing on the first choice
-  // rather than the form arms every key at once: a number picks, arrows move,
-  // and Enter confirms — that last one only fires when the event target is a
-  // choice, so focusing the form itself would leave Enter dead.
-  //
-  // Taking focus is defensible here and nowhere else in the app: the agent is
-  // blocked until this is answered, so it is the one thing on screen the reader
-  // has to deal with. Once per mount — a re-render must not yank the caret back
-  // out of the free-text box.
-  //
-  // The free-text box is the fallback, and it is not a nicety: pi's `input` and
-  // `editor` dialogs carry no choices at all, so a choice-only query found
-  // nothing and left focus in the composer. Typing then edited a prompt while
-  // the agent sat blocked behind the card, and Enter sent it.
-  //
-  // Only for the transcript that has the focus: in a split view every pane
-  // draws its own cards, and one in a pane the composer is not serving would
-  // pull the caret out of the reader's typing.
-  // Once, on the first render where it may: a card mounted in an unfocused
-  // pane takes the caret when that pane is focused, and never again after.
-  const tookFocus = useRef(false);
+  // Focus a choice for the number shortcuts, or the editor for a text-only question.
+  const tookFocus = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!autoFocus || tookFocus.current) return;
-    tookFocus.current = true;
+    if (!autoFocus || !active || tookFocus.current === active.question) return;
+    tookFocus.current = active.question;
     // The active item alone: a restored card can open on a later question, and
     // the hidden ones are inert.
     const form = formRef.current?.querySelector("[data-slot=questionnaire-item][data-active]");
@@ -119,14 +146,14 @@ export default function QuestionRequest({
       ) ?? form?.querySelector<HTMLTextAreaElement>("[data-slot=questionnaire-input]");
 
     target?.focus();
-  }, [autoFocus]);
+  }, [autoFocus, active]);
 
   return (
     // Narrower than the transcript it sits in. Options are a few words each, so
     // a full-width row leaves most of itself empty and puts the click target a
     // long way from the text naming it. No card chrome: the choices carry their
     // own borders, and a box around boxes reads as a third surface.
-    <div className="max-w-md">
+    <div className="question-request max-w-md">
       <Questionnaire
         ref={formRef}
         className="gap-3"
@@ -134,27 +161,25 @@ export default function QuestionRequest({
         // badge invites reading it as that word's initial when it isn't.
         shortcuts="numbers"
         items={items}
-        defaultItem={saved?.item}
-        onItemChange={persist}
-        onChange={persist}
-        onSubmit={async (event) => {
+        item={active?.question}
+        onItemChange={item => update({ ...draft, item })}
+        onSubmit={event => {
           event.preventDefault();
-          if (sent) return;
-          setSent(true);
-          const delivered = await onAnswer(collectAnswers(new FormData(event.currentTarget), questions));
-          if (delivered === false) setSent(false);
+          void send(draft);
         }}
       >
         {/* One question needs no "1 of 1". */}
         {questions.length > 1 && <QuestionnaireProgress />}
 
-        {questions.map((question) => (
+        {questions.map((question, position) => (
           <QuestionnaireItem
             // The harness guarantees question texts are unique within a call,
             // which is what lets the text serve as the form field name — and
             // keying the answer map by it needs no second mapping to drift.
             key={question.question}
             name={question.question}
+            // Skipped steps have no form value to validate when the card reopens.
+            disabled={position < index && !draft.picked[question.question]?.length && !draft.text[question.question]?.trim()}
             multiple={question.multiSelect}
             className="gap-2"
           >
@@ -183,7 +208,9 @@ export default function QuestionRequest({
                 <QuestionnaireChoice
                   key={option.label}
                   value={option.label}
-                  defaultChecked={saved?.picked[question.question]?.includes(option.label)}
+                  checked={draft.picked[question.question]?.includes(option.label) ?? false}
+                  onChange={event => pick(question, option.label, event.target.checked)}
+                  disabled={sent}
                   className="min-h-0 py-2"
                 >
                   <span className="font-medium">{option.label}</span>
@@ -200,35 +227,18 @@ export default function QuestionRequest({
                 </QuestionnaireChoice>
               ))}
 
-              {/* Offered wherever the asker can take an answer that isn't on
-                  the list, which is every `AskUserQuestion`: the harness
-                  promises the user a box and tells the model not to add an
-                  "Other" option because of it, so dropping it there removes an
-                  answer the question was written to allow.
-
-                  pi's extension dialogs are the exception and the flag is
-                  theirs. A `select` resolves to one of the extension's own
-                  labels and a `confirm` to a boolean, so a typed sentence is
-                  not an answer either can be given — the extension would be
-                  handed a string it has no branch for. */}
-              {question.freeText && (
+              {/* Let the questionnaire validate a composer answer for Next and Enter. */}
+              {question.freeText && composerId && draft.text[question.question]?.trim() && (
+                <Primitive.Input hidden value={draft.text[question.question]} readOnly />
+              )}
+              {question.freeText && !composerId && (
                 <QuestionnaireInput
-                  // A typed answer is prose and can run to a sentence or two, so
-                  // the box grows down instead of scrolling one line sideways —
-                  // an answer the reader cannot see all of is one they cannot
-                  // check before sending. `field-sizing: content` does the
-                  // growing natively; the cap stops a pasted essay pushing Send
-                  // off the bottom of the transcript.
                   render={<textarea rows={1} />}
                   aria-label="Another answer"
-                  placeholder="Something else…"
-                  value={text[question.question] ?? ""}
-                  onChange={(event) =>
-                    setText((prev) => ({ ...prev, [question.question]: event.target.value }))
-                  }
-                  // `sm:min-h-10` as well as `min-h-10`: the component's own
-                  // base drops its touch-target floor to zero above `sm`, which
-                  // is every window this app runs in.
+                  placeholder="Type your answer…"
+                  disabled={sent}
+                  value={draft.text[question.question] ?? ""}
+                  onChange={event => edit(question, event.target.value)}
                   className="field-sizing-content h-auto max-h-40 min-h-10 resize-none py-2 sm:min-h-10"
                   onKeyDown={(event) => {
                     // Enter answers the card — the questionnaire's own handler
@@ -258,10 +268,19 @@ export default function QuestionRequest({
           {answered && !own && <span role="status" className="mr-auto text-ui text-muted-foreground">Answered</span>}
           {/* Pushes the rest right; with it hidden `justify-end` already has. */}
           <QuestionnairePrevious size="sm" disabled={sent} className="mr-auto min-h-0" />
-          <QuestionnaireSkip size="sm" disabled={sent} onClick={persist} className="min-h-0" />
+          <QuestionnaireSkip size="sm" disabled={sent} onClick={event => {
+            event.preventDefault();
+            const name = active.question;
+            const cleared = {
+              ...draft,
+              picked: { ...draft.picked, [name]: [] },
+              text: { ...draft.text, [name]: "" },
+            };
+            advance(cleared);
+          }} className="min-h-0" />
           <QuestionnaireNext size="sm" disabled={sent} className="min-h-0" />
           <QuestionnaireSubmit size="sm" disabled={sent} className="min-h-0">
-            Send
+            {composerId && message.trim() ? "Send answer" : "Send"}
           </QuestionnaireSubmit>
         </QuestionnaireActions>
       </Questionnaire>
@@ -269,51 +288,14 @@ export default function QuestionRequest({
   );
 }
 
-/// The form as the reader left it, for the card to reopen on.
-///
-/// A single-select's text is kept only while no choice is picked: the box is
-/// then the answer, and restoring both would hand the answer to whichever the
-/// questionnaire registers last.
-function readDraft(form: HTMLFormElement, questions: Question[]): QuestionDraft {
-  const draft: QuestionDraft = { picked: {}, text: {} };
-  const items = form.querySelectorAll("[data-slot=questionnaire-item]");
-
-  questions.forEach((question, index) => {
-    const item = items[index];
-    if (!item) return;
-    if (item.hasAttribute("data-active")) draft.item = question.question;
-
-    const picked = Array.from(
-      item.querySelectorAll<HTMLInputElement>("[data-slot=questionnaire-choice-input]:checked"),
-      (input) => input.value,
-    );
-    draft.picked[question.question] = picked;
-    const box = item.querySelector<HTMLTextAreaElement>("[data-slot=questionnaire-input]");
-    if (box?.value && (question.multiSelect || picked.length === 0)) {
-      draft.text[question.question] = box.value;
-    }
-  });
-
-  return draft;
-}
-
-/// Reads the form back in the questions' own order.
-///
-/// `getAll` because a multi-select item puts one entry per checked box on the
-/// form, while the harness wants a single comma-separated string — the same
-/// shape its own dialog sends. A question with nothing checked and nothing typed
-/// is left out entirely, which is what "skipped" means on the wire.
-function collectAnswers(data: FormData, questions: Question[]): Record<string, string> {
+// The harness expects multiple selections in option order, with skipped questions absent.
+function collectAnswers(draft: QuestionDraft, questions: Question[]): Record<string, string> {
   const answers: Record<string, string> = {};
-
-  for (const question of questions) {
-    const picked = data
-      .getAll(question.question)
-      .map(String)
-      .filter((value) => value.trim().length > 0);
-
-    if (picked.length > 0) answers[question.question] = picked.join(", ");
+  for (const { question, options, freeText } of questions) {
+    const values = options.map(option => option.label).filter(label => draft.picked[question]?.includes(label));
+    const text = freeText && draft.text[question]?.trim();
+    if (text) values.push(text);
+    if (values.length) answers[question] = values.join(", ");
   }
-
   return answers;
 }

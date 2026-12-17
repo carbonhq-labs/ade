@@ -236,7 +236,7 @@ export function useRecorder<T>({
     };
   }, [state]);
 
-  const start = useCallback(async () => {
+  const start = useCallback(async (targetOverride?: T) => {
     if (inFlight.current) return;
     inFlight.current = true;
     handlers.current.onMessage(null);
@@ -244,7 +244,7 @@ export function useRecorder<T>({
     // and the IPC below is a real gap — switching sessions inside it pinned the
     // session arrived at rather than the one spoken from, which is the exact bug
     // pinning exists to stop, just through a smaller window.
-    const spokenFrom = liveTarget.current;
+    const spokenFrom = targetOverride === undefined ? liveTarget.current : targetOverride;
 
     try {
       const refusal = await invoke<{ kind: string } | null>("start_transcription");

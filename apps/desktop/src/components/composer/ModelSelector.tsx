@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Sliders } from "lucide-react";
-import AgentIcon, { ProviderIcon } from "@/components/AgentIcon";
+import AgentIcon, { ModelIcon, ProviderIcon } from "@/components/AgentIcon";
 import ModelLibraryDialog from "@/components/composer/ModelLibraryDialog";
 import { useAgentAvailability } from "@/hooks/useAgentAvailability";
 import { useLocalStorage } from "@/hooks/useLocalStorage";
@@ -397,6 +397,13 @@ export default function ModelSelector({
   const effortLocked = lockedMidTurn(harness, "effort", busy);
   const fastLocked = lockedMidTurn(harness, "fast", busy);
 
+  const modelLabel = (model: Model) => (
+    <>
+      <span aria-hidden className="shrink-0"><ModelIcon harness={harness} provider={model.provider} server={server} /></span>
+      <span className="min-w-0 truncate">{model.label}</span>
+    </>
+  );
+
   const modelRow = (model: Model) =>
     model.efforts.length ? (
       // One row: hover opens the effort submenu (Radix's own behaviour), click
@@ -423,7 +430,7 @@ export default function ModelSelector({
               at all — a flex item's floor is its content otherwise — and the
               effort beside it keeps its width, being the shorter word and the
               one a reader is comparing down the column. */}
-          <span className="min-w-0 truncate">{model.label}</span>
+          {modelLabel(model)}
           {rowEffort(model) && (
             <span className="shrink-0 text-muted-foreground/60">
               {EFFORT_LABELS[rowEffort(model)!]}
@@ -463,10 +470,10 @@ export default function ModelSelector({
       // No submenu and no chevron for a model with no effort levels.
       <DropdownMenuItem
         key={model.id}
-        className="text-ui"
+        className="gap-1 text-ui"
         onSelect={() => onChange(model.id, null)}
       >
-        <span className="min-w-0 truncate">{model.label}</span>
+        {modelLabel(model)}
         {model.id === modelId && <Check className="ml-auto size-3.5 shrink-0" />}
       </DropdownMenuItem>
     );
@@ -675,8 +682,7 @@ export default function ModelSelector({
             A real switch and not a check: every other row here is a *pick* out
             of a set, where this is one thing on or off, and a tick that appears
             and disappears says that in half the space and none of the clarity.
-            No glyph either — the rows above carry none, and one here would make
-            this look like a model with a mark rather than a control. Drawn only
+            Drawn only
             where the harness *and* the model have one, so it is never a control
             that acks and changes nothing. */}
         {!switchingTo && offersFast(harness, selected) && (
@@ -724,9 +730,6 @@ export default function ModelSelector({
           </p>
         )}
 
-        {/* No rule above it. The row is already a different shape to the models
-            over it — muted, and the one thing in the menu carrying a glyph — so
-            a line there drew a box round the difference rather than making it. */}
         <DropdownMenuItem
           className="cursor-pointer gap-2 text-ui text-muted-foreground"
           disabled={isAcp(harness) || !!switchingTo}
@@ -748,6 +751,7 @@ export default function ModelSelector({
           if (!next) setOpen(true);
         }}
         models={models}
+        renderModelLabel={modelLabel}
         starred={starred}
         onStarredChange={setStarred}
         onRefresh={onRefreshModels}

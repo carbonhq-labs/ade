@@ -10,7 +10,7 @@ import { useStreamingBlock } from "@/hooks/useStreamingBlock";
 import { elapsedWords } from "@/lib/format";
 import { isToolGroup, rendersRow, turnStartedAt, type WorkItem } from "@/lib/transcript";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { ThreadActivity } from "@/components/workspace/ThreadActivity";
+import { ThreadWork } from "@/components/chat/ThreadWork";
 import "@/components/workspace/threads.css";
 
 const eventOf = (item: WorkItem) => isToolGroup(item) ? item.calls[0] : item;
@@ -63,29 +63,18 @@ function Activity({ item, results, renderItem, now, expanded }: WorkProps & { it
 function Work({ items, started, ended, results, renderItem }: WorkProps & {
   items: WorkItem[]; started: number; ended?: number;
 }) {
-  const { sessionId } = useChatSession();
-  const [open, setOpen] = useState(false);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (ended != null) return;
     const tick = setInterval(() => setNow(Date.now()), 250);
     return () => clearInterval(tick);
   }, [ended]);
-  const live = ended == null;
-  const visible = open ? items : live ? items.slice(-7) : [];
   const agents = items.reduce((n, i) => n + (isToolGroup(i) && i.agents ? i.calls.length : 0), 0);
   const first = items.length ? eventOf(items[0]).payload : null;
   const summary = agents ? (agents === 1 ? "Subagent finished, worked" : agents + " threads finished, worked")
     : items.length > 1 && first?.type === "tool_call_started" && !first.title ? items.length + " updates, worked" : "Worked";
-  return <section className="thread-work">
-    <button className="work-toggle" aria-expanded={open} disabled={!items.length} onClick={() => setOpen(!open)}>
-      <span className={live ? "thread-shine" : ""}>{live ? "Working" : summary} for {duration((ended ?? now) - started)}</span>
-      {live && <ThreadActivity sessionId={sessionId} />}
-    </button>
-    {visible.length > 0 && <div className={open ? "activity-history" : "activity-tail"}>
-      {visible.map(item => <Activity expanded={open} key={eventOf(item).id} {...{ item, results, renderItem, now }} />)}
-    </div>}
-  </section>;
+  return <ThreadWork items={items} start={started} end={ended} live={ended == null} summary={summary}
+    render={(item, expanded) => <Activity {...{ expanded, item, results, renderItem, now }} />} />;
 }
 
 function CloudResults() {

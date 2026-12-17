@@ -1,7 +1,9 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ConversationActions, decisionLabel, useQuestionComposer } from "./workspace/Decisions";
+import { ThreadPullSummary } from "./workspace/References";
+import { AtomProgress } from "./workspace/ThreadActivity";
+import { ConversationActions, DecisionButton, decisionLabel } from "./workspace/Decisions";
 import { readLocalStorage } from "@/hooks/useLocalStorage";
-import { ArrowDown, ChevronRight, MonitorSmartphone } from "lucide-react";
+import { ArrowDown, MonitorSmartphone } from "lucide-react";
 
 import { useWorkspacePreview } from "@/components/WorkspacePreview";
 import AssistantMessage from "@/components/chat/AssistantMessage";
@@ -13,9 +15,7 @@ import QueuedMessages from "@/components/chat/QueuedMessages";
 import QuestionRequest from "@/components/chat/QuestionRequest";
 import IssueReview from "@/components/chat/IssueReview";
 import SecretRequests from "@/components/chat/SecretRequests";
-import Reasoning from "@/components/chat/Reasoning";
-import WorkingIndicator, { OrbLine } from "@/components/chat/WorkingIndicator";
-import StreamingToolCall from "@/components/chat/StreamingToolCall";
+import { OrbLine } from "@/components/chat/WorkingIndicator";
 import TurnBlock, { TimeStamp } from "@/components/chat/TurnBlock";
 import { SentMessageEditorProvider } from "@/components/chat/SentMessageEditor";
 import { Button } from "@/components/ui/button";
@@ -34,7 +34,7 @@ import { useStreamingBlock, useStreamingKind, useStreamingSince } from "@/hooks/
 import { loadBoardPlan } from "@/lib/board/asks";
 import { planAsked, savePlans } from "@/lib/plan";
 import { toolArgument } from "@/lib/tools";
-import { buildTranscript, messageView, previewKey, transcriptStamps, turnStartedAt, type PendingAsk, type TranscriptView } from "@/lib/transcript";
+import { buildTranscript, messageView, previewKey, transcriptStamps, type PendingAsk, type TranscriptView } from "@/lib/transcript";
 import { useAskClaimed } from "@/lib/askClaims";
 import type { ChildAsk } from "@/lib/atomAsks";
 import { splitIssueProposal, useIssueReview } from "@/lib/issueDraft";
@@ -63,6 +63,8 @@ type ChatProps = {
   /// degrading a view.
   /// Resolves false after a real failure, which the card re-enables on.
   onRespondPermission: (sessionId: string, requestId: string, optionId: string) => void | Promise<boolean>;
+  onStop?: () => void;
+  canReply?: boolean;
   /// Stops one background task in this session, for the subagent card's Stop all.
   onStopTask?: (sessionId: string, taskId: string) => void;
   /// Answers an `AskUserQuestion`. Blocks the agent the same way, and an empty
@@ -75,8 +77,7 @@ type ChatProps = {
   /// Whether this session has a turn in flight, so the transcript can show the
   /// agent is still working.
   busy?: boolean;
-  /// The current blank-screen wait, or null when something is rendering. Decides
-  /// whether the working indicator shows, and carries the token count it draws.
+  /// A model wait can carry a token estimate even without a text delta.
   working?: Working | null;
   /// Outstanding async subagents. Rendered after the turns rather than inside
   /// one: the tasks outlive the turn that spawned them, so no single block owns
@@ -183,6 +184,7 @@ function useLingeringCards(pending: PendingAsk[]): PendingAsk[] {
 /// One open ask drawn as its card: the question form or the permission card,
 /// greyed once any copy of it is answered.
 function AskCard({
+  composerId,
   sessionId,
   ask,
   autoFocus,
@@ -190,6 +192,7 @@ function AskCard({
   onAnswerQuestions,
   onViewPlan,
 }: {
+  composerId?: string;
   sessionId: string;
   ask: PendingAsk;
   autoFocus: boolean;
@@ -201,6 +204,7 @@ function AskCard({
   if (ask.type === "questions_asked") {
     return (
       <QuestionRequest
+        composerId={composerId}
         requestId={ask.requestId}
         questions={ask.questions}
         onAnswer={(answers) => onAnswerQuestions(sessionId, ask.requestId, answers)}
@@ -233,11 +237,13 @@ function AskCard({
 /// the task's own Plan tab. No focus taken — the caret belongs to the Atom's
 /// composer, and the question is the task's.
 function ChildAskCard({
+  composerId,
   child,
   onOpenSession,
   onRespondPermission,
   onAnswerQuestions,
 }: {
+  composerId?: string;
   child: ChildAsk;
   onOpenSession: (sessionId: string) => void;
   onRespondPermission: ChatProps["onRespondPermission"];
@@ -258,6 +264,7 @@ function ChildAskCard({
         </button>
       </p>
       <AskCard
+        composerId={composerId}
         sessionId={child.sessionId}
         ask={child.ask}
         autoFocus={false}
@@ -324,6 +331,8 @@ function ChatImpl({
   onOpenPlan,
   onRespondPermission,
   onAnswerQuestions,
+  onStop,
+  canReply: hasComposer,
   onStopTask,
   busy = false,
   working = null,
@@ -401,10 +410,12 @@ function ChatImpl({
   ].map(request => ({ ...request, key: request.owner + "/" + request.ask.requestId }));
   const currentRequest = requests.find(r => r.key === expanded);
   const answer = currentRequest?.child?.ask ?? pendingAsks.find(ask => ask.requestId === currentRequest?.ask.requestId);
+  const floatingQuestion = !!preview && !preview.demo && active && currentRequest?.ask.type === "questions_asked";
   const decision = useRef<HTMLDivElement>(null);
-  useQuestionComposer(active ? session?.sessionId ?? null : null, answer, onAnswerQuestions, currentRequest?.owner);
   const reveal = (key: string) => {
     setExpanded(key);
+    const request = requests.find(r => r.key === key);
+    if (active && preview && !preview.demo && request?.ask.type === "questions_asked") return;
     requestAnimationFrame(() => decision.current?.scrollIntoView({ block: "nearest" }));
   };
   const reviewState = useIssueReview(session?.sessionId ?? null, active);
@@ -465,83 +476,11 @@ function ChatImpl({
   // re-renders when a block opens or retires rather than per token.
   const streamingKind = useStreamingKind(session?.sessionId ?? null);
 
-  // The turn the indicator belongs to, or null when nothing is waiting on
-  // output.
-  //
-  // An *open* trailing turn is the whole test. Not "has a prompt": a run
-  // routinely closes a turn and opens another with no `user_message` between
-  // them, and that continuation turn is exactly when the indicator is wanted.
-  // Requiring a prompt lost it for the rest of the session. The window between
-  // the user hitting send and the backend echoing their message back is covered
-  // by the same check from the other side — until the echo lands the previous
-  // turn is still closed, so there is no open turn to attach to.
-  //
-  // Whether the turn is waiting comes from `working` — the harness says so
-  // directly, announcing a model request within 30ms of every tool result and
-  // again at the top of each turn. The old rule was "this turn has drawn no row
-  // yet", which could only ever describe the *first* wait in a turn: after that
-  // a row existed, so every later gap went unmarked. An agentic turn is mostly
-  // later gaps, and a thinking block draws nothing for its whole duration.
   const lastTurn = turns.at(-1);
-  //
-  // A compaction suppresses it outright. The turn is genuinely open and drawing
-  // nothing, so every test above passes — but the agent is not thinking, it is
-  // waiting on the compaction, and the compacting line already says so.
-  //
-  // A retry suppresses it for exactly that reason, and it matters more here:
-  // attempts run to 10, so this is the longest blank stretch a turn has, and it
-  // is the one the reader most needs a real explanation of rather than a word
-  // picked at random.
-  //
-  // An open request — for consent or for an answer — suppresses it for the same
-  // reason a compaction does, and now more strongly: the card renders outside
-  // the turn, so the turn genuinely draws nothing and every other test passes —
-  // but the agent is not thinking, it is waiting on the reader, who is looking
-  // at the card.
-  //
-  // Gated on what is drawn, not on what is pending, so the indicator can't slip
-  // into a lingering card's window and undo the quiet it buys.
-  // On fx the orb rides *beside* the preview instead of standing in for it.
-  // Nothing closes an fx block until the next update arrives, so a message that
-  // finished streaming sits there looking finished while the model works on in
-  // silence — the reader watches a complete sentence and a dead screen, then
-  // two tool calls land at once. Every other harness earns the suppression: its
-  // preview is still growing, or a tool block has opened with arguments
-  // streaming into it, so something on screen is moving. fx's is not, and there
-  // is no way to tell its stalled preview from its slow one.
-  const orbRidesPreview = session?.harness === "fx";
-
-  // A messages view draws a text block alone, so a tool or thinking block
-  // streaming is a wait like any other. And it waits on more than `working`
-  // says: that clears once a tool block opens, which a task's turn covers with
-  // the tool's own shimmering row, and here nothing would show the tool running.
   const messagesOnly = view === "messages";
-  const previewKind = messagesOnly && streamingKind !== "text" ? null : streamingKind;
-
-  const waitingTurn =
-    busy &&
-    (working || messagesOnly) &&
-    !compacting &&
-    !apiRetry &&
-    cards.length === 0 &&
-    lastTurn &&
-    !lastTurn.completed &&
-    (!previewKind || orbRidesPreview)
-      ? lastTurn
-      : null;
-
-  // Which turn hosts the preview. It has to render inside the same stack the
-  // committed `assistant_text` will land in, or the two sit at different gaps
-  // (the between-turn gap is wider than the within-turn one) and the text
-  // jumps by the difference on the swap.
-  //
-  // Always the open trailing turn while anything is streaming. `turn_completed`
-  // maps from `result`, which fires once per run rather than per message, so a
-  // turn stays open across every `message_start` in it — and after a `result`
-  // the next thing is a `user_message`, which opens the next turn before any
-  // delta arrives. So this is non-null whenever a text preview is.
-  const streamingTurn =
-    previewKind && lastTurn && !lastTurn.completed ? lastTurn : null;
+  const openTurn = lastTurn && !lastTurn.completed ? lastTurn : null;
+  const streamingTurn = streamingKind === "text" ? openTurn : null;
+  const waitingTurn = busy && !compacting && !apiRetry && !cards.length && !streamingTurn ? openTurn : null;
 
   // A new session resets the pin, or the previous session's scroll position
   // would decide whether this one follows. Must run before the pin effect below,
@@ -599,9 +538,18 @@ function ChatImpl({
   // A reply still streaming is placed too, timed from when it opened.
   // Re-renders at midnight or on a zone change, when every label may move.
   useToday();
-  const streamingSince = useStreamingSince(messagesOnly ? (session?.sessionId ?? null) : null);
+  const streamingSince = useStreamingSince(session?.sessionId ?? null);
+  let lastAnswerIndex = -1;
+  if (preview && !preview.demo && !messagesOnly) {
+    for (let i = shownTurns.length - 1; i >= 0; i--) {
+      if (shownTurns[i].completed && shownTurns[i].finalText) {
+        lastAnswerIndex = i;
+        break;
+      }
+    }
+  }
   const stampsByTurn = transcriptStamps(view, shownTurns, resultByCallId, new Date(), {
-    preview: streamingTurn && streamingSince ? { turn: streamingTurn.key, ts: streamingSince } : undefined,
+    preview: messagesOnly && streamingTurn && streamingSince ? { turn: streamingTurn.key, ts: streamingSince } : undefined,
   });
   const previewStamp = streamingTurn && stampsByTurn?.get(streamingTurn.key)?.get(previewKey(streamingTurn.key));
 
@@ -876,9 +824,10 @@ function ChatImpl({
   // through `Markdown`'s memo.
   const cwd = session?.cwd;
   const issueDrafting = !!reviewState.value || (!reviewState.loaded && !!proposal);
+  const canReply = active && !!hasComposer && !answer && !preview?.demo;
   const chatSession = useMemo(
-    () => ({ cwd: cwd ?? null, sessionId, issueDrafting }),
-    [cwd, sessionId, issueDrafting],
+    () => ({ cwd: cwd ?? null, sessionId, issueDrafting, canReply }),
+    [cwd, sessionId, issueDrafting, canReply],
   );
 
   // The shell hands these down as fresh arrows on every render, which would
@@ -897,6 +846,15 @@ function ChatImpl({
   // same nothing, but inside the arrangement it is about to fill — see
   // `shownSession` in App.
   if (!session) return null;
+
+  const composerId = floatingQuestion && hasComposer ? session.sessionId : undefined;
+  const card = currentRequest && (currentRequest.child ?
+    <ChildAskCard key={currentRequest.key} child={currentRequest.child} onOpenSession={openSession}
+      composerId={composerId}
+      onRespondPermission={onRespondPermission} onAnswerQuestions={onAnswerQuestions} /> :
+    <AskCard key={currentRequest.key} sessionId={currentRequest.owner} ask={currentRequest.ask}
+      autoFocus={active} composerId={composerId}
+      onRespondPermission={onRespondPermission} onAnswerQuestions={onAnswerQuestions} onViewPlan={onOpenPlan} />);
 
   return (
     // What decides whether the rail fits is the width of *this pane*, which the
@@ -939,27 +897,20 @@ function ChatImpl({
                   onOpenSession={openSession}
                   view={view}
                   stamps={stampsByTurn?.get(turn.key)}
-                  // Both cover the wait for output, and on every harness but fx
-                  // never at once — `waitingTurn` requires no streaming text
-                  // there. Inside the block so they sit at the gap the committed
-                  // event will occupy, rather than the wider one between turns:
-                  // the preview belongs to this turn, not after it. Where both
-                  // draw, the orb goes under the preview, which is where the
-                  // reader is already looking and where it sits on its own.
-                  footer={
-                    turn !== streamingTurn && turn !== waitingTurn ? undefined : (
-                      <>
-                        {turn === streamingTurn && previewStamp && <TimeStamp {...previewStamp} />}
-                        {turn === streamingTurn && (
-                          <StreamingPreview sessionId={session.sessionId} />
-                        )}
-                        {turn === waitingTurn && (
-                          <WorkingIndicator tokens={working?.tokens ?? 0} startedAt={turnStartedAt(turn)} />
-                        )}
-                      </>
-                    )
-                  }
+                  live={turn === waitingTurn}
+                  streamingActivity={turn === waitingTurn && (streamingKind === "thinking" || streamingKind === "tool")}
+                  thinkingTokens={turn === waitingTurn ? working?.tokens : undefined}
+                  writingAt={turn === streamingTurn ? streamingSince : undefined}
+                  footer={turn === streamingTurn ? (
+                    <>
+                      {previewStamp && <TimeStamp {...previewStamp} />}
+                      <StreamingPreview sessionId={session.sessionId} atom={messagesOnly} />
+                    </>
+                  ) : turn === waitingTurn && messagesOnly ? (
+                    <AtomProgress sessionId={session.sessionId}/>
+                  ) : undefined}
                 />
+                {i === lastAnswerIndex && turn.finalText && <ThreadPullSummary text={turn.finalText} />}
                 {proposal?.turnKey === turn.key && reviewState.value && (
                   <div className="mt-4"><IssueReview sessionId={session.sessionId} proposal={proposal.proposal}
                     review={reviewState.value} error={reviewState.error} saving={reviewState.saving} busy={busy} /></div>
@@ -976,19 +927,13 @@ function ChatImpl({
                 review={reviewState.value} error={reviewState.error} saving={reviewState.saving} busy={busy} /></div>
             )}
             <SecretRequests sessionId={session.sessionId} active={active} />
-            {requests.map(({ key, owner, ask, child }) => (
+            {requests.map(({ key, ask }) => (
               <div key={key} className="workspace-decision atom-merge" ref={expanded === key ? decision : null}>
-                <button className="atom-approval" aria-expanded={expanded === key}
+                <DecisionButton className="atom-approval text-chat leading-normal" aria-expanded={expanded === key}
                   onClick={() => expanded === key ? setExpanded(undefined) : reveal(key)}>
-                  {decisionLabel(ask)} <ChevronRight size={13} className={expanded === key ? "rotate-90" : ""}/>
-                </button>
-                {expanded === key && <div className="mt-2">
-                  {child ? <ChildAskCard child={child} onOpenSession={openSession}
-                    onRespondPermission={onRespondPermission} onAnswerQuestions={onAnswerQuestions} />
-                  : <AskCard sessionId={owner} ask={ask} autoFocus={active}
-                      onRespondPermission={onRespondPermission} onAnswerQuestions={onAnswerQuestions}
-                      onViewPlan={onOpenPlan} />}
-                </div>}
+                  {decisionLabel(ask)}
+                </DecisionButton>
+                {expanded === key && !floatingQuestion && <div className="mt-2">{card}</div>}
               </div>
             ))}
 
@@ -1031,8 +976,10 @@ function ChatImpl({
             floating over the last message. */}
         {preview && !preview.demo ? (
           <ConversationActions sessionId={session.sessionId} busy={busy} agents={subagentById} onAgent={openSubagent}
-            onLatest={atBottom ? undefined : scrollToBottom} ask={requests[0]?.ask} count={requests.length}
-            reveal={() => reveal(requests[0].key)} />
+            onLatest={atBottom ? undefined : scrollToBottom} requests={requests} reveal={reveal} onStop={onStop}
+            minimize={() => setExpanded(undefined)}>
+            {floatingQuestion && answer && card}
+          </ConversationActions>
         ) : preview?.ThreadActions && !preview.isAtom(session.sessionId) ? (
           <preview.ThreadActions key={session.sessionId} sessionId={session.sessionId} busy={busy}
             turnKey={turns.at(-1)?.key} agents={subagentById} onAgent={openSubagent} onLatest={atBottom ? undefined : scrollToBottom} />
@@ -1079,28 +1026,10 @@ function ChatImpl({
   );
 }
 
-/// The open block's preview — the one row that reads the streaming text, so the
-/// one row a delta re-renders.
-///
-/// Told apart by the type `block_start` declared, not by content — thinking
-/// deltas are plain text on the wire. Only one block streams at a time.
-function StreamingPreview({ sessionId }: { sessionId: string }) {
+/// Only the preview subscribes to growing prose. The rest of the turn sees block boundaries.
+function StreamingPreview({ sessionId, atom }: { sessionId: string; atom: boolean }) {
   const block = useStreamingBlock(sessionId);
-  if (!block) return null;
-
-  if (block.type === "thinking") {
-    // The same component the committed `reasoning` event renders with, in its
-    // `streaming` presentation — the multi-line preview keeps growing live; it
-    // collapses to one line once committed.
-    return block.text ? <Reasoning text={block.text} encrypted={false} streaming /> : null;
-  }
-
-  // A tool call the model is still composing. Non-empty from the first frame —
-  // the block announces its tool before any argument arrives, and having only
-  // the name is exactly the case the preview exists to cover.
-  if (block.type === "tool_use") {
-    return block.name ? <StreamingToolCall callId={block.callId} name={block.name} partialJson={block.text} /> : null;
-  }
-
-  return <AssistantMessage text={block.text} streaming />;
+  if (!block?.text || block.type !== "text") return null;
+  const message = <AssistantMessage text={block.text} streaming />;
+  return atom ? <div className="atom-message">{message}</div> : message;
 }

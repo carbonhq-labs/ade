@@ -163,36 +163,22 @@ export function isAgentSpawn({ payload, harness }: AgentEvent): boolean {
 function staysVisible(item: WorkItem): boolean {
   if (isToolGroup(item)) return item.surface !== null || item.agents;
   const { payload } = item;
-  return payload.type === "user_message" || payload.type === "task_list_updated" || (payload.type === "tool_call_started" && isImageGeneration(payload.name));
+  if (payload.type === "tool_call_started") return isImageGeneration(payload.name);
+  return payload.type !== "reasoning" && rendersRow(item);
 }
 
-/// A queued prompt, checklist or generated image stays between the stretches of activity around it.
+/// Only tool activity and reasoning fold. Keep messages and cards in their original order.
 export type TurnSegment = {
   items: WorkItem[];
-  /// A call in this stretch is still awaiting its result, so it draws unfolded
-  /// until that lands.
+  /// A call in this stretch is still awaiting its result.
   running: boolean;
   trailing: WorkItem | null;
   toolCalls: number;
-  messages: number;
   /// Rendered rows in `items` — zero means the segment draws no summary line,
   /// which happens between two back-to-back queued prompts.
   rows: number;
 };
 
-/// Cuts a turn's work at each queued prompt or checklist, for the collapsed view.
-///
-/// Hiding the work flattens its order: with every row between them gone, the
-/// prompts all bunch together above the final answer, which misplaces the one
-/// thing in the turn the reader wrote — *when* they said it is part of what
-/// they said. Each stretch gets its own summary line instead, so a prompt sits
-/// after the work it interrupted, collapsed or not.
-///
-/// The last segment's counts absorb the same discount `groupTurns` applies to
-/// the turn: `finalText` re-renders the turn's last message, and that message is
-/// always in the last segment — a queued prompt after it would have unset the
-/// discount by being the last rendered row itself.
-///
 /// Given `resultByCallId`, a stretch a prompt closed stays unfolded while a
 /// call in it is still running. A build or a test run folded away
 /// the moment the reader types leaves the transcript standing still with
@@ -208,9 +194,8 @@ export function segmentWork(turn: Turn, resultByCallId?: Map<string, ToolResult>
     );
 
   const push = (trailing: WorkItem | null) => {
-    const running = trailing !== null && items.some(pending);
+    const running = items.some(pending);
     let toolCalls = 0;
-    let messages = 0;
     let rows = 0;
     for (const item of items) {
       if (isToolGroup(item)) {
@@ -219,10 +204,9 @@ export function segmentWork(turn: Turn, resultByCallId?: Map<string, ToolResult>
         continue;
       }
       if (item.payload.type === "tool_call_started") toolCalls += 1;
-      if (item.payload.type === "assistant_text") messages += 1;
       if (rendersRow(item)) rows += 1;
     }
-    segments.push({ items, running, trailing, toolCalls, messages, rows });
+    segments.push({ items, running, trailing, toolCalls, rows });
     items = [];
   };
 
@@ -235,23 +219,12 @@ export function segmentWork(turn: Turn, resultByCallId?: Map<string, ToolResult>
   }
   push(null);
 
-  const raw = segments.reduce((n, s) => n + s.messages, 0);
-  const discount = raw - turn.messages;
-  const last = segments[segments.length - 1];
-  last.messages -= discount;
-  last.rows -= discount;
-
   return segments;
 }
 
-export function finalTextSegment(segments: TurnSegment[], text: string | null): number {
-  if (text) {
-    for (let i = segments.length - 1; i >= 0; i--) {
-      if (segments[i].items.some((item) =>
-        !isToolGroup(item) && item.payload.type === "assistant_text" && item.payload.text === text)) return i;
-    }
-  }
-  return -1;
+export function hasFinalMessage(segments: TurnSegment[], text: string): boolean {
+  return segments.some(({ trailing }) => trailing && !isToolGroup(trailing) &&
+    trailing.payload.type === "assistant_text" && trailing.payload.text.trim() === text.trim());
 }
 
 /// Every `carbon browser record` video named in a text, absolute paths only —
@@ -574,11 +547,7 @@ export type Turn = {
   finalText: string | null;
   toolCalls: number;
   messages: number;
-  /// How many rows collapsing this turn would actually hide — groups count as
-  /// one, events the transcript renders nothing for count as none, and the
-  /// message duplicated into `finalText` counts as none because the collapsed
-  /// view shows it anyway. What the toggle is worth is a function of this, not
-  /// of `work.length`.
+  /// Rows hidden by folding the activity between messages and cards.
   rows: number;
   key: string;
 };
@@ -940,8 +909,7 @@ export function newestRow(work: WorkItem[]): WorkItem | undefined {
 }
 
 /// Cuts the main thread into turns: each runs from a user prompt to the
-/// `turn_completed` that closes it. A turn's intermediate work collapses behind
-/// one summary line, leaving the prompt and the final answer as the default view.
+/// `turn_completed` that closes it.
 function groupTurns(events: AgentEvent[], subagentIds: Set<string>): Turn[] {
   const turns: Turn[] = [];
   let current: OpenTurn | null = null;
@@ -985,10 +953,6 @@ function groupTurns(events: AgentEvent[], subagentIds: Set<string>): Turn[] {
     // claim. An interrupted turn has no `finalText`, and a tool call after the
     // last message means the copy is of an earlier one; neither discounts.
     const duplicated = finalText !== null && lastWasAssistantText ? 1 : 0;
-    // Queued prompts stay on screen through a collapse, so they are not rows
-    // the toggle has to account for. Without this a turn whose only extra row is
-    // a queued prompt offers a toggle that reveals nothing.
-    const alwaysShown = work.filter(staysVisible).length;
     turns.push({
       ...rest,
       finalText,
@@ -998,7 +962,7 @@ function groupTurns(events: AgentEvent[], subagentIds: Set<string>): Turn[] {
       // zero there by construction — it needs a `finalText`, and an echoed turn
       // has none.
       messages: turn.messages - (echoed ? 1 : duplicated),
-      rows: work.filter(rendersRow).length - duplicated - alwaysShown,
+      rows: work.filter(item => rendersRow(item) && !staysVisible(item)).length,
     });
   };
 

@@ -15,6 +15,8 @@
   font-size: var(--text-ui);
   line-height: 1.5;
   & > header {
+    flex-wrap: wrap;
+    flex-shrink: 0;
     display: flex;
     align-items: center;
     min-height: 44px;
@@ -28,7 +30,7 @@
   & button:disabled { opacity: .58; cursor: default; }
   & :is(button, input, textarea):focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
   & svg { width: 14px; height: 14px; flex-shrink: 0; }
-  & .auto-search { width: min(45cqw, 280px); border-radius: 999px; background: var(--auto-hover); padding: 5px 12px; font-weight: 400; }
+  & .auto-search { min-width: 0; width: min(45cqw, 280px); border-radius: 999px; background: var(--auto-hover); padding: 5px 12px; font-weight: 400; }
 }
 .auto-pill, .auto-value, .auto-badge, .auto-filter {
   display: inline-flex;

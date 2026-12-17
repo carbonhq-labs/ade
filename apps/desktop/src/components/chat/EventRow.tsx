@@ -94,7 +94,7 @@ export default function EventRow({
       );
 
     case "assistant_text":
-      return <AssistantMessage text={payload.text} />;
+      return <AssistantMessage text={payload.text} ts={event.ts} />;
 
     case "reasoning":
       return <Reasoning text={payload.text} encrypted={payload.encrypted} />;

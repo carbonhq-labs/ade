@@ -1,22 +1,27 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Clock3, LoaderCircle, MessagesSquare } from "lucide-react";
+import { ChevronRight, Clock3, LoaderCircle, Plus, Sparkles, SquarePen, X } from "lucide-react";
+import AgentIcon, { ModelIcon } from "@/components/AgentIcon";
 import { Button } from "@/components/ui/button";
 import type { Template } from "./templates";
-import { Input, inputClassName } from "@/components/ui/input";
+import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select-field";
 import { AGENT_NAMES } from "@/components/settings/agentConfig";
 import { useAgentAvailability } from "@/hooks/useAgentAvailability";
 import { displayPath, invoke } from "@/lib/transport";
 import { EFFORT_LABELS } from "@/lib/model";
 import { honoursMode } from "@/lib/permission";
-import type { Effort, Harness, Model, Project } from "@/types/events";
+import type { Effort, Harness, Model, Project, SkillsListing } from "@/types/events";
 import BoardFields, { useBoardChannel, type ChannelReaders } from "./BoardFields";
+import { AutomationTab } from "./AutomationBrowser";
+import { IconButton, Mark, Pick } from "./Controls";
+import { IntervalField, ScheduleRow } from "./ScheduleRow";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import TimezoneField from "./TimezoneField";
 import {
   blankBoardTrigger,
+  boardCadence,
+  scheduleSummary,
   frequencies,
-  MAX_INTERVAL,
-  MIN_INTERVAL,
   stamp,
   stances,
   weekdays,
@@ -29,7 +34,6 @@ import {
 
 const scheduleKinds: Schedule["frequency"][] = ["once", "interval", "daily", "weekdays", "weekly"];
 const scheduleOptions = scheduleKinds.map((value) => ({ value, label: frequencies[value] }));
-const intervalOptions = [{ value: "minutes", label: "minutes" }, { value: "hours", label: "hours" }] as const;
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -37,51 +41,6 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
       {label}
       {children}
     </label>
-  );
-}
-
-/// Stored in minutes; the unit is only how the reader types it.
-function IntervalField({ minutes, onChange }: { minutes: number; onChange: (minutes: number) => void }) {
-  const [unit, setUnit] = useState<"minutes" | "hours">(minutes % 60 ? "minutes" : "hours");
-  const scale = unit === "hours" ? 60 : 1;
-  const [text, setText] = useState(String(minutes / scale));
-  const commit = (value: string, nextScale: number) => {
-    const n = Math.round(Number(value) * nextScale);
-    if (!value.trim() || !Number.isFinite(n)) return undefined;
-    const clamped = Math.min(MAX_INTERVAL, Math.max(MIN_INTERVAL, n));
-    onChange(clamped);
-    return clamped;
-  };
-  return (
-    <Field label="Every">
-      <div className="flex gap-2">
-        <Input
-          type="number"
-          required
-          min={MIN_INTERVAL / scale}
-          step={unit === "hours" ? "any" : 1}
-          max={MAX_INTERVAL / scale}
-          value={text}
-          onChange={(e) => {
-            setText(e.target.value);
-            commit(e.target.value, scale);
-          }}
-          onBlur={() => setText(String(minutes / scale))}
-        />
-        <SelectField
-          label="Interval unit"
-          className="w-full"
-          value={unit}
-          options={intervalOptions}
-          onChange={(next) => {
-            const nextScale = next === "hours" ? 60 : 1;
-            setUnit(next);
-            const clamped = commit(text, nextScale);
-            if (clamped !== undefined) setText(String(clamped / nextScale));
-          }}
-        />
-      </div>
-    </Field>
   );
 }
 
@@ -109,7 +68,9 @@ export function ScheduleFields({ schedule, onChange: scheduleChange }: {
           />
         </Field>
         {schedule.frequency === "interval" && (
-          <IntervalField minutes={schedule.every ?? 360} onChange={(every) => scheduleChange({ every })} />
+          <Field label="Every">
+            <IntervalField minutes={schedule.every ?? 360} onChange={(every) => scheduleChange({ every })} />
+          </Field>
         )}
         <Field label={schedule.frequency === "interval" ? "Starting at" : "Time"}>
           <Input
@@ -164,7 +125,31 @@ function postsUnchecked(spec: Spec, readers: ChannelReaders | undefined, allow: 
   return !readers.private && !readers.allowed && !allow;
 }
 
+function SkillPicker({ server, spec, insert }: { server: string; spec: Spec; insert: (name: string) => void }) {
+  const [skills, setSkills] = useState<string[]>();
+  const [error, setError] = useState(false);
+  async function load() {
+    setError(false);
+    try {
+      const { roots } = await invoke<SkillsListing>("list_skills", { discoverPi: spec.harness === "pi" }, server);
+      const names = roots.filter(r => r.readers.includes(spec.harness) && (!r.project || r.project === spec.project))
+        .flatMap(r => r.skills.map(skill => skill.name));
+      setSkills([...new Set(names)].sort());
+    } catch {
+      setError(true);
+    }
+  }
+  return <DropdownMenu onOpenChange={open => { if (open && !skills) void load(); }}>
+    <DropdownMenuTrigger type="button" className="auto-value"><Sparkles/>Skill</DropdownMenuTrigger>
+    <DropdownMenuContent className="workspace-menu max-h-72 w-56" align="end">
+      {!skills?.length && <DropdownMenuItem disabled>{error ? "Skills unavailable" : skills ? "No skills for this agent" : "Loading skills…"}</DropdownMenuItem>}
+      {skills?.map(name => <DropdownMenuItem key={name} onSelect={() => insert(name)}>{name}</DropdownMenuItem>)}
+    </DropdownMenuContent>
+  </DropdownMenu>;
+}
+
 export default function AutomationEditor({
+  viewsHost, alignX,
   automation,
   prefill,
   server,
@@ -174,6 +159,8 @@ export default function AutomationEditor({
   onClose,
   onSaved,
 }: {
+  viewsHost: HTMLDivElement | null;
+  alignX: number;
   automation: Automation | null;
   template?: Template;
   /// "Automate this session": fields taken from the session, and the prompt drafted from it.
@@ -201,6 +188,9 @@ export default function AutomationEditor({
         ...prefill?.spec,
       },
   );
+  const page = useRef<HTMLDivElement>(null);
+  const instructions = useRef<HTMLTextAreaElement>(null);
+  const [extra, setExtra] = useState(!!spec.effort || spec.stance !== "manual");
   const [drafting, setDrafting] = useState(!!prefill);
   const [draftNote, setDraftNote] = useState("");
   /// A draft that landed after the reader had typed, offered rather than written over their text.
@@ -210,25 +200,31 @@ export default function AutomationEditor({
   useEffect(() => {
     if (!prefill) return;
     let current = true;
-    void invoke<Draft>("draft_automation", { sessionId: prefill.sessionId }, server).then(
-      (draft) => {
-        if (!current) return;
-        const text = draft.prompt ?? draft.firstPrompt;
-        const why = draft.prompt ? "" : ` Couldn't draft one: ${draft.error ?? "no reason given"}`;
-        if (typed.current.trim()) {
-          setSpare({ text, label: draft.prompt ? "Use the drafted prompt" : "Use the session's first prompt" });
-          setDraftNote(`Kept what you typed.${why}`);
-          return;
-        }
-        setSpec((s) => ({ ...s, prompt: text }));
-        setDraftNote(draft.prompt ? "Drafted from the session. Each run starts fresh, so check it stands on its own." : `This is the session's first prompt.${why}`);
-      },
-      (e) => {
-        if (current) setDraftNote(`Couldn't draft a prompt: ${String(e)}`);
-      },
-    ).finally(() => {
-      if (current) setDrafting(false);
-    });
+    void invoke<Draft>("draft_automation", { sessionId: prefill.sessionId }, server)
+      .then(
+        (draft) => {
+          if (!current) return;
+          const text = draft.prompt ?? draft.firstPrompt;
+          const why = draft.prompt ? "" : ` Couldn't draft one: ${draft.error ?? "no reason given"}`;
+          if (typed.current.trim()) {
+            setSpare({ text, label: draft.prompt ? "Use the drafted prompt" : "Use the session's first prompt" });
+            setDraftNote(`Kept what you typed.${why}`);
+            return;
+          }
+          setSpec((s) => ({ ...s, prompt: text }));
+          setDraftNote(
+            draft.prompt
+              ? "Drafted from the session. Each run starts fresh, so check it stands on its own."
+              : `This is the session's first prompt.${why}`,
+          );
+        },
+        (e) => {
+          if (current) setDraftNote(`Couldn't draft a prompt: ${String(e)}`);
+        },
+      )
+      .finally(() => {
+        if (current) setDrafting(false);
+      });
     return () => {
       current = false;
     };
@@ -243,9 +239,9 @@ export default function AutomationEditor({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const schedule = spec.schedule;
-  const fromBoard = !!automation?.spec.board;
+  const savedBoard = useRef(automation?.spec.board ?? blankBoardTrigger());
+  const savedSchedule = useRef(automation?.spec.board ? defaultSchedule() : schedule);
   const update = (patch: Partial<Spec>) => setSpec((s) => ({ ...s, ...patch }));
-  const scheduleChange = (patch: Partial<Schedule>) => update({ schedule: { ...schedule, ...patch } });
   useEffect(() => {
     let current = true;
     setModels([]);
@@ -284,19 +280,29 @@ export default function AutomationEditor({
   const unchanged = automation && JSON.stringify(schedule) === JSON.stringify(automation.spec.schedule);
   const finished = unchanged && schedule.frequency === "once" && !automation.nextRun;
   const next = !finished && preview?.schedule === schedule ? preview.at : null;
-  const expiredWhilePaused = unchanged && schedule.frequency === "once" && !automation.enabled
-    && automation.nextRun && new Date(automation.nextRun).getTime() <= Date.now();
+  const expiredWhilePaused =
+    unchanged &&
+    schedule.frequency === "once" &&
+    !automation.enabled &&
+    automation.nextRun &&
+    new Date(automation.nextRun).getTime() <= Date.now();
   const valid = board
-    ? readers.connected === true && !!board.channel.trim() && (board.mode !== "worker" || board.labels.length > 0) && !postsUnchecked(spec, readers.value, allow)
+    ? readers.connected === true &&
+      !!board.channel.trim() &&
+      (board.mode !== "worker" || board.labels.length > 0) &&
+      !postsUnchecked(spec, readers.value, allow)
     : !!unchanged || !!next;
-  const offeredEfforts = models.find((m) => m.id === spec.model)?.efforts ?? [];
+  const byId = new Map(models.map(model => [model.id, model]));
+  const offeredEfforts = byId.get(spec.model)?.efforts ?? [];
   // Kept on screen when the list lacks it, so nothing is saved the reader cannot see.
   const efforts = spec.effort && !offeredEfforts.includes(spec.effort) ? [...offeredEfforts, spec.effort] : offeredEfforts;
   const projectAvailable = projects.some((p) => displayPath(p.path) === spec.project);
   const agentAvailable = agents.includes(spec.harness) && !missing(spec.harness);
+  const title = automation ? "Edit automation" : prefill ? "Automate this session" : "New automation";
+  const canSave = valid && !saving && agentAvailable && projectAvailable && !!spec.name.trim() && !!spec.prompt.trim();
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (saving || !valid || !projectAvailable || !agentAvailable) return;
+    if (!canSave) return;
     setSaving(true);
     setError("");
     try {
@@ -309,43 +315,65 @@ export default function AutomationEditor({
     }
   }
   return (
-    <form className="flex min-h-0 min-w-0 flex-1 flex-col" onSubmit={submit}>
-      <header className="flex min-h-11 flex-wrap items-center gap-2 border-b px-3 py-2 text-ui">
-        <button type="button" className="text-muted-foreground hover:text-foreground" disabled={saving} onClick={onClose}>Automations</button>
-        <span aria-hidden="true">›</span>
-        <h1 className="mr-auto font-medium">{automation ? "Edit automation" : prefill ? "Automate this session" : "New automation"}</h1>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="ghost" disabled={saving} onClick={onClose}>
-              Cancel
-            </Button>
-            <Button disabled={!valid || saving || !agentAvailable || !projectAvailable}>
-              {automation ? "Save changes" : "Create automation"}
-            </Button>
-          </div>
+    <form className="auto-page" aria-label={title} onSubmit={submit}>
+      <AutomationTab {...{ viewsHost, alignX, page, title }} close={saving ? undefined : onClose} />
+      <header>
+        <button className="truncate text-muted-foreground hover:text-foreground" type="button" disabled={saving} onClick={onClose}>
+          Automations
+        </button>
+        <ChevronRight className="size-3! text-muted-foreground" />
+        <h1 className="mr-auto truncate">{title}</h1>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="rounded-full text-muted-foreground"
+          disabled={saving}
+          onClick={onClose}
+        >
+          Cancel
+        </Button>
+        <button type="submit" className="auto-pill" disabled={!canSave}>
+          {automation ? "Save changes" : "Create automation"}
+        </button>
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto grid max-w-3xl gap-6 px-5 py-8">
-          <input aria-label="Name" autoFocus required placeholder="Automation name"
-            className="min-w-0 rounded-md bg-transparent text-[22px] font-medium tracking-tight focus-visible:outline-ring"
-            value={spec.name} onChange={e => update({ name: e.target.value })}/>
-          {template && <p className="text-sm text-muted-foreground">{template.description}</p>}
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
-            <Field label="Project">
+      <div ref={page} className="min-h-0 flex-1 overflow-y-auto scrollbar-overlay">
+        <div className="mx-auto grid grid-cols-1 max-w-3xl gap-8 px-4 py-8">
+          <div className="grid min-w-0 gap-4">
+            <input
+              aria-label="Automation name"
+              autoFocus={!spec.name}
+              required
+              placeholder="Automation name"
+              className="auto-title"
+              value={spec.name}
+              onChange={(e) => update({ name: e.target.value })}
+            />
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="auto-pill">
+                <SquarePen />
+                New thread each run
+              </span>
               <SelectField
+                className="auto-pill"
+                roundedMenu
                 label="Project"
                 required
                 value={spec.project}
                 placeholder={projects.length ? "Choose a project" : "Attach a project first"}
                 onChange={(project) => update({ project })}
                 options={[
-                  ...(spec.project && !projectAvailable ? [{ value: spec.project, label: `${spec.project} (unavailable)`, disabled: true }] : []),
+                  ...(spec.project && !projectAvailable
+                    ? [{ value: spec.project, label: `${spec.project} (unavailable)`, disabled: true }]
+                    : []),
                   ...projects.map((p) => ({ value: displayPath(p.path), label: p.name })),
                 ]}
               />
-            </Field>
-            <Field label="Agent">
               <SelectField
+                className="auto-pill"
+                roundedMenu
                 label="Agent"
+                renderIcon={(harness) => <AgentIcon brand harness={harness} server={server} className="size-3.5" />}
                 required
                 value={spec.harness ?? null}
                 placeholder={agents.length ? "Choose an agent" : "Enable an agent with manual approvals"}
@@ -353,130 +381,161 @@ export default function AutomationEditor({
                   update({ harness, model: "", effort: null, stance: honoursMode(harness, spec.stance) ? spec.stance : "manual" });
                 }}
                 options={[
-                  ...(spec.harness && !agents.includes(spec.harness) ? [{ value: spec.harness, label: `${AGENT_NAMES[spec.harness]} (disabled)`, disabled: true }] : []),
-                  ...agents.map((h) => ({ value: h, label: missing(h) ? `${AGENT_NAMES[h]} (not installed)` : AGENT_NAMES[h], disabled: missing(h) })),
+                  ...(spec.harness && !agents.includes(spec.harness)
+                    ? [{ value: spec.harness, label: `${AGENT_NAMES[spec.harness]} (disabled)`, disabled: true }]
+                    : []),
+                  ...agents.map((h) => ({
+                    value: h,
+                    label: missing(h) ? `${AGENT_NAMES[h]} (not installed)` : AGENT_NAMES[h],
+                    disabled: missing(h),
+                  })),
                 ]}
               />
-            </Field>
+              {(models.length > 0 || spec.model) && (
+                <SelectField
+                  className="auto-pill"
+                  roundedMenu
+                  label="Model"
+                  renderIcon={(id) => <ModelIcon harness={spec.harness} server={server} provider={byId.get(id)?.provider} />}
+                  value={spec.model}
+                  onChange={(model) => {
+                    const offered = byId.get(model)?.efforts ?? [];
+                    update({ model, effort: spec.effort && offered.includes(spec.effort) ? spec.effort : null });
+                  }}
+                  options={[
+                    { value: "", label: "Agent default" },
+                    ...(spec.model && !byId.has(spec.model) ? [{ value: spec.model, label: spec.model }] : []),
+                    ...models.map((m) => ({ value: m.id, label: m.label })),
+                  ]}
+                />
+              )}
+              <IconButton label={extra ? "Hide run options" : "More run options"} onClick={() => setExtra(!extra)}>
+                {extra ? <X /> : <Plus />}
+              </IconButton>
+            </div>
+            {modelError && <p role="alert">{modelError}</p>}
+            {!projectAvailable && <p role="alert">Choose an attached project to run this automation.</p>}
+            {!agentAvailable && <p role="alert">Choose an installed agent with manual approvals.</p>}
+            {extra && (
+              <div className="flex flex-wrap gap-1.5">
+                {efforts.length > 0 && (
+                  <SelectField<Effort | "">
+                    className="auto-pill"
+                    roundedMenu
+                    label="Effort"
+                    value={spec.effort ?? ""}
+                    onChange={(effort) => update({ effort: effort || null })}
+                    options={[{ value: "", label: "Model default" }, ...efforts.map((e) => ({ value: e, label: EFFORT_LABELS[e] }))]}
+                  />
+                )}
+                <SelectField
+                  className="auto-pill"
+                  roundedMenu
+                  label="Permissions"
+                  value={spec.stance}
+                  onChange={(stance) => update({ stance })}
+                  options={offered.map(({ id: value, label }) => ({ value, label }))}
+                />
+              </div>
+            )}
+            {spec.stance === "manual" && !spec.board && (
+              <p className="text-ui text-muted-foreground">A run stops at its first approval card and waits for you.</p>
+            )}
+            {spec.stance === "bypassPermissions" && (
+              <p className="text-ui text-muted-foreground">
+                Runs every command and edit without asking. Nobody is there to stop it, so keep the prompt narrow.
+              </p>
+            )}
           </div>
-          {(models.length > 0 || spec.model) && (
-            <Field label="Model">
-              <SelectField
-                label="Model"
-                value={spec.model}
-                onChange={(model) => {
-                  const offered = models.find((m) => m.id === model)?.efforts ?? [];
-                  update({ model, effort: spec.effort && offered.includes(spec.effort) ? spec.effort : null });
-                }}
-                options={[
-                  { value: "", label: "Agent default" },
-                  ...(spec.model && !models.some((m) => m.id === spec.model) ? [{ value: spec.model, label: spec.model }] : []),
-                  ...models.map((m) => ({ value: m.id, label: m.label })),
-                ]}
-              />
-            </Field>
-          )}
-          {efforts.length > 0 && (
-            <Field label="Effort">
-              <SelectField<Effort | "">
-                label="Effort"
-                value={spec.effort ?? ""}
-                onChange={(effort) => update({ effort: effort || null })}
-                options={[
-                  { value: "", label: "Model default" },
-                  ...efforts.map((e) => ({ value: e, label: EFFORT_LABELS[e] })),
-                ]}
-              />
-            </Field>
-          )}
-          {modelError && <p role="alert">{modelError}</p>}
-          <Field label="Permissions">
-            <SelectField
-              label="Permissions"
-              value={spec.stance}
-              onChange={(stance) => update({ stance })}
-              options={offered.map(({ id: value, label }) => ({ value, label }))}
-            />
-          </Field>
-          {spec.stance === "manual" && !spec.board && (
-            <p className="text-ui text-muted-foreground">
-              A run stops at its first approval card and waits for you.
+          <section className="grid gap-1">
+            <h2>When to run</h2>
+            <p aria-live="polite">
+              {board ? (board.channel ? boardCadence(board) : "Choose a Board channel") : scheduleSummary(schedule)}
             </p>
-          )}
-          {spec.stance === "bypassPermissions" && (
-            <p className="text-ui text-muted-foreground">
-              Runs every command and edit without asking. Nobody is there to stop it, so keep the prompt narrow.
-            </p>
-          )}
-          <section className="grid gap-3 rounded-2xl border bg-card p-4">
-          <div className="grid gap-1.5 border-t border-border pt-4 text-ui font-medium">
-            Starts on
-            <div role="radiogroup" aria-label="Starts on" className="grid grid-cols-2 gap-2">
-              {([
-                [false, Clock3, "A schedule"],
-                [true, MessagesSquare, "Board messages"],
-              ] as const).map(([onBoard, Icon, label]) => (
-                <button
-                  key={label}
-                  type="button"
-                  role="radio"
-                  aria-checked={!!board === onBoard}
-                  className={
-                    "flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-left " +
-                    (!!board === onBoard ? "border-primary bg-primary/5" : "border-border hover:bg-muted/40")
-                  }
-                  onClick={() => {
-                    if (onBoard === !!board) return;
-                    // A Board automation's own schedule is parked in the past, so it starts over.
-                    update(
-                      onBoard
-                        ? { board: automation?.spec.board ?? blankBoardTrigger() }
-                        : { board: null, schedule: fromBoard ? defaultSchedule() : schedule },
-                    );
+          </section>
+          {template && <p className="auto-description">{template.description}</p>}
+          <section className="grid min-w-0 grid-cols-1 gap-2">
+            <h2>
+              Triggers <span>One trigger per automation</span>
+            </h2>
+            <div className="auto-surface grid min-w-0 grid-cols-1 gap-3 px-4 py-3">
+              <div className="auto-trigger flex min-w-0 flex-wrap items-center gap-1.5">
+                <Pick
+                  compact
+                  label="Trigger"
+                  selected={board ? "Board" : "Schedule"}
+                  options={["Schedule", "Board"]}
+                  onPick={(source) => {
+                    if (board && source === "Schedule") {
+                      savedBoard.current = board;
+                      update({ board: null, schedule: savedSchedule.current });
+                    } else if (!board && source === "Board") {
+                      savedSchedule.current = schedule;
+                      update({ board: savedBoard.current });
+                    }
                   }}
                 >
-                  <Icon className="size-4 shrink-0 text-muted-foreground" />
-                  {label}
-                </button>
-              ))}
+                  <Mark source={board ? "Board" : "Schedule"} />
+                  {board ? "Board messages" : "On a schedule"}
+                </Pick>
+                {!board && <ScheduleRow value={schedule} update={(schedule) => update({ schedule })} />}
+              </div>
+              {board ? (
+                <BoardFields
+                  trigger={board}
+                  readers={readers}
+                  allow={allow}
+                  bypass={spec.stance === "bypassPermissions"}
+                  onAllow={setAllow}
+                  onChange={(patch) => update({ board: { ...board, ...patch } })}
+                />
+              ) : (
+                <>
+                  <p aria-live="polite" className="flex items-center gap-2 text-ui text-muted-foreground">
+                    <Clock3 className="size-4 shrink-0" />
+                    {next
+                      ? (automation && !automation.enabled ? "When resumed · " : "Next run · ") + stamp(next, schedule.timezone)
+                      : finished
+                        ? "Schedule finished"
+                        : expiredWhilePaused
+                          ? "The scheduled time has passed. Resuming will mark this run as skipped."
+                          : (preview?.schedule === schedule && preview.error) || "Checking schedule…"}
+                  </p>
+                </>
+              )}
             </div>
-          </div>
-          {board ? (
-            <BoardFields
-              trigger={board}
-              readers={readers}
-              allow={allow}
-              bypass={spec.stance === "bypassPermissions"}
-              onAllow={setAllow}
-              onChange={(patch) => update({ board: { ...board, ...patch } })}
-            />
-          ) : (
-            <>
-              <ScheduleFields schedule={schedule} onChange={scheduleChange} />
-              <p aria-live="polite" className="flex items-center gap-2 text-ui text-muted-foreground">
-                <Clock3 className="size-4 shrink-0" />
-                {next
-                  ? (automation && !automation.enabled ? "When resumed · " : "Next run · ") + stamp(next, schedule.timezone)
-                  : finished
-                    ? "Schedule finished"
-                    : expiredWhilePaused
-                      ? "The scheduled time has passed. Resuming will mark this run as skipped."
-                      : (preview?.schedule === schedule && preview.error) || "Checking schedule…"}
-              </p>
-            </>
-          )}
           </section>
-          <Field label="Instructions">
+          <section className="grid min-w-0 grid-cols-1 gap-2">
+            <h2>
+              Instructions
+              <SkillPicker
+                key={JSON.stringify([server, spec.project, spec.harness])}
+                server={server}
+                spec={spec}
+                insert={(name) => {
+                  const field = instructions.current!;
+                  const start = field.selectionStart;
+                  const token = "/" + name + " ";
+                  update({ prompt: spec.prompt.slice(0, start) + token + spec.prompt.slice(field.selectionEnd) });
+                  requestAnimationFrame(() => {
+                    field.focus();
+                    field.setSelectionRange(start + token.length, start + token.length);
+                  });
+                }}
+              />
+            </h2>
             <textarea
+              ref={instructions}
+              aria-label="Instructions"
               required
-              rows={6}
-              className={inputClassName + " h-auto resize-y rounded-2xl bg-card p-4 text-sm leading-relaxed"}
+              rows={4}
+              className="auto-surface auto-instructions"
               value={spec.prompt}
-              placeholder={drafting ? "Drafting a prompt from the session…" : undefined}
+              placeholder={drafting ? "Drafting a prompt from the session…" : "What should Carbon do each time this runs?"}
               aria-busy={drafting}
               onChange={(e) => update({ prompt: e.target.value })}
             />
-          </Field>
+          </section>
           {prefill && (drafting || draftNote) && (
             <p aria-live="polite" className="-mt-2 flex items-start gap-2 text-ui text-muted-foreground">
               {drafting && <LoaderCircle className="mt-0.5 size-4 shrink-0 animate-spin" />}
@@ -501,7 +560,11 @@ export default function AutomationEditor({
               </span>
             </p>
           )}
-          {error && <p role="alert" className="text-ui text-destructive">{error}</p>}
+          {error && (
+            <p role="alert" className="text-ui text-destructive">
+              {error}
+            </p>
+          )}
         </div>
       </div>
     </form>

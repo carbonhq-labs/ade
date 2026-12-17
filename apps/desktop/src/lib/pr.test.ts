@@ -474,6 +474,7 @@ describe("pickPrMark", () => {
       mark({ number: 60, headRefName: "feat/y" }),
     ]);
     expect(marks.get("feat/x")).toMatchObject({ number: 59, additional: 2 });
+    expect(marks.get("feat/x")?.others?.map(pr => pr.number)).toEqual([52, 56]);
     expect(marks.get("feat/y")).toMatchObject({ number: 60, additional: 0 });
   });
 

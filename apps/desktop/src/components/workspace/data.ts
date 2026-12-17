@@ -4,6 +4,10 @@ import type { Project, PullRequest, SessionIndexItem as Thread, SessionStatus } 
 import type { BranchMark } from "@/lib/pr";
 
 type Data = {
+  drafts: import("@/hooks/useDrafts").Draft[];
+  modelLabel: (item: Thread) => string;
+  prefetch: (id: string) => void;
+  projectPath: string | null;
   items: Thread[];
   atoms: Atom[];
   projects: Project[];

@@ -191,7 +191,7 @@
 .change-add, .change-del { font-family: var(--font-mono); }
 .change-add { color: var(--plus); }
 .change-del { color: var(--minus); margin-left: 2px; }
-.change-caption { padding: 11px 15px 7px; color: var(--pr-soft); border-top: 1px solid var(--pr-line); }
+.change-caption { width: 100%; padding: 11px 15px 7px; color: var(--pr-soft); border-top: 1px solid var(--pr-line); }
 .change-lines { font: 13px/20px var(--font-mono); overflow-x: auto; padding-bottom: 5px; white-space: pre; }
 .change-lines > div { display: flex; width: max-content; min-width: 100%; padding-right: 10px; }
 .change-lines > div > span { width: 31px; flex: none; text-align: right; padding-right: 8px; }

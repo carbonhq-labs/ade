@@ -1,6 +1,6 @@
-import { blankBoardTrigger, boardCadence, duration, weekdays, type BoardTrigger, type Schedule, type Spec } from "@/components/automations/types";
+import { blankBoardTrigger, boardCadence, scheduleSummary, type BoardTrigger, type Schedule, type Spec } from "@/components/automations/types";
 
-import type { Source, Template } from "@/components/automations/templates";
+import type { Filters, Source, Template } from "@/components/automations/templates";
 export * from "@/components/automations/templates";
 export type Trigger =
   | { source: "Schedule"; schedule: Schedule }
@@ -36,14 +36,7 @@ export function when(t: Trigger): string {
   if (t.source === "Slack") return "New Slack messages in " + t.target;
   if (t.source === "Linear") return "Issues marked ready in " + t.target;
   if (t.source !== "Schedule") return "Webhook events on " + t.target;
-  const { frequency, time, timezone, weekday, date, every } = t.schedule;
-  const [hour, minute] = time.split(":");
-  const clock = hour && minute ? (Number(hour) % 12 || 12) + ":" + minute + (Number(hour) < 12 ? " AM" : " PM") : "…";
-  const prefix = {
-    once: date || "Choose a date", daily: "Every day", weekdays: "Weekdays",
-    weekly: weekdays[weekday ?? 0] + "s", interval: "Every " + duration(every ?? 60) + " starting",
-  }[frequency];
-  return prefix + " at " + clock + " " + timezone;
+  return scheduleSummary(t.schedule);
 }
 
 export function sample(t: Trigger, project: string) {
@@ -67,9 +60,6 @@ export function sample(t: Trigger, project: string) {
     case "Schedule": return { event: when(t), reply: `Scheduled run for **${project}** · ${when(t)}` };
   }
 }
-
-export type View = "My automations" | "All automations" | "Scheduled";
-export type Filters = { view: View; query: string; source?: Source; project?: string; status?: "Active" | "Paused" };
 
 export function matches({ spec, enabled, creator }: Entry, filters: Filters) {
   if (filters.view === "My automations" && creator !== "Me") return false;
