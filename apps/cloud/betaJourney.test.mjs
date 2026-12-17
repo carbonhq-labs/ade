@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { RoleProcess } from "./cloudflare/container.mjs";
 import { edge as imageEdge } from "./cloudflare/image/start.mjs";
 import { deliveryGithub } from "./fixture-delivery-github.mjs";
-import { hostedFixture } from "./fixture-hosted.mjs";
+import { currentLimits, hostedFixture } from "./fixture-hosted.mjs";
 import { now, secret } from "./store.mjs";
 
 const bundle = process.env.CARBON_TEST_BETA_EDGE;
@@ -157,6 +157,7 @@ test("compiled beta edge: invited desktop to one paid private task and a revocab
     let stops = 0;
     f.transport.boat = async (op, ...args) => {
       if (op === "limits") return JSON.stringify({
+        currentLimits,
         teamId, activeSandboxes: 0, wallet: { balanceDollars: 0 }, packBalanceSeconds: 0,
         keepGoing: { mode: "fail", enabled: false }, nextStartDollars: 0, canStart: true, startWindowFull: null,
         hasSubscription: true, subscriptionStatus: "active", subscriptionRemainingSeconds: 5000, creditBalanceSeconds: 5000,

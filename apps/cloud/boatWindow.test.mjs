@@ -12,7 +12,7 @@ import { boatWindow, checkIncluded, supervisedBoat } from "./boatWindow.mjs";
 import { betaConfigurations, buildContext } from "./cloudflare/configure.mjs";
 import { environment, RoleProcess } from "./cloudflare/container.mjs";
 import { settings } from "./cloudflare/image/start.mjs";
-import { hostedFixture } from "./fixture-hosted.mjs";
+import { currentLimits, hostedFixture } from "./fixture-hosted.mjs";
 import { leases } from "./leases.mjs";
 import { now } from "./plans.mjs";
 
@@ -145,7 +145,7 @@ test("spending rechecks ownership, inventory, policy and remaining TTL; expiry s
 
 test("the database reservation cannot outlast the operator window", async () => {
   const w = { id: "w", period: 1, expires: window.end + 7200, verifiedUntil: window.end + 3600 };
-  const store = { run: async () => {}, paid: () => ({ id: "plus", minutes: 30000 }), allowance: () => ({ reserved: 0 }) };
+  const store = { run: async () => {}, paid: () => ({ id: "plus", minutes: 10000 }), allowance: () => ({ reserved: 0 }) };
   const reserve = at => leases(store, { requiresVerifiedLease: true, operatingUntil: window.end }, randomUUID(), () => at)
     .reserve(w, { id: machine, weight: 1, size: "small" });
   assert.equal(await reserve(window.start), window.end);
@@ -180,7 +180,7 @@ test("a fresh v7 worker restricts its catalog and releases the lease at the orig
     const f = await hostedFixture({ delivery: {}, mail() {} });
     t.after(f.close);
     const original = f.transport.boat;
-    f.transport.boat = (op, ...args) => op === "limits" ? JSON.stringify(limits) : original(op, ...args);
+    f.transport.boat = (op, ...args) => op === "limits" ? JSON.stringify({ ...limits, currentLimits }) : original(op, ...args);
     const { store } = f.owner;
     const end = now() + 4;
     f.workerConfig.boatWindow = JSON.stringify({ ...window, deployment: f.workerConfig.deployment, end });
@@ -215,7 +215,7 @@ set -eu
 test -z "\${BOAT_WINDOW:-}"
 case "$*" in
   "login --key-stdin --json") read -r key || test -n "$key" ;;
-  "limits --all --json") echo '${JSON.stringify(limits)}' ;;
+  "limits --all --json") echo '${JSON.stringify({ ...limits, currentLimits })}' ;;
   *) exit 1 ;;
 esac`, { mode: 0o755 });
     const id = c.deployment + "-window";

@@ -61,9 +61,9 @@ This is separate from sign-in staging and the Boat service below. From `apps/clo
 
 For a provider check, use a disposable [Polar sandbox](https://sandbox.polar.sh) organization, not the production dashboard. In a clean Node 24 environment, inject only a temporary `CARBON_SPLIT_SANDBOX_TOKEN` with `products:write`, `discounts:write`, `checkouts:write`, `subscriptions:write`, `customers:read` and `orders:read`. Run `node check-polar-discount.mjs` **once**. It does not need a card, a webhook, a running service, a database URL or a Boat login.
 
-The script creates a private $20 monthly Plus product and a single-use [100% forever discount](https://polar.sh/docs/features/discounts) restricted to that product. It applies the discount by ID with code entry disabled and uses a unique [test inbox](https://resend.com/docs/dashboard/emails/send-test-emails). It confirms only a sandbox checkout showing $0 due and no payment or card setup.
+The script creates a private $15 monthly Plus product and a single-use [100% forever discount](https://polar.sh/docs/features/discounts) restricted to that product. It applies the discount by ID with code entry disabled and uses a unique [test inbox](https://resend.com/docs/dashboard/emails/send-test-emails). It confirms only a sandbox checkout showing $0 due and no payment or card setup.
 
-Polar reports $0 on the subscription and customer state, but $20 on the catalog price. The normal billing check would not grant Plus for that $0 amount. Only this script, after verifying the price ID, discount, subscription and paid $0 order, supplies the catalog amount to Carbon's in-memory plan lookup. It then revokes the subscription immediately and checks that access ends. This does not test webhook delivery, an actual renewal or a production entitlement. Hosted billing continues to reject discounts.
+Polar reports $0 on the subscription and customer state, but $15 on the catalog price. The normal billing check would not grant Plus for that $0 amount. Only this script, after verifying the price ID, discount, subscription and paid $0 order, supplies the catalog amount to Carbon's in-memory plan lookup. It then revokes the subscription immediately and checks that access ends. This does not test webhook delivery, an actual renewal or a production entitlement. Hosted billing continues to reject discounts.
 
 The script deletes the discount and archives the product. Polar retains sandbox history, including the synthetic customer and order. If interrupted or uncertain, use the printed run ID to find `Carbon Plus test <id>` in the sandbox. Check for a subscription, revoke it if still active, delete the discount and archive the product before another run. Retire the test token. Do not reuse the token in hosted services.
 
@@ -180,13 +180,17 @@ The service handles up to 100 regular UTF-8 files and 200 KiB including before a
 
 One Polar customer per workspace pays for unlimited members. The workspace owner manages billing, invitations and removals. A draft workspace only holds billing details until the service verifies an active subscription with Polar. The owner can refresh to recover a missed delivery. The browser return page never activates a plan.
 
-| Monthly plan | Weighted minutes | Compute at full use |
-| --- | ---: | ---: |
-| Plus · $20 | 30,000 | $9 |
-| Pro · $100 | 150,000 | $45 |
-| Max · $200 | 300,000 | $90 |
+| Monthly plan | Weighted minutes | Concurrent sandboxes | Starts per minute | Saved snapshots | Compute at full use |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Plus · $15 | 10,000 | 10 | 3 | 3 | $3 |
+| Pro · $50 | 50,000 | 50 | 8 | 10 | $15 |
+| Max · $100 | 150,000 | 150 | 15 | 25 | $45 |
 
 At [Boat's published rates](https://docs.boat.dev/pricing), a 4 GB machine costs $0.018/hour. 8 GB and 16 GB consume 2× and 4× minutes. The estimate excludes storage, network, fees and other overhead.
+
+Free stays local. These are workspace ceilings shared by all members, not reserved fleet capacity. Each new machine reservation or resume counts once for 60 seconds, even if stopped early. Renewals do not count as starts. Starting and stopping machines keep their slots until cleanup confirms the stop. The hosted v7 queue waits for capacity without charging minutes. The supervised beta still permits only one small machine across the fleet.
+
+Saved snapshots require a capable provider and worker. The hosted worker keeps them off. Where enabled, an activation reserves a slot while it builds. A replacement for the same project, creator, size and harness reuses that slot. A downgrade preserves existing slots but blocks new ones until usage falls below the new limit. Test builds do not retain a saved snapshot.
 
 ## Work, sleep and recovery
 

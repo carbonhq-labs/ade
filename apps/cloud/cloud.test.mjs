@@ -195,7 +195,7 @@ test("reserve the last weighted minutes exactly once, release on stop and reset 
   const { id } = await owner.call("create", input);
   assert.equal((await owner.call("overview")).workspaces[0].reserved, 7200);
   await owner.call("stop", { workspace, id });
-  await store.run(`UPDATE usage SET started=?,"end"=? WHERE machine=?`, now() - 449930, now(), id);
+  await store.run(`UPDATE usage SET started=?,"end"=? WHERE machine=?`, now() - 149930, now(), id);
   const results = await Promise.all([0, 1].map(() => fetch(url + "/resume", {
     method: "POST", headers: { authorization: "Bearer " + owner.token, "content-type": "application/json" },
     body: JSON.stringify({ workspace, id }),
@@ -231,13 +231,13 @@ test("switch plans in one checkout and recover a missed webhook from Polar", asy
   const second = await owner.call("checkout", { workspace, plan: "max" });
   assert.equal(first.url, second.url);
   const checkout = await polar.api.checkouts.get(first.url.split("/").at(-1));
-  assert.equal(checkout.amount, 20000);
+  assert.equal(checkout.amount, 10000);
   await owner.call("sync", { workspace });
   const current = async () => (await owner.call("overview")).workspaces[0];
   assert.equal((await current()).plan, null);
   checkout.status = "succeeded";
   const subscription = {
-    id: "subscription", product_id: checkout.product_id, amount: 20000, status: "active",
+    id: "subscription", product_id: checkout.product_id, amount: 10000, status: "active",
     currency: "usd", recurring_interval: "month", current_period_start: new Date().toISOString(),
     current_period_end: new Date(Date.now() + 100000).toISOString(),
   };
@@ -248,7 +248,7 @@ test("switch plans in one checkout and recover a missed webhook from Polar", asy
   subscription.amount = 0;
   await owner.call("sync", { workspace });
   assert.equal((await current()).plan, null);
-  subscription.amount = 20000;
+  subscription.amount = 10000;
   await owner.call("sync", { workspace });
   assert.equal((await current()).plan, "max");
   const guest = await account("guest");

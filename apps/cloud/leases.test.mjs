@@ -142,7 +142,7 @@ test("75-minute build extends Boat twice, recovers its tunnels and sleeps with n
 test("concurrent renewals cannot spend the last weighted minutes twice", async t => {
   const f = await setup(t);
   const ids = await Promise.all([f.create(), f.create({ kind: "atom" })]);
-  const budget = 30000 * 60;
+  const budget = 10000 * 60;
   const consumed = budget - (3600 + 120) * 4;
   await f.store.run(`INSERT INTO usage(machine,workspace,period,started,"end",weight) VALUES(?,?,?,?,?,1)`,
     ids[0], f.w.id, f.w.period, f.at - consumed, f.at);

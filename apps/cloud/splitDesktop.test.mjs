@@ -52,7 +52,7 @@ test("desktop registration and checkout require a signed event, and cancellation
     try {
       await assert.rejects(reader.store.all("SELECT * FROM split_checkout_tickets"), { code: "42501" });
     } finally { await reader.close(); }
-    assert.deepEqual(catalog.plans.map(p => [p.dollars, p.minutes]), [[20,30000],[100,150000],[200,300000]]);
+    assert.deepEqual(catalog.plans.map(p => [p.dollars, p.minutes]), [[15,10000],[50,50000],[100,150000]]);
     const login = { email: "owner@example.test", password: secret() };
     await call("onboarding/start", { email: login.email });
     await call("onboarding/finish", { ...login, name: "Owner", code: mail[0].code });
@@ -88,7 +88,7 @@ test("desktop registration and checkout require a signed event, and cancellation
     const { token } = await call("apiKeyCreate", { workspace, project, name: "Desktop fixture", days: 1, dailyLimit: 2,
       scopes: ["tasks:create","usage:read"], size: "small", harness: "claude_code", modelProvider: "anthropic",
       consent: { model, github: null, weight: 1, copy: null, branch: "", setup: 0 } });
-    assert.equal((await call("api/v1/usage", null, 200, token)).available, 30000 * 60);
+    assert.equal((await call("api/v1/usage", null, 200, token)).available, 10000 * 60);
     const task = () => ({ requestId: randomUUID(), prompt: "Check before starting" });
     await call("api/v1/tasks", task(), 202, token);
     const portal = await open("portal");

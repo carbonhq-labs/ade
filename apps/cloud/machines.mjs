@@ -7,7 +7,7 @@ import { leases } from "./leases.mjs";
 import { jobs } from "./jobs.mjs";
 import { checkPort, handoff, pendingHandoff, reconcileHandoff } from "./machineTools.mjs";
 
-export function machines(store, driver, models, configApi, { checkout, authSecret, clock = now, builds, pendingCompletion, tools, pauseDelivery, crewPins, removeCrew, activity, workerGuard, workerCapacity }) {
+export function machines(store, driver, models, configApi, { checkout, authSecret, clock = now, builds, pendingCompletion, tools, pauseDelivery, crewPins, removeCrew, activity, workerGuard, workerCapacity, onReserved }) {
   const { one, all, run, atomic, allowed } = store;
   const busy = new Map();
   const changingAccess = new Set();
@@ -256,6 +256,7 @@ export function machines(store, driver, models, configApi, { checkout, authSecre
       await api?.admit(m, !fresh);
       return { m, deadline: await lease.reserve(w, m) };
     });
+    onReserved?.(w.id);
     return exclusive(m.id, async () => {
       let initialPrompt;
       try {

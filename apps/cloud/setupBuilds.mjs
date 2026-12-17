@@ -71,6 +71,15 @@ export function setupBuilds(store, driver, recipes, enabled) {
     const heads = await recipes.heads(p, b.creator, config.repositories);
     return { config, heads };
   }
+  async function checkAllowance(b, plan) {
+    if (await one(`SELECT 1 FROM project_builds WHERE project=? AND creator=? AND size=? AND harness=? AND state='active'`,
+      b.project, b.creator, b.size, b.harness)) return;
+    const { used } = await one(`SELECT COUNT(*) AS used FROM (
+      SELECT DISTINCT b.project,b.creator,b.size,b.harness FROM project_builds b JOIN projects p ON p.id=b.project
+      WHERE p.workspace=? AND b.mode='activate' AND b.state IN ('building','active')
+    ) slots`, b.workspace);
+    requireThat(Number(used) <= plan.savedSnapshots, "This workspace has reached its saved snapshot limit.", 402);
+  }
   async function prepare(b, fleet, config, heads) {
     const logs = [];
     const log = async text => {
@@ -90,10 +99,11 @@ export function setupBuilds(store, driver, recipes, enabled) {
       const current = await resolve(b, fleet);
       requireThat(JSON.stringify(heads) === JSON.stringify(current.heads), "Branches moved.", 409);
       await atomic(async () => {
-        await store.access(b.workspace, b.creator, false, true);
+        const plan = store.paid(await store.access(b.workspace, b.creator, false, true));
         const latest = await fleet.recipe(b, await check(b));
         requireThat(latest.fingerprint === config.fingerprint && (b.mode === "test" || latest.snapshots), "Setup changed.", 409);
         if (b.mode === "activate") {
+          await checkAllowance(b, plan);
           await retire("project=? AND creator=? AND size=? AND harness=? AND id!=? AND state='active'",
             b.project, b.creator, b.size, b.harness, b.id);
         } else await run("INSERT INTO snapshot_cleanup VALUES(?) ON CONFLICT(name) DO NOTHING", b.snapshot);
@@ -126,9 +136,14 @@ export function setupBuilds(store, driver, recipes, enabled) {
       "This Boat account can’t save snapshots. Start a task with fresh setup instead.", 409);
     const { config, heads } = await resolve(b, fleet);
     b.snapshot = "carbon-" + b.id.replaceAll("-", "");
-    const started = await run(`INSERT INTO project_builds VALUES(?,?,?,?,?,?,'building',?,?,?,?,?,?,?,'[]') ON CONFLICT DO NOTHING`,
-      b.id, b.project, uid, request, b.version, b.mode, b.size, b.harness, now(), now(), config.fingerprint, b.snapshot, JSON.stringify(heads));
-    if (!started.changes) {
+    const started = await atomic(async () => {
+      const plan = store.paid(await store.access(w.id, uid, false, true));
+      const result = await run(`INSERT INTO project_builds VALUES(?,?,?,?,?,?,'building',?,?,?,?,?,?,?,'[]') ON CONFLICT DO NOTHING`,
+        b.id, b.project, uid, request, b.version, b.mode, b.size, b.harness, now(), now(), config.fingerprint, b.snapshot, JSON.stringify(heads));
+      if (result.changes && b.mode === "activate") await checkAllowance(b, plan);
+      return result.changes;
+    });
+    if (!started) {
       const retry = await previous();
       requireThat(retry, "A build is already running for this project.", 409);
       return retry;

@@ -38,7 +38,9 @@ async function runWorker(config, connect) {
   let owner, driver;
   try {
     const hosted = config.profile === "boat" && !!config.organizationId;
-    owner = await acquireWorker(store, hosted, config.boatWindow ? 1 : 8);
+    owner = await acquireWorker(store, hosted, {
+      supervised: !!config.boatWindow, delivery: config.delivery, limits: () => driver.fleetLimits,
+    });
     driver = await connect(owner.guard);
     await owner.guard();
     const dispatch = new AsyncLocalStorage();
@@ -63,7 +65,9 @@ async function runWorker(config, connect) {
     const pendingCompletion = app.workflowSecret ? async id => await store.one(`SELECT 1 FROM schedule_runs WHERE machine=? AND finished IS NULL
       UNION ALL SELECT 1 FROM review_rounds WHERE machine=? AND state IN ('Reviewing','Sending','Publishing')`, id, id)
       || await workflows?.delivery?.pending(id) : undefined;
+    const pendingStarts = new Set();
     const fleet = machines(guarded, driver, models, environment, { activity, authSecret, builds, workerGuard: owner.guard,
+      onReserved: workspace => pendingStarts.delete(workspace),
       checkout: config.publisher ? (...args) => workflows.delivery.checkout(...args) : undefined,
       pendingCompletion, workerCapacity: app.workflowSecret ? owner.capacity : undefined });
     const catalog = { apiAccess: true, agents: driver.simulated ? { claude_code: agents.claude_code } : agents,
@@ -112,14 +116,42 @@ async function runWorker(config, connect) {
       await owner.guard();
       await queue.finish(claim, outcome);
     }
+    async function needsStart(job) {
+      if (config.delivery) {
+        if (job.action === "create") return true;
+        const resume = job.action === "workflow" && job.workflow.action === "taskResume";
+        if (resume || (job.action === "reply" && job.desktop)) {
+          const id = resume ? job.workflow.data.id : job.machine;
+          const machine = await store.one("SELECT kind,state FROM machines WHERE id=? AND workspace=?", id, job.workspace);
+          return machine?.state === "stopped" && (resume || machine.kind === "atom");
+        }
+      }
+      return workflows && workflows.needsStart(job);
+    }
     async function poll() {
       while (!closing && running.size < 4) {
         if (config.boatWindow) checkTime(config.boatWindow);
         await owner.guard();
-        const claim = await queue.claim(owner.id, workflows?.ready);
+        let launching = false;
+        const blocked = new Set();
+        const scan = {};
+        const claim = await queue.claim(owner.id, async job => {
+          if (!await needsStart(job)) return true;
+          if (blocked.has(job.workspace)) return false;
+          if (!await owner.available(job.workspace, pendingStarts.size, scan)) {
+            blocked.add(job.workspace);
+            return false;
+          }
+          launching = true;
+          return true;
+        });
         if (!claim) break;
+        if (launching) pendingStarts.add(claim.job.workspace);
         const work = processClaim(claim).catch(() => console.error("Dispatch result unconfirmed", claim.id))
-          .finally(() => running.delete(claim));
+          .finally(() => {
+            pendingStarts.delete(claim.job.workspace);
+            running.delete(claim);
+          });
         running.set(claim, work);
       }
     }

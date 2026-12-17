@@ -9,6 +9,7 @@ import { parseEnv } from "node:util";
 import pg from "pg";
 import { edge, sendmail, settings } from "./cloudflare/image/start.mjs";
 import { buildContext } from "./cloudflare/configure.mjs";
+import { currentLimits } from "./fixture-hosted.mjs";
 import { login } from "./splitRoles.mjs";
 import { secret } from "./store.mjs";
 
@@ -131,7 +132,7 @@ if env | grep -Eq '^(CARBON_|ROLE|INSTANCE|MAIL_TOKEN|BOAT_CREDENTIAL|BOAT_API_K
 case "$*" in
   "login --key-stdin --json") test "$(cat)" = "${boat}"; touch "$HOME/logged-in" ;;
   "limits --all --json") test -f "$HOME/logged-in"; test ! -f "$HOME/credential"
-    echo '{"machineTypes":[{"type":"small","available":true}]}' ;;
+    echo '${JSON.stringify({ currentLimits, machineTypes: [{ type: "small", available: true }] })}' ;;
   *) exit 1 ;;
 esac`, { mode: 0o755 });
     for (const [index, role] of roles.entries()) {
