@@ -27,6 +27,7 @@ export const taskActivitySchema = postgres => `
 
 const labels = {
   started: ["Machine started"], resumed: ["Machine resumed"], stopped: ["Machine stopped"],
+  cleanup: ["Disk removal approved", null, true],
   asleep: ["Machine went to sleep"], halted: ["Machine stopped unexpectedly", "failed"],
   message: ["Sent a message"], queued: ["Queued a message"], answered: ["Answered an agent request"],
   completed: ["Agent finished", "completed"], failed: ["Agent turn failed", "failed"], interrupted: ["Agent turn interrupted"],

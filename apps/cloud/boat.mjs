@@ -111,6 +111,25 @@ function processId(pid) {
   return String(pid);
 }
 
+export function privateCleanupDriver(guard, config, teamId, reconcile, boat = runBoat) {
+  const command = async (...args) => {
+    await guard();
+    return boat(...args);
+  };
+  const allocation = hostedAllocation(async (...args) => {
+    const limits = JSON.parse(await command("limits", "--all", "--json"));
+    requireThat(limits?.teamId === teamId, "Boat organization mismatch.", 503);
+    return command(...args);
+  }, config);
+  return {
+    verifyStopped: (id, provider) => allocation.verifyStop(id, provider, true),
+    stop(m, remove) {
+      requireThat(remove && m.state === "stopped", "Only stopped disk cleanup is available.", 409);
+      return allocation.removeStopped(m.id, m.provider, reconcile);
+    },
+  };
+}
+
 export async function privateTaskDriver(guard, { boat = runBoat, forward = fetch, openTunnel = tunnel, api, github = fetch, onLimit } = {}, config) {
   const window = config.boatWindow;
   const fenced = (fn, cleanup = false) => async (...args) => {
