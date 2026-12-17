@@ -94,11 +94,16 @@ export function sessionRows(items: SessionIndexItem[]): SessionListRow[] {
   return rows;
 }
 
-/// One run of rows: a split group, a project, or the chats under no attached
-/// project. A project run is drawn under its own row, which opens and closes it.
+export type ThreadGrouping = {
+  groupBy: "None" | "Projects" | "Folders";
+  labels: ReturnType<typeof organization>;
+  folders: string[];
+};
+
 export type SessionGroup =
   | { kind: "group"; id: number; rows: SessionListRow[] }
   | { kind: "project"; project: Project; rows: SessionListRow[]; asideFrom: number }
+  | { kind: "folder"; name: string; rows: SessionListRow[]; asideFrom: number }
   | { kind: "other"; rows: SessionListRow[]; asideFrom: number };
 
 /// Three untouched days set a session aside without being asked.
@@ -210,6 +215,7 @@ export function sessionGroups(
   live?: LiveSessions,
   splits: SplitGroup[] = [],
   withEmpty = false,
+  grouping?: ThreadGrouping,
 ): SessionGroup[] {
   // A split group is drawn as its own run, in grid order, and its members
   // nowhere else. Rows only, no rails: a member's children stay under the
@@ -245,7 +251,10 @@ export function sessionGroups(
   type Bucket = { pinned: SessionListRow[]; rest: SessionListRow[]; aside: SessionListRow[] };
   const buckets = new Map<string, Bucket>();
   const bucket = (nest: SessionListRow[]) => {
-    const key = projectOf(projects, nest[0].item.projectPath)?.path ?? "";
+    const root = nest[0].item;
+    const key = grouping?.groupBy === "None" ? ""
+      : grouping?.groupBy === "Folders" ? grouping.labels[root.sessionId]?.folders[0] ?? ""
+      : projectOf(projects, root.projectPath)?.path ?? "";
     let b = buckets.get(key);
     if (!b) buckets.set(key, (b = { pinned: [], rest: [], aside: [] }));
     return b;
@@ -261,11 +270,20 @@ export function sessionGroups(
     return { rows: [...b.pinned, ...b.rest, ...b.aside], asideFrom: b.pinned.length + b.rest.length };
   };
 
+  const other = runOf("");
+  if (grouping?.groupBy === "None") {
+    return other.rows.length ? [...splitRuns, { kind: "other", ...other }] : splitRuns;
+  }
+  if (grouping?.groupBy === "Folders") {
+    const folders = grouping.folders.filter(name => withEmpty || buckets.has(name));
+    if (other.rows.length) folders.push("");
+    return [...splitRuns, ...folders.map(name => ({ kind: "folder" as const, name, ...runOf(name) }))];
+  }
+
   const projectRuns: SessionGroup[] = projectOrder(projects).flatMap((project) => {
     const run = runOf(project.path);
     return run.rows.length || withEmpty ? [{ kind: "project" as const, project, ...run }] : [];
   });
-  const other = runOf("");
 
   return [
     ...splitRuns,
@@ -297,8 +315,9 @@ export function sessionUnits(
   projects: Project[] = [],
   live?: LiveSessions,
   splits: SplitGroup[] = [],
+  grouping?: ThreadGrouping,
 ): SessionIndexItem[][] {
-  return sessionGroups(items, projects, live, splits).map((group) =>
+  return sessionGroups(items, projects, live, splits, false, grouping).map((group) =>
     group.rows.map((row) => row.item),
   );
 }

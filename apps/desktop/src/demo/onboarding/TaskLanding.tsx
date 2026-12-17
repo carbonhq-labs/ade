@@ -1,3 +1,4 @@
+import { useThreadView } from "@/hooks/useThreadView";
 import { ChatBubbleOvalLeftIcon } from "@heroicons/react/16/solid";
 import { useState, type ReactNode } from "react";
 
@@ -30,6 +31,7 @@ export default function TaskLanding({ profile, project, changeProject, onRemove,
   children: ReactNode;
 }) {
   const narrow = useViewportWidth() < RAIL_W + SIDEBAR_MIN + CHAT_MIN;
+  const threads = useThreadView("Projects", "demo.projects");
   const [sidebar, setSidebar] = useState<boolean>();
   const open = sidebar ?? !narrow;
   const width = usePaneWidth("sidebar");
@@ -94,7 +96,7 @@ export default function TaskLanding({ profile, project, changeProject, onRemove,
         onAtoms={() => show("Atoms")} onSpaces={() => show("Spaces")} onAutomations={() => show("Automations")}
         onDesign={() => show("Design")} onIssues={() => show("Issues")}
         footer={<ProfileMenu profile={profile} onProfile={onProfile} onSettings={onSettings} />} />}
-      sidebar={<Sidebar
+      sidebar={<Sidebar threads={threads}
         collapsed={false} projects={[project]} space={null} profiles={[]} profileAppearances={{}} onProfileChange={() => {}}
         search={search} onSearchChange={setSearch} searchOpen={searchOpen} onSearchOpenChange={setSearchOpen}
         onNewSession={newTask} onNewSessionInProject={newTask} onRemoveProject={onRemove}
@@ -107,7 +109,7 @@ export default function TaskLanding({ profile, project, changeProject, onRemove,
         archivedShown={list === "settled"} archivedRequested={list === "settled"}
         onToggleArchived={() => setList(list === "settled" ? "active" : "settled")}
         items={[]} groups={[]} drafts={[]} statusBySession={{}} askingSessions={new Set()} selectedSessionId={null}
-        openDraftId={null} onOpenDraft={() => {}} onDeleteDraft={() => {}} prFor={() => undefined} splitLearned
+        openDraftId={null} onOpenDraft={() => {}} onDeleteDraft={() => {}} prFor={() => undefined}
         onSelect={() => {}} onDropSession={() => {}} onSetFlags={async () => {}} onFork={async () => {}}
         onDelete={async () => {}} onDetach={async () => {}} onMarkUnread={() => {}} onArchiveChats={() => {}}
         updateStatus={null} updateManual="idle" />}

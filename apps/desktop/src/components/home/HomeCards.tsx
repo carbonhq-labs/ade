@@ -8,6 +8,9 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useWorkspacePreview } from "@/components/WorkspacePreview";
+import { sessionBranch } from "@/lib/pr";
 import AgentIcon from "@/components/AgentIcon";
 import AgentRecordsNote from "@/components/AgentRecordsNote";
 import Orb from "@/components/Orb";
@@ -24,6 +27,7 @@ import {
   signedDelta,
   type DayCell,
   type Heatmap,
+  type WeekStats,
 } from "@/lib/home";
 import {
   combinedRemaining,
@@ -44,7 +48,7 @@ type HomeCardsProps = {
   /// Sessions waiting on an answer from the reader.
   asking?: ReadonlySet<string>;
   prFor: (repoPath: string, branch: string | null) => PrMark | undefined;
-  onOpenSession: (sessionId: string) => void;
+  onOpenSession: (sessionId: string, target?: "pr") => void;
   /// Whether tokens spent in this working directory belong to the scope, the
   /// way `sessions` was narrowed. Tokens come from every agent on this Mac,
   /// Carbon's sessions or not. Keep it stable, or the tokens are refiltered every render.
@@ -77,6 +81,8 @@ export default function HomeCards({
   heatmap,
   onAgentRecordsSettings,
 }: HomeCardsProps) {
+  const preview = useWorkspacePreview();
+  const noun = preview ? "threads" : "sessions";
   // The calendar day is a dependency so a page left open past midnight moves on.
   const today = new Date().toDateString();
   const week = useMemo(() => buildWeekStats(sessions, new Date()), [sessions, today]);
@@ -84,7 +90,7 @@ export default function HomeCards({
   // Settled and set-aside sessions are history: counted above, not offered as
   // somewhere to go back to.
   const live = useMemo(() => sessions.filter((s) => !s.archived && !s.aside), [sessions]);
-  const recent = useMemo(() => recentSessions(live, RECENT_ROWS), [live]);
+  const recent = useMemo(() => recentSessions(live, preview ? live.length : RECENT_ROWS), [live, preview]);
   const prs = useMemo(() => sessionPrs(live, prFor), [live, prFor]);
 
   return (
@@ -98,12 +104,20 @@ export default function HomeCards({
             : <ActivityHeatmap {...heatmap} />}
         </Card>
 
-        <Card icon={History} title="Recent sessions" className="col-span-2 @3xl:col-span-6">
+        <Card icon={History} title={`Recent ${noun}`} className="col-span-2 @3xl:col-span-6">
           {recent.length ? (
-            <ul className="px-1.5 pb-1.5">
+            <ul className={cn("px-1.5", preview
+              ? "scrollbar-overlay mb-1.5 max-h-39 overflow-y-auto overscroll-contain"
+              : "pb-1.5")}>
               {recent.map((session) => (
                 <li key={session.sessionId}>
-                  <Row
+                  {preview ? (
+                    <preview.HomeRow session={session} kind="thread"
+                      status={statusBySession[session.sessionId] ?? session.status}
+                      asking={asking?.has(session.sessionId)}
+                      pr={prFor(session.projectPath, sessionBranch(session))}
+                      onClick={() => onOpenSession(session.sessionId)} />
+                  ) : <Row
                     onClick={() => onOpenSession(session.sessionId)}
                     mark={
                       <StatusMark
@@ -113,12 +127,12 @@ export default function HomeCards({
                     }
                     title={session.title}
                     meta={`${basename(session.projectPath)} · ${relativeTime(session.modified)}`}
-                  />
+                  />}
                 </li>
               ))}
             </ul>
           ) : (
-            <Empty>{sessions.length ? "No open sessions." : "No sessions yet."}</Empty>
+            <Empty>{sessions.length ? `No open ${noun}.` : `No ${noun} yet.`}</Empty>
           )}
         </Card>
 
@@ -134,27 +148,32 @@ export default function HomeCards({
         >
           {prs.length ? (
             <>
-              <ul className="px-1.5">
+              <ul className={cn("px-1.5", preview && prs.length <= PR_ROWS && "pb-1.5")}>
                 {prs.slice(0, PR_ROWS).map(({ session, pr }) => (
                   <li key={`${session.projectPath}#${pr.number}`}>
-                    <Row
+                    {preview ? (
+                      <preview.HomeRow session={session} kind="pr" pr={pr}
+                        onClick={() => onOpenSession(session.sessionId, "pr")} />
+                    ) : <Row
                       onClick={() => onOpenSession(session.sessionId)}
                       mark={<PrStateIcon pr={pr} strokeWidth={1.5} />}
                       title={session.title}
                       meta={[`#${pr.number}`, basename(session.projectPath), checksLabel(pr)]
                         .filter(Boolean)
                         .join(" · ")}
-                    />
+                    />}
                   </li>
                 ))}
               </ul>
-              <p className="px-4 pt-1 pb-3 text-xs text-muted-foreground">
-                {prs.length > PR_ROWS ? `${prs.length - PR_ROWS} more` : " "}
-              </p>
+              {(!preview || prs.length > PR_ROWS) && (
+                <p className="px-4 pt-1 pb-3 text-xs text-muted-foreground">
+                  {prs.length > PR_ROWS ? `${prs.length - PR_ROWS} more` : " "}
+                </p>
+              )}
             </>
           ) : (
             <Empty>
-              {live.length ? "No pull requests on these sessions' branches." : "No pull requests yet."}
+              {live.length ? `No pull requests on these ${noun}' branches.` : "No pull requests yet."}
             </Empty>
           )}
         </Card>
@@ -420,58 +439,69 @@ function UsageRecap() {
 /// This week beside last week through the same weekday, over a bar per day.
 function WeekActivity({
   days,
+  dayDetails,
   todayIndex,
   sessions,
   projects,
   sessionsDelta,
   projectsDelta,
-}: {
-  days: number[];
-  todayIndex: number;
-  sessions: number;
-  projects: number;
-  sessionsDelta: number;
-  projectsDelta: number;
-}) {
+}: WeekStats) {
+  const preview = useWorkspacePreview();
   const max = Math.max(...days, 1);
 
   return (
     <div className="flex flex-1 flex-col justify-between gap-3 px-4 pb-3">
       <div
-        role="img"
-        aria-label={`Sessions per day: ${days
+        role={preview ? "group" : "img"}
+        aria-label={preview ? "Sessions per day" : `Sessions per day: ${days
           .slice(0, todayIndex + 1)
           .map((count, i) => `${WEEKDAYS[i]} ${count}`)
           .join(", ")}`}
         className="flex gap-1.5"
       >
-        {days.map((count, i) => (
-          <div key={WEEKDAYS[i]} className="flex min-w-0 flex-1 flex-col items-center gap-1">
-            <div className="flex h-10 w-full items-end">
-              <div
+        {days.map((count, i) => {
+          const bar = (
+            <div key={WEEKDAYS[i]} tabIndex={preview ? 0 : undefined}
+              className="flex min-w-0 flex-1 flex-col items-center gap-1 rounded-[3px] focus-visible:outline-1 focus-visible:outline-ring">
+              <div className="flex h-10 w-full items-end">
+                <div
+                  className={cn(
+                    "min-h-0.5 w-full rounded-[3px]",
+                    count === 0
+                      ? i > todayIndex
+                        ? "bg-foreground/[0.04]"
+                        : "bg-foreground/10"
+                      : i === todayIndex
+                        ? "bg-primary"
+                        : "bg-primary/45",
+                  )}
+                  style={{ height: `${(count / max) * 100}%` }}
+                />
+              </div>
+              <span
                 className={cn(
-                  "min-h-0.5 w-full rounded-[3px]",
-                  count === 0
-                    ? i > todayIndex
-                      ? "bg-foreground/[0.04]"
-                      : "bg-foreground/10"
-                    : i === todayIndex
-                      ? "bg-primary"
-                      : "bg-primary/45",
+                  "text-[0.625rem] leading-none",
+                  i === todayIndex ? "text-foreground" : "text-muted-foreground/70",
                 )}
-                style={{ height: `${(count / max) * 100}%` }}
-              />
+              >
+                {WEEKDAYS[i][0]}
+              </span>
             </div>
-            <span
-              className={cn(
-                "text-[0.625rem] leading-none",
-                i === todayIndex ? "text-foreground" : "text-muted-foreground/70",
-              )}
-            >
-              {WEEKDAYS[i][0]}
-            </span>
-          </div>
-        ))}
+          );
+          if (!preview) return bar;
+          const day = dayDetails[i];
+          const date = day.date.toLocaleDateString(undefined, DAY_FORMAT);
+          const summary = i > todayIndex ? "Upcoming" : `${plural(count, "session")} · ${plural(day.projects, "project")}`;
+          return (
+            <Tooltip key={WEEKDAYS[i]}>
+              <TooltipTrigger asChild aria-label={date}>{bar}</TooltipTrigger>
+              <TooltipContent className="flex-col gap-0.5">
+                <span className="font-medium">{date}</span>
+                <span className="text-muted-foreground tabular-nums">{summary}</span>
+              </TooltipContent>
+            </Tooltip>
+          );
+        })}
       </div>
 
       <dl className="flex flex-col gap-2">

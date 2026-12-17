@@ -14,6 +14,8 @@ import {
   X,
 } from "lucide-react";
 
+import { PullFields, PullComment, PullDiff } from "./workspace/PullControls";
+import { PullOverview, PullGuide } from "./workspace/PullDetails";
 import Avatar from "@/components/Avatar";
 import OpenInButton from "@/components/OpenInButton";
 import PrStateIcon from "@/components/PrStateIcon";
@@ -154,7 +156,8 @@ export default function PrPanel({
           // ahead of settled ones, so row zero is the one being worked on and
           // opening it costs the reader nothing they didn't want.
           <PrRow
-            key={pr.number}
+            key={cwd + pr.url}
+            cwd={cwd} refresh={refresh}
             pr={pr}
             defaultOpen={i === 0}
             collapsible={prs.length > 1}
@@ -293,12 +296,14 @@ export function MissingCli({
 /// One pull request: a row that says what it is and how big it is, opening onto
 /// whether it can land, what the checks say, and what was left on it.
 function PrRow({
-  pr,
+  cwd, refresh, pr,
   defaultOpen,
   collapsible,
   acting,
   act,
 }: {
+  cwd: string;
+  refresh: () => void;
   pr: PullRequest;
   defaultOpen: boolean;
   /// False when this is the only PR on the branch. It is then always open, its
@@ -310,6 +315,8 @@ function PrRow({
   act: (number: number, action: PrAction) => Promise<void>;
 }) {
   const [collapsed, setCollapsed] = useState(!defaultOpen);
+  const [view, setView] = useState("Overview");
+  const controls = { cwd, pr, refresh };
   const open = !collapsible || !collapsed;
   const checks = summarizeChecks(pr.checks);
 
@@ -379,6 +386,14 @@ function PrRow({
 
       {open && (
         <div className="flex flex-col gap-4 pb-3">
+          <div className="flex flex-wrap gap-1 px-3">
+            {["Overview", "Guide", "Diff"].map(tab =>
+              <Button key={tab} variant={view === tab ? "secondary" : "outline"} size="sm" className="rounded-full px-3"
+                aria-pressed={view === tab} onClick={() => setView(tab)}>{tab}</Button>)}
+          </div>
+          {view === "Guide" ? <PullGuide pr={pr} /> : view === "Diff" ? <PullDiff {...controls}/> : null}
+          <div className={view === "Overview" ? "contents" : "hidden"}>
+          <PullOverview pr={pr}><PullFields {...controls}/></PullOverview>
           {/* Nothing left to say about a merged PR's *readiness*: it has no base
               worth naming once the work is on it, and the header already carries
               the merge glyph. The word "Merged" alone was a whole row repeating
@@ -431,6 +446,8 @@ function PrRow({
               <p className="px-3 py-1 text-ui text-muted-foreground">Nothing left on it yet.</p>
             )}
           </Section>
+          <PullComment {...controls}/>
+          </div>
         </div>
       )}
     </div>
@@ -637,7 +654,7 @@ function Readiness({
               // colour across a single fill.
               <div
                 className={cn(
-                  "flex items-center rounded-[min(var(--radius-md),12px)] shadow-(--shadow-button)",
+                  "flex items-center rounded-full shadow-(--shadow-button)",
                   // The not-ready dim, which is about the PR rather than about
                   // a write in flight — those two must not stack, or a merge
                   // started from a not-ready PR fades twice.
@@ -654,7 +671,7 @@ function Readiness({
                     three near-identical actions. */}
                 <Button
                   size="sm"
-                  className={cn(MERGE_FILL, BUSY, "rounded-r-none")}
+                  className={cn(MERGE_FILL, BUSY, "rounded-l-full rounded-r-none")}
                   disabled={acting}
                   title={ready ? undefined : "This pull request is not ready to merge"}
                   onClick={() => setConfirming(true)}
@@ -670,7 +687,7 @@ function Readiness({
                       className={cn(
                         MERGE_FILL,
                         BUSY,
-                        "rounded-l-none px-1.5 shadow-(--accent-merge-seam)",
+                        "rounded-r-full rounded-l-none px-1.5 shadow-(--accent-merge-seam)",
                       )}
                       disabled={acting}
                       aria-label="Merge method"

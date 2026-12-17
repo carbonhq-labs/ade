@@ -1,3 +1,4 @@
+import { useWorkspacePreview } from "@/components/WorkspacePreview";
 import { Fragment, useRef, useState, type ReactNode } from "react";
 import { Popover } from "radix-ui";
 import { ChevronDown, ChevronUp, FileDiff, FileText, GitBranch, GripVertical, Globe, Image, Link, Monitor, MoreHorizontal, Plus, Search, SlidersHorizontal } from "lucide-react";
@@ -187,6 +188,7 @@ export default function PinnedSummary({
   const done = subagents.filter((run) => run.done).length;
   const running = subagents.filter((run) => !run.done && (busy || (run.taskId !== null && liveTaskIds.has(run.taskId)))).length;
   const unfinished = subagents.length - done - running;
+  const preview = useWorkspacePreview();
   const showWorkspace = visible("workspace");
   const showGit = (visible("branch") && branch) || visible("changes");
   const showPrs = visible("prs") && (prs.length > 0 || prsLoading || prsError !== null);
@@ -210,8 +212,10 @@ export default function PinnedSummary({
   const renderSection: Record<SummarySectionId, (at: { index: number; reorder: Reorder }) => ReactNode> = {
     workspace: (at) => <SummarySection label="Workspace" {...at}>
       <div className="flex min-h-8 min-w-0 items-center gap-2.5 px-2.5 text-xs text-foreground/80">
-        <Monitor className="size-4 shrink-0 text-muted-foreground" />
-        <span className="min-w-0 flex-1 truncate" title={cwd}>{environment}</span>
+        {preview?.demo ? <preview.Machine sessionId={sessionId} display="summary" /> : <>
+          <Monitor className="size-4 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate" title={cwd}>{environment}</span>
+        </>}
         <span className={cn("max-w-32 truncate text-muted-foreground", trailing)} title={worktree ?? "Current checkout"}>{worktree ?? "Current checkout"}</span>
       </div>
       <OpenInButton path={cwd} variant="details" />

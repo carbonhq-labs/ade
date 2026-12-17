@@ -13,6 +13,7 @@ import SentMessageEditAction, { SentMessageInlineEditor, useSentMessageEditing }
 import { useChatSession, useSessionPath } from "@/hooks/useChatSession";
 import { AtomConversation } from "@/components/atoms/AtomConversation";
 import { isAtomSession } from "@/components/atoms/types";
+import { useWorkspacePreview } from "@/components/WorkspacePreview";
 import { parseAtomReply } from "@/lib/atomReply";
 import { absolutePath } from "@/lib/filePath";
 import { basename } from "@/lib/format";
@@ -123,7 +124,8 @@ export default function UserMessage({
   const reactions = useAtomMessageReactions(reactable ? eventId : undefined, "end");
   const original = stripSenderPrefix(text, from);
   const inAtom = !!atom || isAtomSession({ projectPath: sessionCwd ?? "" }, null);
-  const reply = inAtom && !from ? parseAtomReply(original) : null;
+  const preview = useWorkspacePreview();
+  const reply = (inAtom || preview) && !from ? parseAtomReply(original) : null;
   const body = withLineBreaks(reply?.message ?? original);
   // The prompt's own links are what bound an issue tag's title, and they are
   // persisted — so a message replayed after a restart reads exactly as it did

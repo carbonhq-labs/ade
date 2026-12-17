@@ -1,22 +1,29 @@
+import { useWorkspacePreview } from "@/components/WorkspacePreview";
 import { Cog6ToothIcon } from "@heroicons/react/16/solid";
 import { HoverCard } from "radix-ui";
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   ArchiveRestore,
-  Check,
-  CheckCheck,
   Circle,
   CircleDashed,
   Clock3,
   Ellipsis,
   GitBranchPlus,
+  FolderMinus,
   Unlink,
   Pin,
   Plus,
   Trash2,
   Undo2,
 } from "lucide-react";
+import ThreadHeader from "@/components/sidebar/ThreadHeader";
+import { RowAge, ThreadContent, ThreadGrip, ThreadPull } from "@/components/sidebar/ThreadContent";
+import type { ThreadView } from "@/hooks/useThreadView";
+import type { BranchMark } from "@/lib/pr";
+import { useSessionDerived } from "@/lib/sessionStore";
+import { atomPreview } from "@/components/atoms/types";
+import { ThreadActions, ThreadMenuItems, UnavailableThreadActions } from "@/components/sidebar/ThreadActions";
 import ProfileSwitcher from "@/components/ProfileSwitcher";
 import EditProjectDialog, { type ProjectEdit } from "@/components/sidebar/EditProjectDialog";
 import { describeMachine } from "@/components/projects/Machine";
@@ -42,10 +49,11 @@ import type { ProfileAppearances } from "@/lib/profileAppearance";
 import Orb from "@/components/Orb";
 import CrewAvatar from "@/components/CrewAvatar";
 
-import PrStateIcon, { prStateLabel } from "@/components/PrStateIcon";
+import PrStateIcon from "@/components/PrStateIcon";
 import UpdateRow from "@/components/UpdateRow";
 import PanelLeftIcon from "@/components/icons/PanelLeftIcon";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuClass } from "@/components/ui/dropdown-menu";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -68,7 +76,7 @@ import { burstConfetti } from "@/lib/confetti";
 import { crewAvatarState } from "@/lib/crewAvatars";
 import type { ManualCheck } from "@/hooks/useUpdater";
 import { startSessionDrag, type DropTarget } from "@/lib/dragSession";
-import { isToday, relativeTime } from "@/lib/format";
+import { basename, isToday, relativeTime } from "@/lib/format";
 import { groupName, type SplitGroup } from "@/lib/groups";
 import { sessionBranch } from "@/lib/pr";
 import { serverConnected, serverName, useServers } from "@/lib/servers";
@@ -79,7 +87,6 @@ import { useSidebarResize } from "@/components/ResizeHandle";
 import { useJumpDigit } from "@/lib/digitChords";
 import { cn } from "@/lib/utils";
 import type {
-  PrMark,
   Project,
   SessionIndexItem,
   SessionStatus,
@@ -95,6 +102,12 @@ export const SEARCH_INPUT_ID = "sidebar-search";
 const CLOSED_PROJECTS_KEY = "ade.closedProjects";
 
 type SidebarProps = {
+  threads: ThreadView;
+  onTransform?: (item: SessionIndexItem) => void;
+  onOpenTab?: (id: string) => void;
+  onError?: (error: string) => void;
+  onMarkAllRead?: () => void;
+  hero?: React.ReactNode;
   cloudTasks?: React.ReactNode;
   // Already scoped to the space and to `search` by the caller, so the list and
   // the ⌘⇧↑/↓ walk step through exactly the same rows.
@@ -122,7 +135,7 @@ type SidebarProps = {
   /// The pull request this session's branch is marked with — open, draft or
   /// merged — or nothing. A lookup rather than a field on the item, because
   /// pull requests are read per repo and the index knows nothing about them.
-  prFor: (repoPath: string, branch: string | null) => PrMark | undefined;
+  prFor: (repoPath: string, branch: string | null) => BranchMark | undefined;
   selectedSessionId: string | null;
   collapsed: boolean;
   /// Drawn as the rail's hover card over the content rather than docked
@@ -137,8 +150,6 @@ type SidebarProps = {
   /// A row dropped on the transcript column: `anchor` is the session it landed
   /// beside. Unused in the settled list, where nothing is dragged.
   onDropSession: (target: DropTarget, dropped: string) => void;
-  /// The reader has made a group at some point, so the drag needs no teaching.
-  splitLearned: boolean;
   onNewSession: () => void;
   /// Saved tasks not yet started, scoped by the caller like `items`. Drawn in
   /// the drafts view alone, grouped under their projects.
@@ -311,6 +322,12 @@ const FOLD_IN_MS = 340;
 const FOLD_OUT_MS = 260;
 
 export default function Sidebar({
+  threads,
+  onTransform,
+  onOpenTab,
+  onError,
+  onMarkAllRead,
+  hero,
   cloudTasks,
   items,
   search,
@@ -327,7 +344,6 @@ export default function Sidebar({
   onPrefetch,
   groups: splits,
   onDropSession,
-  splitLearned,
   onNewSession,
   onSetFlags,
   onFork,
@@ -387,12 +403,14 @@ export default function Sidebar({
     () => (archivedShown ? undefined : { statusBySession, asking: askingSessions }),
     [archivedShown, statusBySession, askingSessions],
   );
-  const searching = search.trim() !== "";
+  const { grouping, density, filter } = threads;
+  const searching = search.trim() !== "" || (!archivedShown && filter !== "All");
+  const byProject = grouping.groupBy === "Projects";
   // No split runs in the settled list. A project with no chats is drawn only in
   // the live list, where it is a way in to a new chat.
   const groups = useMemo(
-    () => sessionGroups(items, projects, live, archivedShown ? [] : splits, !archivedShown && !searching),
-    [items, projects, live, archivedShown, splits, searching],
+    () => sessionGroups(items, projects, live, archivedShown ? [] : splits, !archivedShown && !searching, grouping),
+    [items, projects, live, archivedShown, splits, searching, grouping],
   );
   const rowCount = useMemo(
     () => groups.reduce((n, group) => n + group.rows.length, 0),
@@ -437,13 +455,17 @@ export default function Sidebar({
   // new session is selected before its row reaches the index.
   const revealed = useRef<string | null>(null);
   useEffect(() => {
+    if (!byProject) {
+      revealed.current = null;
+      return;
+    }
     if (!selectedSessionId || revealed.current === selectedSessionId) return;
     const group = groups.find((g) => g.kind !== "group" && g.rows.some((r) => r.item.sessionId === selectedSessionId));
     if (!group || group.kind === "group") return;
     revealed.current = selectedSessionId;
     setOpen(group.kind === "project" ? group.project.path : "", true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedSessionId, groups]);
+  }, [selectedSessionId, groups, byProject]);
 
   const projectRows = groups.filter((g) => g.kind === "project");
   const reorder = useDragReorder(
@@ -462,7 +484,7 @@ export default function Sidebar({
   }, [collapsed]);
   useEffect(() => {
     listRef.current?.scrollTo({ top: 0 });
-  }, [archivedRequested, space, draftsShown]);
+  }, [archivedRequested, space, draftsShown, grouping.groupBy, filter]);
 
   // Read for the re-render alone: a server dropping or coming back moves the
   // dimming on its rows and projects.
@@ -493,15 +515,16 @@ export default function Sidebar({
         ? `No drafts in ${space}.`
         : "No drafts yet."
     : searching
-      ? `No tasks matching "${search.trim()}".`
+      ? search.trim() ? `No threads matching "${search.trim()}".` : "No matching threads."
       : space
         ? archivedShown
           ? `Nothing settled in ${space}.`
-          : `No tasks in ${space}.`
+          : `No threads in ${space}.`
         : archivedShown
           ? "Nothing settled yet."
-          : "No tasks yet.";
+          : "No threads yet.";
 
+  const workspacePreview = useWorkspacePreview();
   // Filled by `sessionRow` as this render draws rows, read after it commits.
   const visible = useRef<string[]>([]);
   const reported = useRef<string | null>(null);
@@ -524,6 +547,9 @@ export default function Sidebar({
     <SessionRow
       key={item.sessionId}
       item={item}
+      jumpSlot={workspacePreview && listed && visible.current.length <= 10 ? visible.current.length - 1 : undefined}
+      detailed={density === "Detailed"}
+      grouped={grouping.groupBy !== "None"}
       depth={depth}
       guides={guides}
       opens={opens}
@@ -603,6 +629,22 @@ export default function Sidebar({
         ];
       }
 
+      if (group.kind === "folder" || (group.kind === "other" && !byProject)) {
+        const key = group.kind === "folder" ? `folder ${group.name}` : "threads";
+        const shown = searching ? group.rows : shownRows(group.rows, limits[key] ?? MORE_STEP * 2, selectedSessionId);
+        return [
+          group.kind === "folder" && <HeadingRow key={key} label={group.name || "No folder"} />,
+          ...shown.map((row, at) => sessionRow(row, at >= group.asideFrom)),
+          shown.length < group.rows.length && (
+            <button key={`more ${key}`} type="button"
+              onClick={() => setLimits(l => ({ ...l, [key]: shown.length + MORE_STEP }))}
+              className="min-h-7 shrink-0 px-2 text-left text-ui text-muted-foreground hover:text-foreground">
+              Show more
+            </button>
+          ),
+        ];
+      }
+
       const project = group.kind === "project" ? group.project : null;
       const key = project?.path ?? "";
       // A search opens every project holding a match, all of it.
@@ -638,6 +680,7 @@ export default function Sidebar({
           )}
         >
           <ProjectRow
+            detailed={density === "Detailed"}
             onDragStart={canMove ? (e) => reorder.start(e, i, {
               rowSelector: ":scope > [data-project-row]",
               suppressClick: true,
@@ -671,9 +714,8 @@ export default function Sidebar({
           {drawn && (
             <div className={cn("shrink-0", folding)} inert={!open}>
               <div className="flex flex-col gap-px">
-                {/* Indented under the project's name, so the chats read as inside it. */}
                 {shown.map((row) => (
-                  <div key={row.item.sessionId} className="pl-6">
+                  <div key={row.item.sessionId} className={density === "Compact" ? "pl-6" : undefined}>
                     {sessionRow(row, group.rows.indexOf(row) >= group.asideFrom, open)}
                   </div>
                 ))}
@@ -705,14 +747,15 @@ export default function Sidebar({
 
   const rows = list();
 
-  return (
+  const sidebar = (
     <aside className="relative flex shrink-0 flex-col" style={style}>
       {!floating && handle}
       {/* `px-1.5` on the buttons rather than `size="sm"`'s `px-2.5`, so their
           icons land on the same 12px inset as the toggle above. Drawn as
           session rows, so the pane reads as one list. */}
-      <div className="flex flex-col gap-px px-2 pt-3">
-        <Button
+      {hero}
+      <div className={cn("flex flex-col gap-px px-2", !hero && "pt-3", hero && !searchOpen && "hidden")}>
+        {!hero && <Button
           variant="ghost"
           size="sm"
           onClick={onNewSession}
@@ -721,92 +764,55 @@ export default function Sidebar({
           <Plus />
           New Task
           <ShortcutKeys ids={["session.new"]} className="ml-auto" />
-        </Button>
+        </Button>}
 
         <SidebarSearch focusOnMount={!floating} open={searchOpen} onOpenChange={onSearchOpenChange} value={search}
           onChange={onSearchChange} id={SEARCH_INPUT_ID} label="Search tasks" />
       </div>
 
-      <div className="mt-4 flex items-center justify-between py-1 pr-2 pl-3">
-        <span className="text-ui text-muted-foreground">
-          {draftsShown ? "Drafts" : archivedShown ? "Settled" : "Projects"}
-        </span>
-
-        <div className="flex items-center gap-0.5">
-          {/* The glyph names where the press goes, so it swaps to `Undo2`
-              while the drafts are what is shown. A dashed circle, Linear's
-              backlog shape in lucide's stroke: not yet on anybody's list is
-              what a draft is. */}
-          <Tooltip delayDuration={700}>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={draftsShown ? "Show active" : "Show drafts"}
-                onClick={onToggleDrafts}
-                className="text-muted-foreground hover:text-foreground"
-              >
-                {draftsShown ? <Undo2 /> : <CircleDashed />}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              {draftsShown ? "Show active" : "Show drafts"}
-            </TooltipContent>
-          </Tooltip>
-
-          {/* `CheckCheck` (the row control's single `Check`, doubled — every
-              settled one) goes to the settled list, `Undo2` comes back. */}
-          <Tooltip delayDuration={700}>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={archivedRequested ? "Show active" : "Show settled"}
-                onClick={onToggleArchived}
-                className="text-muted-foreground hover:text-foreground"
-              >
-                {archivedRequested ? <Undo2 /> : <CheckCheck />}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              {archivedRequested ? "Show active" : "Show settled"}
-            </TooltipContent>
-          </Tooltip>
-        </div>
-      </div>
+      <ThreadHeader view={threads} drafts={draftsShown} settled={archivedRequested}
+        onNew={onNewSession} onDrafts={onToggleDrafts} onSettled={onToggleArchived}
+        onRead={onMarkAllRead}
+        onSearch={() => {
+          onSearchOpenChange(true);
+          requestAnimationFrame(() => document.getElementById(SEARCH_INPUT_ID)?.focus());
+        }}
+        onAll={() => {
+          if (draftsShown) onToggleDrafts();
+          else if (archivedRequested) onToggleArchived();
+          threads.setFilter("All");
+          onSearchChange("");
+          onSearchOpenChange(false);
+        }}
+      />
 
       {/* With classic scrollbars the reserved gutter is the right-hand spacing,
           and the rows balance the track's extra width with `pr-0.5`. Overlay
           scrollbars reserve none, so the list takes `pr-2` to match above. */}
-      <div
-        ref={listRef}
-        className={cn(
-          "scrollbar-overlay flex min-h-0 flex-1 flex-col gap-px overflow-y-auto pb-3 pl-2",
-          noGutter ? "pr-2" : "pr-0",
-        )}
-      >
-        {!draftsShown && !archivedShown && cloudTasks}
-        {rows.every((r) => !r) ? cloudTasks && !draftsShown && !archivedShown ? null : (
-          <p className="px-2 py-6 text-ui text-muted-foreground">{emptyText}</p>
-        ) : (
-          rows
-        )}
+      <ThreadActions grouping={grouping} onTransform={onTransform} onOpenTab={onOpenTab} onError={onError}>
+        <div
+          ref={listRef}
+          className={cn(
+            "scrollbar-overlay flex min-h-0 flex-1 flex-col gap-px overflow-y-auto pb-3 pl-2",
+            noGutter ? "pr-2" : "pr-0",
+          )}
+        >
+          {!draftsShown && !archivedShown && cloudTasks}
+          {rows.every((r) => !r) ? cloudTasks && !draftsShown && !archivedShown ? null : (
+            <p className="px-2 py-6 text-ui text-muted-foreground">{emptyText}</p>
+          ) : (
+            rows
+          )}
 
-        {/* Sits in the list as its last row, so it scrolls away once there are
-            enough sessions to push it off — by then the tip has been read.
-            Hidden with only one row: there's nothing to group or split with. */}
-        {!draftsShown && rowCount > 1 && (
-          <ShortcutHint
-            selected={selectedSessionId !== null}
-            grouped={!archivedShown && splits.length > 0}
-            splittable={!archivedShown && !splitLearned}
-          />
-        )}
-      </div>
+          {!draftsShown && !archivedShown && splits.length > 0 && rowCount > 1 && (
+            <div className="flex min-h-7 items-center justify-between pr-0.5 pl-2 text-ui text-muted-foreground/60">
+              Switch groups
+              <ShortcutKeys ids={["group.prev", "group.next"]} className={HINT_KEYS} />
+            </div>
+          )}
+        </div>
+      </ThreadActions>
 
-      {/* Outside the scroll container, unlike the hints above it: those are
-          one-time tips that has earned its way off screen, and this is an
-          offer that has to still be there when the list is long. */}
       <UpdateRow
         status={updateStatus}
         manual={updateManual}
@@ -842,63 +848,7 @@ export default function Sidebar({
       />
     </aside>
   );
-}
-
-/// The group-switch and split-view tips, laid out on the session rows' own
-/// edges so they read as the last rows rather than as a caption under the list.
-function ShortcutHint({
-  selected,
-  grouped,
-  splittable,
-}: {
-  selected: boolean;
-  grouped: boolean;
-  /// Whether to teach the drag: the live list, and the reader has never made
-  /// a group. Off for good after the first one — a tip for something already
-  /// learned is chrome.
-  splittable: boolean;
-}) {
-  return (
-    <>
-      {/* The chord steps every heading — projects included — but it is only
-          taught where a grid exists. Two chords a keystroke apart in the same
-          corner is one too many to read past, and the project jump is the half
-          a reader finds by trying the pair they already know. */}
-      {grouped && (
-        <HintRow label="Switch groups">
-          <ShortcutKeys ids={["group.prev", "group.next"]} className={HINT_KEYS} />
-        </HintRow>
-      )}
-      {/* Needs a session selected, since that is what a drop lands beside. */}
-      {splittable && selected && (
-        // At full strength, unlike the chords above it: those are reminders
-        // of something already learned, this is an invitation to try a thing.
-        <HintRow label="Drag a task onto the chat to open in split view" className="text-muted-foreground" />
-      )}
-    </>
-  );
-}
-
-function HintRow({
-  label,
-  children,
-  className,
-}: {
-  label?: string;
-  children?: React.ReactNode;
-  className?: string;
-}) {
-  return (
-    <div
-      className={cn(
-        "flex min-h-7 items-center justify-between pr-0.5 pl-2 text-ui text-muted-foreground/60",
-        className,
-      )}
-    >
-      {label}
-      {children}
-    </div>
-  );
+  return hero ? <DropdownMenuClass.Provider value="workspace-menu">{sidebar}</DropdownMenuClass.Provider> : sidebar;
 }
 
 /// Held back from the stock keycap: everywhere else a `Kbd` labels a control
@@ -1032,6 +982,8 @@ const FORKS = [
 /// is no second copy of the flag to fall out of step with it. The row's ⋯
 /// button reaches it by dispatching a `contextmenu` event instead.
 function RowMenu({
+  item,
+  onArchive,
   onFork,
   forkDisabled,
   onAutomate,
@@ -1043,6 +995,8 @@ function RowMenu({
   pin,
   children,
 }: {
+  item: SessionIndexItem;
+  onArchive?: () => void;
   onFork: (worktree: boolean) => void;
   /// The session's turn is in flight. The CLI forks by reading its transcript,
   /// which a live child is appending to mid-turn, so a fork taken now can
@@ -1069,6 +1023,7 @@ function RowMenu({
   children: React.ReactNode;
 }) {
   const [confirming, setConfirming] = useState(false);
+  const menuClass = useContext(DropdownMenuClass);
   // Radix moves DOM focus onto the sub's own content only once the pointer (or
   // an arrow key) actually enters it — hovering the trigger alone opens the
   // submenu but leaves focus behind on the trigger. Reading `open` instead of
@@ -1087,7 +1042,7 @@ function RowMenu({
       {/* Portaled, so a click in here never reaches the row's select handler. */}
       {/* Fixed rather than fitted, so the frame doesn't resize under the cursor
           when Delete swaps the confirm step in. Set by the longest row it draws
-          — 'Automate this session', not the confirm buttons, which answer a
+          — 'Automate this thread', not the confirm buttons, which answer a
           question the heading above them has already asked and are one word
           each because of it. */}
       {/*
@@ -1100,8 +1055,19 @@ function RowMenu({
           the two elements the key lands on.
       */}
       <ContextMenuContent
-        className="w-48"
+        className={cn(menuClass, "w-52 [&_[role=menuitem]]:min-h-7 [&_[role=menuitem]]:text-ui [&_svg]:size-3.5 [&_svg]:text-muted-foreground/65")}
         onKeyDown={(e) => {
+          if (confirming || e.metaKey || e.altKey || e.ctrlKey || e.repeat) return;
+          if (!forkOpen && (e.target as Element).closest('[role="menu"]') === e.currentTarget) {
+            const key = e.key.toUpperCase();
+            if (!["U", "A", "D"].includes(key)) return;
+            const action = e.currentTarget.querySelector<HTMLElement>(`[aria-keyshortcuts="${key}"]`);
+            if (action && !action.hasAttribute("data-disabled")) {
+              e.preventDefault();
+              action.click();
+            }
+            return;
+          }
           if (!forkOpen) return;
           const picked = forkRefs.current[Number(e.key) - 1];
           if (!picked) return;
@@ -1137,6 +1103,12 @@ function RowMenu({
           </>
         ) : (
           <>
+            <ThreadMenuItems item={item} pin={pin && (
+              <ContextMenuItem className="text-ui" onSelect={pin.toggle}>
+                <Pin />
+                {pin.pinned ? "Unpin" : "Pin"}
+              </ContextMenuItem>
+            )} />
             {/* A submenu because the two forks differ in where the copy
                 *runs*, not in what it copies — both carry the whole
                 conversation. Flattening them into two top-level items would put
@@ -1152,7 +1124,7 @@ function RowMenu({
 
               {/* Sized by its own rows. Nothing swaps in here, so there is
                   no second layout to hold a width for. */}
-              <ContextMenuSubContent>
+              <ContextMenuSubContent className={menuClass}>
                 {FORKS.map((fork, i) => (
                   <ContextMenuItem
                     key={fork.label}
@@ -1169,19 +1141,11 @@ function RowMenu({
               </ContextMenuSubContent>
             </ContextMenuSub>
 
-            {onAutomate && (
-              <ContextMenuItem className="text-ui" onSelect={onAutomate}>
-                <Clock3 />
-                Automate this session
-              </ContextMenuItem>
-            )}
-
-            {pin && (
-              <ContextMenuItem className="text-ui" onSelect={pin.toggle}>
-                <Pin />
-                {pin.pinned ? "Unpin" : "Pin"}
-              </ContextMenuItem>
-            )}
+            <UnavailableThreadActions />
+            <ContextMenuItem disabled={!onAutomate} onSelect={onAutomate}>
+              <Clock3 />
+              Automate this thread
+            </ContextMenuItem>
 
             {aside !== undefined && (
               <ContextMenuItem className="text-ui" onSelect={() => onSetAside(!aside)}>
@@ -1190,10 +1154,11 @@ function RowMenu({
               </ContextMenuItem>
             )}
 
+            <div className="-mx-1 my-1 h-px bg-border" role="separator" />
             {onMarkUnread && (
-              <ContextMenuItem className="text-ui" onSelect={onMarkUnread}>
+              <ContextMenuItem aria-keyshortcuts="U" onSelect={onMarkUnread}>
                 <Circle />
-                Mark unread
+                Mark as unread <span className="ml-auto text-muted-foreground">U</span>
               </ContextMenuItem>
             )}
 
@@ -1204,18 +1169,22 @@ function RowMenu({
               </ContextMenuItem>
             )}
 
+            <ContextMenuItem disabled={!onArchive} aria-keyshortcuts="A" onSelect={onArchive}>
+              {item.archived ? <ArchiveRestore /> : <Archive />}
+              {item.archived ? "Unsettle" : "Archive"} <span className="ml-auto text-muted-foreground">A</span>
+            </ContextMenuItem>
             {/* `preventDefault` holds the menu open — an item select closes it by
                 default, which would take the confirm step down with it. */}
             <ContextMenuItem
               variant="destructive"
-              className="text-ui"
+              aria-keyshortcuts="D"
               onSelect={(e) => {
                 e.preventDefault();
                 setConfirming(true);
               }}
             >
               <Trash2 />
-              Delete
+              Delete <span className="ml-auto text-muted-foreground">D</span>
             </ContextMenuItem>
           </>
         )}
@@ -1251,6 +1220,7 @@ function DraftRow({
   onDelete: (id: string) => void;
 }) {
   const [confirming, setConfirming] = useState(false);
+  const menuClass = useContext(DropdownMenuClass);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (active) ref.current?.scrollIntoView({ block: "nearest" });
@@ -1285,7 +1255,7 @@ function DraftRow({
         </span>
       </div>
       </ContextMenuTrigger>
-      <ContextMenuContent className="w-40">
+      <ContextMenuContent className={cn(menuClass, "w-40")}>
         {confirming ? (
           <>
             <p className="px-1.5 py-1 text-ui text-muted-foreground">Are you sure?</p>
@@ -1318,28 +1288,6 @@ function DraftRow({
   );
 }
 
-// One clock for every row's age. Rows are memoized, so "4m" no longer catches
-// up as a side effect of App re-rendering; it ticks on its own, and only the
-// text re-renders.
-const ageListeners = new Set<() => void>();
-let ageTimer: ReturnType<typeof setInterval> | undefined;
-function subscribeAge(listener: () => void) {
-  ageListeners.add(listener);
-  ageTimer ??= setInterval(() => ageListeners.forEach((l) => l()), 30_000);
-  return () => {
-    ageListeners.delete(listener);
-    if (ageListeners.size === 0) {
-      clearInterval(ageTimer);
-      ageTimer = undefined;
-    }
-  };
-}
-
-/// A row's "now", "4m", "3h", kept current while it is on screen.
-function RowAge({ iso }: { iso: string }) {
-  return useSyncExternalStore(subscribeAge, () => relativeTime(iso));
-}
-
 type SessionRowProps = Parameters<typeof SessionRowImpl>[0];
 
 /// Equal when every prop is the same value. `guides` is rebuilt by each walk of
@@ -1359,6 +1307,9 @@ const SessionRow = memo(SessionRowImpl, sameRow);
 
 function SessionRowImpl({
   item,
+  jumpSlot,
+  detailed,
+  grouped,
   depth,
   guides,
   opens,
@@ -1384,6 +1335,9 @@ function SessionRowImpl({
   server,
 }: {
   item: SessionIndexItem;
+  jumpSlot?: number;
+  detailed: boolean;
+  grouped: boolean;
   /// The project the hover card names; `null` under Other.
   project: Project | null;
   /// The remote server the row runs on, for the hover card; `null` is this Mac.
@@ -1398,7 +1352,7 @@ function SessionRowImpl({
   /// The pull request this row is marked with, already narrowed to one where
   /// the branch carries several. Undefined covers both "no PR" and "we couldn't
   /// ask" — the mark is decoration, so the two read the same.
-  pr?: PrMark;
+  pr?: BranchMark;
   active: boolean;
   faded?: boolean;
   /// Drawn in its project's set-aside run, or flagged aside itself. Faded
@@ -1455,9 +1409,27 @@ function SessionRowImpl({
   // While the jump modifier is held, this row's digit takes the slot.
   const digit = useJumpDigit(item.sessionId);
 
+  const preview = useSessionDerived(detailed && grouped ? item.sessionId : null, atomPreview);
+  const previewUI = useWorkspacePreview();
+  const avatar = !previewUI && item.parentSessionId && <CrewAvatar sessionId={item.sessionId} size={20}
+    state={crewAvatarState({ busy: status === "in_progress", asking, unread: status === "completed" })} />;
+  const activity = digit ? <Kbd>{digit}</Kbd> : status !== "in_progress" ? null :
+    previewUI ? <previewUI.Activity sessionId={item.sessionId} state={asking ? "waiting" : "working"} label={asking ? "Waiting" : "Working"} /> : <Orb state="working" label="Working" size={16} />;
+  const title = (
+    <ScrollingTitle title={item.title} hovered={hovered} reserve={status === "in_progress" ? 22 : 44}
+      className={cn("text-sm leading-5 text-clip! [mask-image:linear-gradient(to_left,transparent,black_16px)]",
+        status === "in_progress"
+          ? "row-reached:[mask-image:linear-gradient(to_left,transparent_12px,black_22px)]"
+          : "row-reached:[mask-image:linear-gradient(to_left,transparent_30px,black_44px)]")} />
+  );
+  const checksRunning = marksLive && pr?.checksState === "RUNNING";
+  const projectName = project?.name || basename(readablePath(item.projectPath)) || "Other";
+
   return (
     <HoverCard.Root open={card.open} onOpenChange={card.onOpenChange} openDelay={0} closeDelay={100}>
     <RowMenu
+      item={item}
+      onArchive={item.archived || status !== "in_progress" ? () => void onSetFlags(item.sessionId, { archived: !item.archived }) : undefined}
       onFork={(worktree) => void onFork(item.sessionId, worktree)}
       forkDisabled={status === "in_progress"}
       onAutomate={onAutomate && (() => onAutomate(item.sessionId))}
@@ -1512,6 +1484,7 @@ function SessionRowImpl({
         ref={ref}
         role="button"
         tabIndex={0}
+        aria-current={active || undefined}
         onClick={() => void onSelect(item.sessionId)}
         onPointerEnter={() => {
           setHovered(true);
@@ -1539,16 +1512,8 @@ function SessionRowImpl({
           }
         }}
         className={cn(
-          // No vertical padding: the 24px hover buttons are the tallest thing in
-          // the row, so they'd add to any padding here and make the row grow the
-          // moment these controls landed. `min-h` keeps the height when they're
-          // the only thing not rendered — an empty row still matches a populated
-          // one.
-          // No left padding and no `gap`: the unread rail's own 8px slot is the
-          // indent that padding used to provide, so the title sits exactly where
-          // it always did and the rail can still touch the row's edge. The one
-          // gap that remains — title to hover controls — is `pl-2` on that slot.
-          "group relative flex min-h-7 w-full cursor-pointer items-center rounded-md pl-0 pr-0.5",
+          "group relative flex w-full shrink-0 cursor-pointer items-center rounded-md",
+          detailed ? "min-h-13 py-1.5 pr-2" : "min-h-7 pr-0.5",
           // Held back rather than hidden, and brought back to full strength the
           // moment the row is reached for — the fade sorts the list at a glance
           // and must not make an old row harder to read once it's the one being
@@ -1660,170 +1625,92 @@ function SessionRowImpl({
           <span aria-hidden className="shrink-0" style={{ width: ownRail + ELBOW - 8 }} />
         )}
 
-        {/* Ahead of the title, and it takes no room when there is none — unlike
-            the rail beside it, which holds its slot. The two differ because the
-            rail comes and goes on the *same* row as its agent works, where a
-            branch either has a pull request or does not: a row that never gets
-            one would otherwise pay for the mark forever, and most never do.
-
-            The rail keeps the outer edge because it is the "over to you" mark
-            and clears when the reader deals with it, where this is a standing
-            fact about the branch.
-
-            Glyph and colour are [PrStateIcon]'s, shared with the panel's own
-            header — the mark and the thing it points at have to match, and two
-            copies of that table drift on exactly the state nobody was looking
-            at. Emerald open, muted draft, purple merged, and red wherever CI
-            has failed on one still open.
-
-            Merged earns a mark for a different reason than the other two do.
-            They say "this branch has somewhere to land"; it says the work
-            landed, so the row is one to archive — which is the question asked
-            of this list at the end of a day, and until now had to be answered
-            by opening every session in turn.
-
-            `title` rather than a tooltip: this is a decoration on a row that is
-            itself a control, and a tooltip on it would open every time the
-            cursor crossed the list. Number first and the state after it, since
-            the state is a clause now that a failure can extend it. */}
-        {pr && (
-          <span
-            className="mr-1 flex shrink-0 items-center"
-            title={`Pull request #${pr.number} · ${prStateLabel(pr).toLowerCase()}`}
-          >
-            <PrStateIcon pr={pr} strokeWidth={1.5} />
-          </span>
+        {detailed ? (
+          <ThreadContent
+            name={projectName} project={project} preview={preview}
+            machineIcon={previewUI && <previewUI.Machine sessionId={item.sessionId} display="icon" />}
+            harness={item.harness} server={serverOfPath(item.cwd)} machine={server ?? serverName(LOCAL)}
+            pinned={!item.archived && item.pinned}
+            title={<>{avatar}{title}</>}
+            status={activity ?? (previewUI ? (
+              <time dateTime={item.modified} className="shrink-0 text-xs leading-4 whitespace-nowrap text-muted-foreground/75 row-reached:opacity-0">
+                <RowAge iso={item.modified} />
+              </time>
+            ) : onDragStart && <span className="flex row-reached:opacity-0"><ThreadGrip /></span>)}
+            pull={pr && <ThreadPull pr={pr} checksRunning={checksRunning} />}
+          />
+        ) : (
+          <>
+            {pr && <PrStateIcon pr={pr} className="mr-1" strokeWidth={1.5} />}
+            {avatar}
+            <ScrollingTitle title={item.title} hovered={hovered} reserve={live ? 64 : 40}
+              className={live
+                ? "row-reached:[mask-image:linear-gradient(to_left,transparent_48px,black_64px)]"
+                : "row-reached:[mask-image:linear-gradient(to_left,transparent_24px,black_40px)]"} />
+            {project && machinesOf(project).length > 1 && (
+              <span className="ml-1 max-w-18 shrink-0 truncate text-xs text-muted-foreground row-reached:opacity-0">
+                {server ?? serverName(LOCAL)}
+              </span>
+            )}
+            <span className={cn("flex shrink-0 items-center pl-2 text-ui whitespace-nowrap text-muted-foreground",
+              !live && !digit && "row-reached:opacity-0")}>
+              {!digit && checksRunning
+                ? <CircleDashed className="size-3.5 animate-spin text-accent-command [animation-duration:3s]" aria-label="Checks running" />
+                : activity ?? <RowAge iso={item.modified} />}
+            </span>
+          </>
         )}
 
-        {/* Outside the title, whose `truncate` would clip the hop and the fur. */}
-        {item.parentSessionId && <CrewAvatar sessionId={item.sessionId} size={20}
-          state={crewAvatarState({ busy: status === "in_progress", asking, unread: status === "completed" })}
-          className="mr-1" />}
-
-        {/* The hover buttons float over this title's tail, and a mask fades
-            the text out under them. A mask rather than a filled backdrop: the
-            sidebar is glass, so no fill matches what is behind it. A live row's
-            buttons sit left of the orb and cover more. */}
-        <ScrollingTitle
-          title={item.title}
-          hovered={hovered}
-          reserve={live ? 64 : 40}
-          className={
-            live
-              ? "row-reached:[mask-image:linear-gradient(to_left,transparent_48px,black_64px)]"
-              : "row-reached:[mask-image:linear-gradient(to_left,transparent_24px,black_40px)]"
-          }
-        />
-
-        {/* The slot is the timestamp's alone; the hover buttons float over it
-            and the title's tail. Sharing a cell sized it to the buttons on
-            every row, cutting each title for controls only one row shows. */}
-        {project && machinesOf(project).length > 1 && (
-          <span className="ml-1 max-w-18 shrink-0 truncate text-xs text-muted-foreground row-reached:opacity-0">
-            {server ?? serverName(LOCAL)}
-          </span>
-        )}
-        <div className="flex shrink-0 items-center self-stretch pl-2 text-ui">
-          <span
-            className={cn(
-              "pointer-events-none flex items-center whitespace-nowrap text-ui text-muted-foreground transition-opacity duration-150",
-              // Only the timestamp gives way to the buttons. Something in
-              // flight is still in flight under the cursor.
-              !live && !digit && "row-reached:opacity-0",
-            )}
+        {/* `pointer-events-none` keeps the invisible buttons unclickable. */}
+        <div
+          className={cn(
+            "pointer-events-none absolute flex items-center opacity-0 transition-opacity duration-150 row-reached:pointer-events-auto row-reached:opacity-100",
+            detailed ? "top-1" : "inset-y-0",
+            activity || (!detailed && live) ? "right-6.5" : "right-1",
+          )}
+        >
+          {/* Opens the right-click menu under the button: a synthetic
+              `contextmenu` bubbles to the row's trigger, which anchors the
+              menu at the event's point. One menu, two ways in. */}
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label="More"
+            className="order-last text-muted-foreground"
+            onClick={(e) => {
+              e.stopPropagation();
+              const r = e.currentTarget.getBoundingClientRect();
+              e.currentTarget.dispatchEvent(
+                new MouseEvent("contextmenu", {
+                  bubbles: true,
+                  cancelable: true,
+                  clientX: Math.max(4, r.right - 208),
+                  clientY: (ref.current?.getBoundingClientRect().bottom ?? r.bottom) + 4,
+                }),
+              );
+            }}
           >
-            {/* The orb takes the timestamp's place rather than a slot of its
-                own: a row that's working right now is the one row whose "last
-                activity" reads as stale, and one indicator per row is what keeps
-                the right edge quiet. */}
-            {/* Three things want this one slot, and the order is the whole of
-                the rule. Checks win: the orb says the agent is working, which
-                the reader already knows because they set it going and the
-                transcript is one click away — where CI reports on a machine
-                elsewhere, on its own schedule, and this row is the only place
-                that lands. The orb comes next, for the same reason it beats the
-                timestamp: "last activity" is the least useful thing to say
-                about a row with anything in flight.
-
-                Same dashed spinner and same command yellow the PR panel's own
-                pending check row uses, at the same 3s turn: one glyph for one
-                fact, so a reader who has seen it in the pane knows it here. It
-                is deliberately not a *verdict* — a check that passed or failed
-                is settled, and the row goes back to its timestamp rather than
-                growing a second colour to decode.
-
-                `mr-[3px]` sits it on the orb's centre line: the glyph is 14px
-                against the orb's 20px box, and both are flush right, so without
-                it the mark shifts sideways row to row. */}
-            {digit ? (
-              <Kbd>{digit}</Kbd>
-            ) : marksLive && pr?.checksState === "RUNNING" ? (
-              <CircleDashed
-                className="mr-[3px] size-3.5 animate-spin text-accent-command [animation-duration:3s]"
-                strokeWidth={1.5}
-                aria-label="Checks running"
-              />
-            ) : status === "in_progress" ? (
-              <Orb state="working" label="Working" />
-            ) : (
-              <RowAge iso={item.modified} />
-            )}
-          </span>
-
-          {/* `pointer-events-none` keeps the invisible buttons unclickable. */}
-          <div
-            className={cn(
-              "pointer-events-none absolute inset-y-0 flex items-center gap-0.5 opacity-0 transition-opacity duration-150 row-reached:pointer-events-auto row-reached:opacity-100",
-              // Beside the orb's 20px box rather than over it.
-              live ? "right-6.5" : "right-0.5",
-            )}
-          >
-            {/* Opens the right-click menu under the button: a synthetic
-                `contextmenu` bubbles to the row's trigger, which anchors the
-                menu at the event's point. One menu, two ways in. */}
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label="More"
-              className="text-muted-foreground"
+            <Ellipsis />
+          </Button>
+          {/* No Settle while a turn is in flight: settling kills the child,
+              so the turn would die mid-work with nothing saying so. Unsettle
+              stays, since a settled row has no turn. */}
+          {(item.archived || status !== "in_progress") && (
+            <RowAction
+              label={item.archived ? "Unsettle" : "Settle"}
+              active={item.archived}
               onClick={(e) => {
-                e.stopPropagation();
-                const r = e.currentTarget.getBoundingClientRect();
-                e.currentTarget.dispatchEvent(
-                  new MouseEvent("contextmenu", {
-                    bubbles: true,
-                    cancelable: true,
-                    clientX: r.left,
-                    clientY: r.bottom + 4,
-                  }),
-                );
+                // Fired on the click, not after the write lands: the burst is
+                // the button's own answer, and the row is gone from this list a
+                // frame later. The celebration sound stays with the write in
+                // `App`, where the flag is confirmed.
+                if (!item.archived) burstConfetti(e.currentTarget);
+                onSetFlags(item.sessionId, { archived: !item.archived });
               }}
             >
-              <Ellipsis />
-            </Button>
-
-            {/* No Settle while a turn is in flight: settling kills the child,
-                so the turn would die mid-work with nothing saying so. Unsettle
-                stays, since a settled row has no turn. */}
-            {(item.archived || status !== "in_progress") && (
-              <RowAction
-                label={item.archived ? "Unsettle" : "Settle"}
-                active={item.archived}
-                onClick={(e) => {
-                  // Fired on the click, not after the write lands: the burst is
-                  // the button's own answer, and the row is gone from this list a
-                  // frame later. The celebration sound stays with the write in
-                  // `App`, where the flag is confirmed.
-                  if (!item.archived) burstConfetti(e.currentTarget);
-                  onSetFlags(item.sessionId, { archived: !item.archived });
-                }}
-              >
-                {/* Settle reads as "check this off"; unsettle isn't a second
-                    checkmark, it's undoing the first one. */}
-                {item.archived ? <Undo2 /> : <Check />}
-              </RowAction>
-            )}
-          </div>
+              {item.archived ? <Undo2 /> : <FolderMinus />}
+            </RowAction>
+          )}
         </div>
       </div>
       </HoverCard.Trigger>
@@ -1835,9 +1722,11 @@ function SessionRowImpl({
           align="start"
           sideOffset={8}
           collisionPadding={12}
-          className="z-50 w-max max-w-96 min-w-64 rounded-xl bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 backdrop-blur-xl data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0"
+          className={cn("z-50 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+            !previewUI && "w-max max-w-96 min-w-64 rounded-xl bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 backdrop-blur-xl")}
         >
-          <SessionCard item={item} project={project} server={server} />
+          {previewUI ? <previewUI.SessionPreview sessionId={item.sessionId} jumpSlot={jumpSlot} />
+            : <SessionCard item={item} project={project} server={server} />}
         </HoverCard.Content>
       </HoverCard.Portal>
     </HoverCard.Root>

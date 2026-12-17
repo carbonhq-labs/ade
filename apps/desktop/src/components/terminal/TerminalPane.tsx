@@ -1,4 +1,7 @@
-import { useEffect, useImperativeHandle, useLayoutEffect, useReducer, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { useWorkspacePreview } from "@/components/WorkspacePreview";
+import { WorkspaceData } from "@/components/workspace/data";
+import PrStateIcon from "@/components/PrStateIcon";
+import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type ComponentProps, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { PANEL_LABELS, PanelRefreshButton, type PanelTab } from "@/components/RightPanel";
 import { terminalLabel, type TerminalTab } from "@/lib/sessionDock";
@@ -254,6 +257,7 @@ type PaneProps = {
   contentHost: (node: HTMLDivElement | null) => void;
   terminals: boolean;
   views: PanelTab[];
+  previewPullId?: string;
   selectedView: PanelTab | null;
   refresh: ComponentProps<typeof PanelRefreshButton> | null;
   showView: (view: PanelTab) => void;
@@ -267,13 +271,20 @@ type PaneProps = {
 };
 
 const LEAD: TabKey = "lead";
+const noUpdates = () => () => {};
+const noVersion = () => 0;
 
 export default function TerminalPane({
-  sessionId, browserSession, rail, contentHost, terminals, views, selectedView, refresh,
+  sessionId, browserSession, rail, contentHost, terminals, views, selectedView, refresh, previewPullId,
   showView, expandView, closeView, showTerminal, hide, sideOpen, fullHost, fullTabs, fullId, controls, expandTerminal, onTerminalList,
   openFull, lead,
 }: PaneProps) {
   // What the pane draws in `contentHost` rather than a shell.
+  const preview = useWorkspacePreview();
+  const workspace = useContext(WorkspaceData);
+  const livePull = workspace?.pullOwner === (previewPullId ?? sessionId) ? workspace.pulls[0] : undefined;
+  const threads = preview?.isAtom(sessionId) ? preview.threadDock : null;
+  useSyncExternalStore(preview?.threadDock.subscribe ?? noUpdates, preview?.threadDock.version ?? noVersion);
   const viewing = !!selectedView || !!lead?.active;
   const [tabs, setTabs] = useState<TerminalTab[]>([]);
   const [active, setActive] = useState("");
@@ -441,10 +452,23 @@ export default function TerminalPane({
   };
   const present: SideItem[] = [
     ...(lead ? [{ key: LEAD, icon: lead.icon, label: lead.label, active: lead.active, pick: lead.pick, kind: "tool" as const }] : []),
-    ...views.flatMap((view): SideItem[] => view === "browser" ? browserItems() : [{
-      key: view, icon: <SessionToolIcon tab={view} />, label: PANEL_LABELS[view],
-      active: selectedView === view, pick: () => showView(view), close: () => closeView(view), kind: "tool",
-    }]),
+    ...views.flatMap((view): SideItem[] => {
+      if (view === "browser") return browserItems();
+      if (view === "threads" && threads) {
+        const tabs = threads.tabs(sessionId);
+        return tabs.map(tab => ({
+          ...tab, active: selectedView === view && tab.active, kind: "tool",
+          pick: () => { tab.pick(); showView(view); },
+          close: () => { tab.close(); if (tabs.length === 1) closeView(view); },
+        }));
+      }
+      const pull = view === "pr" && preview ? preview.pullTab(previewPullId ?? sessionId) ??
+        (livePull && { label: "#" + livePull.number, icon: <PrStateIcon pr={livePull} className="size-3.5"/> }) : undefined;
+      return [{
+        key: view, icon: pull?.icon ?? <SessionToolIcon tab={view} />, label: pull?.label ?? PANEL_LABELS[view],
+        active: selectedView === view, pick: () => showView(view), close: () => closeView(view), kind: "tool",
+      }];
+    }),
     ...sideTabs.map((tab): SideItem => ({
       key: `term:${tab.id}`,
       icon: <TerminalOutline18 className="size-3.5 shrink-0" />,
@@ -547,6 +571,9 @@ export default function TerminalPane({
                     </button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="w-auto min-w-40">
+                    {threads && <DropdownMenuItem onSelect={() => { threads.list(sessionId); showView("threads"); }}>
+                      <SessionToolIcon tab="threads" className={MARK} />Threads
+                    </DropdownMenuItem>}
                     <DropdownMenuItem onSelect={newBrowserTab}>
                       <GlobeFilledIcon className={MARK} />
                       Browser tab

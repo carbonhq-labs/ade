@@ -9,17 +9,19 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenu
 import { Input } from "@/components/ui/input";
 import { useAgentAvailability } from "@/hooks/useAgentAvailability";
 import { useBoardOverview } from "@/hooks/useBoard";
+import { referenceMarkdown } from "@/lib/board/context";
 import { acpLabel } from "@/lib/acpAgents";
 import { cloudDialog, openCloudSettings, useCloudAccount } from "@/lib/workspaceCloud";
 import { LOCAL } from "@/lib/transport";
-import type { Harness } from "@/types/events";
+import type { Harness, SessionIndexItem } from "@/types/events";
 import AtomAppearance from "./AtomAppearance";
 import NewAtomBoardStep from "./NewAtomBoardStep";
 import { boardStep, followsToSave, hasBoardStep, identityNotice, NEW_FOLLOW_MODE, pickedIn, type NewFollow } from "./newAtomFollows";
 
 /** New Atom: name, look and agent, then the Board channels it follows while Board is on. */
-export default function NewAtomDialog({ act, harness, agents, onClose, onCreated }: {
+export default function NewAtomDialog({ act, harness, agents, onClose, onCreated, source }: {
   act: <T>(command: string, args: Record<string, unknown>) => Promise<T>;
+  source?: Pick<SessionIndexItem, "title" | "sessionId" | "projectPath">;
   harness: Harness;
   agents: Harness[];
   onClose: () => void;
@@ -28,7 +30,8 @@ export default function NewAtomDialog({ act, harness, agents, onClose, onCreated
   const { plan, ready: cloudReady } = useCloudAccount();
   const availability = useAgentAvailability(LOCAL);
   const missing = (h: Harness) => availability?.some((a) => a.harness === h && !a.available) ?? false;
-  const [name, setName] = useState("");
+  const [name, setName] = useState(source?.title ?? "");
+  const [created, setCreated] = useState<string>();
   const [look, setLook] = useState("carbon-blue");
   const [pick, setPick] = useState(harness);
   const agent = agents.includes(pick) && !missing(pick) ? pick : agents.find(h => !missing(h));
@@ -50,12 +53,26 @@ export default function NewAtomDialog({ act, harness, agents, onClose, onCreated
   const picked = pickedIn(step, channels);
   const follows = followsToSave(channels, mode, step);
   const create = async (follows: NewFollow[]) => {
-    if (!ready || busy) return;
+    if ((!created && !ready) || busy) return;
+    let id = created;
     setBusy(true);
     setError("");
     try {
-      onCreated(await act<string>("atom_create", { name: name.trim(), look, harness: agent, follows }));
+      id ??= await act<string>("atom_create", { name: name.trim(), look, harness: agent, follows });
+      if (source) {
+        await act("atom_write_memory", {
+          id, path: `memory/${new Date().toISOString().slice(0, 10)}-source-thread.md`, expected: null,
+          text: `# Source thread
+
+${referenceMarkdown({ kind: "session", id: source.sessionId, title: source.title })} in ${JSON.stringify(source.projectPath)}.
+
+Read the original conversation for context with \`carbon session read ${source.sessionId}\`.
+`,
+        });
+      }
+      onCreated(id);
     } catch (e) {
+      setCreated(id);
       setError(String(e));
       setBusy(false);
     }
@@ -68,10 +85,24 @@ export default function NewAtomDialog({ act, harness, agents, onClose, onCreated
     setBusy(false);
     setOnBoardStep(true);
   };
+  if (created) return (
+    <Dialog open onOpenChange={open => !open && !busy && onClose()}>
+      <DialogContent aria-describedby={undefined} className="max-w-sm" dismissible={!busy} showClose={!busy}>
+        <DialogTitle>Save thread context</DialogTitle>
+        <p className="text-ui">The Atom was created. Its link to the original thread could not be saved.</p>
+        <p role="alert" className="text-ui text-destructive">{error}</p>
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" disabled={busy} onClick={() => onCreated(created)}>Open Atom</Button>
+          <Button disabled={busy} onClick={() => void create([])}>Retry</Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+
   return (
     <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
       <DialogContent aria-describedby={undefined} className="max-h-[90dvh] max-w-sm overflow-y-auto" dismissible={!busy} showClose={!busy}>
-        <DialogTitle>{onBoardStep ? "Board channels" : "New Atom"}</DialogTitle>
+        <DialogTitle>{onBoardStep ? "Board channels" : source ? "Transform into Atom" : "New Atom"}</DialogTitle>
         <form className="grid gap-4" onSubmit={event => {
           event.preventDefault();
           if (onBoardStep) {
@@ -113,7 +144,10 @@ export default function NewAtomDialog({ act, harness, agents, onClose, onCreated
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
-              {plan && <Button type="button" variant="outline" onClick={() => {
+              {source && <p className="text-ui text-muted-foreground">
+                The Atom gets its own workspace and a reference to this conversation in memory. The original thread stays here.
+              </p>}
+              {!source && plan && <Button type="button" variant="outline" onClick={() => {
                 onClose();
                 if (!cloudReady) return openCloudSettings.emit("accounts");
                 cloudDialog.emit({ kind: "atom", name: name.trim() });

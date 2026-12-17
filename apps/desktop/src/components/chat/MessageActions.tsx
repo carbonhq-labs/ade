@@ -44,7 +44,7 @@ export default function MessageActions({
     // appeared.
     <div
       className={cn(
-        "flex items-center gap-1 opacity-0 will-change-[opacity] transition-opacity duration-150 group-hover/message:opacity-100 focus-within:opacity-100 has-aria-expanded:opacity-100",
+        "message-actions flex items-center gap-1 opacity-0 will-change-[opacity] transition-opacity duration-150 group-hover/message:opacity-100 focus-within:opacity-100 has-aria-expanded:opacity-100",
         reactionPicker && "[@media(hover:none)]:opacity-100",
         settled && "opacity-100",
       )}

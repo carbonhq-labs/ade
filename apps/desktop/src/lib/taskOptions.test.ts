@@ -41,3 +41,9 @@ it("shares committed text, tool calls and outputs without private thoughts, atta
     { role: "output", text: "OK" }, { role: "assistant", text: "Done" },
   ]);
 });
+
+it("can remove the last folder and tag from a thread", () => {
+  organize("thread", { folders: ["Inbox"], tags: ["UI"] });
+  organize("thread", { folders: [], tags: [] });
+  expect(organization().thread).toMatchObject({ folders: [], tags: [] });
+});

@@ -49,7 +49,7 @@ export default function WorkingIndicator({
 
 /// The turn's running time. Its own component so the once-a-second tick
 /// re-renders this span alone, not the indicator or the transcript around it.
-function TurnClock({ startedAt }: { startedAt: string }) {
+export function TurnClock({ startedAt }: { startedAt: string }) {
   const now = useNow(true);
   const start = Date.parse(startedAt);
   if (Number.isNaN(start)) return null;

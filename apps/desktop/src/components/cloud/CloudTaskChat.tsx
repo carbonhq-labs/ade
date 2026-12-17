@@ -9,6 +9,10 @@ import {
   canPublish, hasHostedDelivery, hasPrivateWorkflows, hasTaskAccess, isCloudConversation, loadOverview,
   openCloudTask, request, selectWorkspace, useCloudAccount, type Workspace, type Machine, type Overview,
 } from "@/lib/workspaceCloud";
+import { ThreadContent } from "@/components/sidebar/ThreadContent";
+import { matchesThread, type ThreadView } from "@/hooks/useThreadView";
+import { AGENT_NAMES } from "@/lib/model";
+import type { Harness } from "@/types/events";
 import { MachineControls, machineActivity } from "./MachineControls";
 import { CloudCrew } from "./CloudCrew";
 import { CloudArtifacts } from "./CloudArtifacts";
@@ -42,16 +46,21 @@ function PrivateWorkflows({ w, overview }: { w: Workspace; overview: Overview })
   </>;
 }
 
-export function CloudTaskRows({ w, search, selected }: { w: Workspace; search: string; selected: string }) {
+export function CloudTaskRows({ w, search, selected, threads }: {
+  w: Workspace; search: string; selected: string; threads?: ThreadView;
+}) {
   const { overview } = useCloudAccount();
-  const info = organization();
+  const labels = threads?.grouping.labels ?? organization();
+  const filter = threads?.filter ?? "All";
   const isolated = overview?.privateTasks;
   const hosted = hasHostedDelivery(overview);
   const manage = !hosted || w.owner;
   const workspaces = hosted && overview?.workspaces.filter(item => hasTaskAccess(item, overview));
   const tasks = w.machines.filter(m => isCloudConversation(m, overview, w) &&
+    (filter === "Unread" ? !!m.unread : matchesThread(filter, { pinned: !!labels[m.id]?.pinned },
+      m.lease?.working ? "in_progress" : "idle", !!m.lease?.waiting)) &&
     [m.name, ...m.labels?.folders ?? [], ...m.labels?.tags ?? []]
-    .join(" ").toLowerCase().includes(search.trim().toLowerCase())).sort((a, b) => Number(!!info[b.id]?.pinned) - Number(!!info[a.id]?.pinned));
+    .join(" ").toLowerCase().includes(search.trim().toLowerCase())).sort((a, b) => Number(!!labels[b.id]?.pinned) - Number(!!labels[a.id]?.pinned));
   if (!tasks.length && !isolated && (!overview?.taskActivity || search)) return null;
   return <section aria-label="Cloud tasks" className="mb-2 grid min-w-0 grid-cols-1 gap-px text-ui">
     <div className="flex min-w-0 items-center justify-between gap-1">
@@ -60,22 +69,32 @@ export function CloudTaskRows({ w, search, selected }: { w: Workspace; search: s
           className="w-full text-xs text-muted-foreground" options={workspaces.map(item => ({
             value: item.id, label: `${item.name} · ${item.owner ? "Private Boat" : "Shared"}`,
           }))} /> :
-        <h3 className="truncate px-2 py-1 text-xs text-muted-foreground">{w.name} · {!manage ? "Shared" : overview?.hosted ? "Private Boat" : isolated ? "Sandbox" : "Cloud"}</h3>}
+        (threads?.grouping.groupBy !== "None" || hosted || isolated) && <h3 className="truncate px-2 py-1 text-xs text-muted-foreground">{w.name} · {!manage ? "Shared" : overview?.hosted ? "Private Boat" : isolated ? "Sandbox" : "Cloud"}</h3>}
       {manage && overview && <CloudActivity w={w} overview={overview} compact />}
     </div>
     {manage && isolated && <NewWorkerTask key={`${overview.user.id}:${w.id}`} w={w} overview={overview} />}
     {manage && overview && hasPrivateWorkflows(overview) && w.plan && <PrivateWorkflows key={`workflows:${overview.user.id}:${w.id}`} w={w} overview={overview} />}
-    {tasks.map(m => <button key={m.id} type="button" className="flex min-w-0 items-center gap-2 rounded-full px-2 py-1.5 text-left hover:bg-sidebar-accent/50 aria-pressed:bg-sidebar-accent"
-      aria-pressed={m.id === selected} onClick={() => openCloudTask.emit(m.id)}>
-      {m.kind === "atom" ? <Atom aria-label="Private Atom" className="size-3.5 shrink-0" /> :
-        info[m.id]?.pinned ? <Pin className="size-3.5 shrink-0" /> : <Cloud className="size-3.5 shrink-0" />}
-      <span className={`mr-auto truncate ${m.unread ? "font-semibold" : ""}`}>{m.name}</span>
-      {!!m.unread && <span aria-label={`${m.unread} unread updates`} className="rounded-full bg-muted px-1.5 text-xs tabular-nums">{m.unread}</span>}
-      {manage && m.pull && <span className="shrink-0 text-xs text-muted-foreground">#{m.pull.number} · {m.pull.status}</span>}
-      {m.state !== "running" && <span className="text-xs text-muted-foreground">{m.state}</span>}
-      {overview?.lifecycle && m.state === "running" && (m.lease?.waiting || m.lease?.working || m.lease?.job) &&
-        <span className="shrink-0 text-xs text-muted-foreground">{m.lease.waiting ? "Waiting" : m.lease.working ? "Working" : "Job"}</span>}
-    </button>)}
+    {tasks.map(m => {
+      const project = w.projects.find(p => p.id === m.project);
+      const pinned = labels[m.id]?.pinned;
+      const title = <>
+        {m.kind === "atom" && <Atom aria-label="Private Atom" className="size-3.5 shrink-0" />}
+        <span className={`mr-auto truncate ${m.unread ? "font-semibold" : ""}`}>{m.name}</span>
+        {!!m.unread && <span aria-label={`${m.unread} unread updates`} className="rounded-full bg-muted px-1.5 text-xs tabular-nums">{m.unread}</span>}
+      </>;
+      const pull = manage && m.pull && <span className="shrink-0 text-xs text-muted-foreground">#{m.pull.number} · {m.pull.status}</span>;
+      const state = m.state !== "running" ? m.state : overview?.lifecycle &&
+        (m.lease?.waiting ? "Waiting" : m.lease?.working ? "Working" : m.lease?.job ? "Job" : null);
+      const status = state && <span className="shrink-0 text-xs text-muted-foreground">{state}</span>;
+      return <button key={m.id} type="button"
+        className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sidebar-foreground/80 hover:bg-sidebar-accent/50 aria-pressed:bg-sidebar-accent aria-pressed:text-sidebar-accent-foreground"
+        aria-pressed={m.id === selected} onClick={() => openCloudTask.emit(m.id)}>
+        {threads?.density === "Detailed" ? <ThreadContent name={project?.name || project?.repo.split("/").pop() || w.name}
+          harness={Object.hasOwn(AGENT_NAMES, m.harness) ? m.harness as Harness : undefined} machine="Carbon Cloud"
+          pinned={pinned} title={title} status={status} pull={pull} />
+          : <>{pinned ? <Pin className="size-3.5 shrink-0" /> : m.kind !== "atom" && <Cloud className="size-3.5 shrink-0" />}{title}{pull}{status}</>}
+      </button>;
+    })}
   </section>;
 }
 

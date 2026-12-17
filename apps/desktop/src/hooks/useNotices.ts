@@ -108,6 +108,7 @@ export type Notice = {
   /// to deal with; on one line the eye takes the action first and the subject
   /// as the qualifier it is. Only the two worktree cards have one.
   subject?: string;
+  onTake?: () => void;
 };
 
 /// Notices, oldest first.

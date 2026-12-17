@@ -1115,6 +1115,29 @@ async fn read_file(path: &str) -> Result<files::FileBody, String> {
     Ok(body)
 }
 
+async fn read_chat_file(session_id: &str, path: &str) -> Result<String, String> {
+    let session = store::get_session_index_item(session_id).await
+        .map_err(|e| e.to_string())?.ok_or("Session unavailable.")?;
+    let file = match servable(path).await {
+        Some(file) => file,
+        None => chat_file_under(&session.cwd, path).await.ok_or("Download unavailable outside this checkout.")?,
+    };
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let bytes = crate::docs::read_file_capped(file.to_str().ok_or("Invalid path.")?, 8 * 1024 * 1024).await?;
+    Ok(STANDARD.encode(bytes))
+}
+
+async fn chat_file_under(cwd: &str, path: &str) -> Option<PathBuf> {
+    let root = tokio::fs::canonicalize(cwd).await.ok()?;
+    let file = tokio::fs::canonicalize(path).await.ok()?;
+    let ext = file.extension()?.to_str()?.to_ascii_lowercase();
+    if !matches!(ext.as_str(), "zip" | "pdf" | "txt" | "md" | "csv" | "tsv" | "json" | "log" |
+        "png" | "jpg" | "jpeg" | "webp" | "gif") {
+        return None;
+    }
+    (file.starts_with(root) && file.is_file()).then_some(file)
+}
+
 async fn servable_under(home: &std::path::Path, path: &str) -> Option<PathBuf> {
     let real = tokio::fs::canonicalize(path).await.ok()?;
     let browser = home.join("browser");
@@ -1734,6 +1757,7 @@ async fn dispatch_core(cmd: &str, args: Value, sink: Sink, canvas_watch: Option<
         remove_canvas_folder(project_path: String, folder: String) => crate::canvas_commands::remove_folder(project_path, folder, &sink).await;
         list_dir(cwd: String, dir: String) => files::list_dir(cwd, dir).await;
         read_file(path: String) => read_file(&path).await;
+        read_chat_file(session_id: String, path: String) => read_chat_file(&session_id, &path).await;
         // Servers listening on *this* machine, which is the one a forwarded
         // port reaches.
         terminal_open(owner: uuid::Uuid, session_id: String, id: uuid::Uuid, additional: bool) =>
@@ -1815,6 +1839,9 @@ async fn dispatch_core(cmd: &str, args: Value, sink: Sink, canvas_watch: Option<
         merge_pr(cwd: String, number: u64, method: MergeMethod) => github::merge_pr(cwd, number, method).await;
         delete_branch(cwd: String, number: u64) => github::delete_branch(cwd, number).await;
         reopen_pr(cwd: String, number: u64) => github::reopen_pr(cwd, number).await;
+        pr_options(cwd: String, number: u64) => github::pr_options(cwd, number).await;
+        pr_diff(cwd: String, number: u64) => github::pr_diff(cwd, number).await;
+        edit_pr(cwd: String, number: u64, url: String, edit: github::PrChange) => github::edit_pr(cwd, number, url, edit).await;
         mark_pr_ready(cwd: String, number: u64) => github::mark_pr_ready(cwd, number).await;
         recheck_gh() => ok(github::recheck_gh().await);
         get_integrations() => ok(issues::get_integrations().await);
@@ -2253,6 +2280,24 @@ mod tests {
         assert_eq!(live.payload(false)["queued"][0]["queued"].as_array().unwrap().len(), 2);
         live.note("queue_changed", &json!({ "sessionId": "s", "queued": [] }));
         assert!(live.queued.is_empty());
+    }
+
+    #[tokio::test]
+    async fn chat_download_stays_in_the_checkout() {
+        let home = std::env::temp_dir().join(format!("carbon-chat-test-{}", uuid::Uuid::new_v4()));
+        let cwd = home.join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::write(cwd.join("file.zip"), b"zip").unwrap();
+        std::fs::write(home.join("file.zip"), b"outside").unwrap();
+        let project = cwd.to_str().unwrap();
+        assert!(chat_file_under(project, cwd.join("file.zip").to_str().unwrap()).await.is_some());
+        assert!(chat_file_under(project, cwd.join("../file.zip").to_str().unwrap()).await.is_none());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(home.join("file.zip"), cwd.join("link.zip")).unwrap();
+            assert!(chat_file_under(project, cwd.join("link.zip").to_str().unwrap()).await.is_none());
+        }
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[tokio::test]

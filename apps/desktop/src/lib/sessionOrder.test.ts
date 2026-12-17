@@ -567,3 +567,27 @@ describe("draftRuns", () => {
     ).toEqual(["/b: b", "/a: new,old", "Other: x"]);
   });
 });
+
+describe("thread grouping", () => {
+  const projects = [project("/repo"), project("/site")];
+  const items = [
+    item("older", "2026-02-02", null, "/repo"),
+    item("newer", "2026-02-03", null, "/site"),
+    item("child", "2026-02-04", "older"),
+    pin("first", "2026-02-01"),
+  ];
+  const labels = { newer: { folders: ["Review"], tags: [] }, older: { folders: ["Review"], tags: [] } };
+
+  it("orders threads across projects and keeps children with their parent", () => {
+    const groups = sessionGroups(items, projects, live(), [], true, { groupBy: "None", folders: [], labels });
+    expect(shape(groups)).toEqual([["Other", ["first", "newer", "older", "child"]]]);
+  });
+
+  it("keeps empty folders visible until filtered and collects unfiled threads once", () => {
+    const grouping = { groupBy: "Folders" as const, folders: ["Later", "Review"], labels };
+    const groups = sessionGroups(items, projects, live(), [], true, grouping);
+    expect(groups.map(g => g.kind === "folder" && g.name)).toEqual(["Later", "Review", ""]);
+    expect(groups.map(g => g.rows.map(row => row.item.sessionId))).toEqual([[], ["newer", "older", "child"], ["first"]]);
+    expect(sessionGroups(items, projects, live(), [], false, grouping)).toHaveLength(2);
+  });
+});

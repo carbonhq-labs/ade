@@ -5,7 +5,8 @@ import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuSub
   DropdownMenuSubTrigger, DropdownMenuItem as Item, DropdownMenuSeparator as Divider } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { panels, ProjectEnvironment, type Panel } from "@/components/cloud/ProjectEnvironment";
-import { organization, sizeAllowed, type TaskOptions } from "@/lib/taskOptions";
+import { readLocalStorage } from "@/hooks/useLocalStorage";
+import { organization, THREAD_FOLDERS_KEY, sizeAllowed, type TaskOptions } from "@/lib/taskOptions";
 import type { Overview, Project, Workspace } from "@/lib/workspaceCloud";
 import type { BranchList } from "@/types/events";
 import "./workspace.css";
@@ -28,6 +29,7 @@ function Labels({ kind, options, change, w }: { kind: "folders" | "tags"; option
   const name = query.trim();
   const folders = kind === "folders";
   const personal = Object.values(organization()).flatMap(item => item[kind]);
+  if (folders) personal.push(...readLocalStorage<string[]>(THREAD_FOLDERS_KEY, []));
   const shared = w ? [...w.machines, ...w.transcripts ?? []].flatMap(item => item.labels?.[kind] ?? []) : [];
   const selected = options[kind] ?? [];
   const together = options.sharedFolders ?? [];

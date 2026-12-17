@@ -8,6 +8,7 @@ import {
   sameMark,
   mergeReadiness,
   mergeVerdict,
+  marksByBranch,
   pickPrMark,
   prBadgeCount,
   readyToMerge,
@@ -465,6 +466,15 @@ describe("pickPrMark", () => {
     mergeable: null,
     mergeStateStatus: null,
     ...over,
+  });
+
+  it("counts only the other pull requests on the selected branch", () => {
+    const marks = marksByBranch([
+      mark({ number: 52, state: "MERGED" }), mark({ number: 59 }), mark({ number: 56, state: "MERGED" }),
+      mark({ number: 60, headRefName: "feat/y" }),
+    ]);
+    expect(marks.get("feat/x")).toMatchObject({ number: 59, additional: 2 });
+    expect(marks.get("feat/y")).toMatchObject({ number: 60, additional: 0 });
   });
 
   it("has nothing to pick from an empty list", () => {

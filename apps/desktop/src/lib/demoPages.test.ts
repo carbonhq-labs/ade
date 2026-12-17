@@ -8,7 +8,7 @@ const demoDir = fileURLToPath(new URL("../../demo/", import.meta.url));
 
 // These mount the real app, which owns its scrolling. Every other demo page
 // is a fragment and cannot scroll until `<html>` carries `data-demo`.
-const MOUNTS_THE_APP = new Set(["render-perf.html", "servers.html"]);
+const MOUNTS_THE_APP = new Set(["new-task-home.html", "render-perf.html", "servers.html"]);
 
 function htmlMissingDataDemo(html: string): boolean {
   const tag = html.match(/<html\b[^>]*>/i);

@@ -73,10 +73,32 @@ function delta(now: number | null | undefined, previous: number | null | undefin
 
 export function sessionSpend(events: AgentEvent[], session: SessionSnapshot | null) {
   if (!session) return null;
-  const { model } = session;
+  const model = session.model || "";
   const created = Date.parse(session.created);
   const total = { tokens: 0, usd: 0 };
   const previous = new Map<string, ModelUsage>();
+  const rows = new Map<string, { model: string; tokens: number; usd: number | null }>();
+  let input = 0, output = 0, cached = 0, writes = 0;
+  function record(usage: Usage | ModelUsage, id: string, includesCache: boolean, estimate: boolean) {
+    const part = price(usage, id, includesCache);
+    const reads = usage.cachedInputTokens ?? 0;
+    const fresh = Math.max(0, (usage.inputTokens ?? 0) - (includesCache ? reads : 0));
+    const written = usage.cacheWriteTokens ?? 0;
+    const generated = usage.outputTokens ?? 0;
+    input += fresh;
+    output += generated;
+    cached += reads;
+    writes += written;
+    const row = rows.get(id) ?? { model: id || "Unknown model", tokens: 0, usd: 0 };
+    const cost = usage.costUsd ?? part?.usd;
+    row.tokens += fresh + reads + written + generated;
+    row.usd = cost == null || row.usd == null ? null : row.usd + cost;
+    rows.set(id, row);
+    if (estimate && part) {
+      total.tokens += part.tokens;
+      total.usd += part.usd;
+    }
+  }
   let agent: AgentEvent["harness"] | undefined;
   let lastCost: number | undefined;
   let reported: number | undefined;
@@ -91,35 +113,31 @@ export function sessionSpend(events: AgentEvent[], session: SessionSnapshot | nu
     if (!usage) continue;
     // A fork inherits the parent's counters, but only spends the difference after creation.
     const inherited = Date.parse(ts) < created;
-    if (usage.costUsd != null) {
-      if (!inherited) reported = (reported ?? 0) + delta(usage.costUsd, lastCost)!;
+    const billed = delta(usage.costUsd, lastCost);
+    if (billed != null && usage.costUsd != null) {
+      if (!inherited) reported = (reported ?? 0) + billed;
       lastCost = usage.costUsd;
-      continue;
     }
     if (usage.perModel?.length) {
       for (const row of usage.perModel) {
         const before = previous.get(row.model);
         previous.set(row.model, row);
         if (inherited) continue;
-        const part = price({
+        record({
           ...row,
+          costUsd: delta(row.costUsd, before?.costUsd),
           inputTokens: delta(row.inputTokens, before?.inputTokens),
           outputTokens: delta(row.outputTokens, before?.outputTokens),
           cachedInputTokens: delta(row.cachedInputTokens, before?.cachedInputTokens),
           cacheWriteTokens: delta(row.cacheWriteTokens, before?.cacheWriteTokens),
-        }, row.model === "codex" ? usage.model ?? model : row.model, false);
-        if (!part) continue;
-        total.tokens += part.tokens;
-        total.usd += part.usd;
+        }, row.model === "codex" ? usage.model ?? model : row.model, false, billed == null);
       }
     } else if (!inherited) {
-      const part = price(usage, usage.model ?? model, harness === "grok");
-      if (!part) continue;
-      total.tokens += part.tokens;
-      total.usd += part.usd;
+      record({ ...usage, costUsd: billed }, usage.model ?? model, harness === "grok", billed == null);
     }
   }
-  return { model, total, reported };
+  const hit = cached ? Math.round(100 * cached / (input + cached + writes)) : 0;
+  return { model, total, reported, breakdown: { input, output, cached, writes, hit, rows: [...rows.values()] } };
 }
 
 export function costLabel(spend: ReturnType<typeof sessionSpend>, modelId: string, tokens?: number): string | null {

@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select-field";
 import { isCloudConversation, request, useCloudAccount, type Overview, type Project, type Provider, type Workspace } from "@/lib/workspaceCloud";
 
-type Copy = { name: string; prompt: string };
+type Copy = { name: string; prompt: string; initialTrigger?: Trigger };
 type Target = { atom: string | null; size: string; harness: string; provider: Provider };
 type Run = { id?: string; started: number; finished?: number; state: string; source?: string; reason?: string; attempt?: number };
 type Job = Copy & {
@@ -27,7 +27,7 @@ function agentLabel(agent: string, provider: string) {
 const time = (stamp: number) => new Date(stamp * 1000).toLocaleString();
 const simulated = (overview: Overview) => overview.local || overview.demo;
 const supportsControls = (overview: Overview) => !!overview.hosted || typeof overview.automationEvents === "boolean";
-const external = (overview: Overview) => "automationEvents" in overview && overview.automationEvents === true && !overview.local && !overview.preview;
+export const external = (overview: Overview) => "automationEvents" in overview && overview.automationEvents === true && !overview.local && !overview.preview;
 const fromEvent = (trigger?: Trigger) => !!trigger && trigger.type !== "manual" && trigger.type !== "interval";
 
 export function SharedAutomations({ copy }: { copy?: Copy }) {
@@ -267,7 +267,7 @@ function Editor({ w, overview, copy, create, cancel }: {
   const [atom, setAtom] = useState("");
   const [project, setProject] = useState(hosted ? projects[0]?.id ?? "" : "");
   const [interval, setIntervalSeconds] = useState(86400);
-  const [trigger, setTrigger] = useState<Trigger>({ type: hosted ? "manual" : "interval" });
+  const [trigger, setTrigger] = useState<Trigger>(copy?.initialTrigger ?? { type: hosted ? "manual" : "interval" });
   const [concurrency, setConcurrency] = useState<"queue" | "skip">("skip");
   const [retries, setRetries] = useState(0);
   const [cap, setCap] = useState("1");
@@ -301,7 +301,7 @@ function Editor({ w, overview, copy, create, cancel }: {
     if (last.current?.key !== key) last.current = { key, id: crypto.randomUUID() };
     create({ ...values, requestId: last.current.id, ...(self && slackSecret && { slackSecret }) }, self ? trigger : undefined);
   }}>
-    {copy && <p>The local automation stays unchanged. Review the copy and choose when it runs.</p>}
+    {copy && !copy.initialTrigger && <p>The local automation stays unchanged. Review the copy and choose when it runs.</p>}
     <div className="grid gap-2">
       <Input aria-label="Name" name="name" required maxLength={80} placeholder="Name" defaultValue={copy?.name} />
       <textarea aria-label="Instructions" name="prompt" required maxLength={12000} placeholder="Instructions" rows={3}

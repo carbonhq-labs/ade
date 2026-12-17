@@ -91,7 +91,7 @@ pub async fn save_cloud_artifact(
     app: tauri::AppHandle,
     name: String,
     content: String,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     tokio::task::spawn_blocking(move || {
         let bytes = artifact_bytes(&content)?;
         let Some(picked) = app
@@ -100,10 +100,11 @@ pub async fn save_cloud_artifact(
             .set_file_name(artifact_name(&name))
             .blocking_save_file()
         else {
-            return Ok(());
+            return Ok(None);
         };
         let path = picked.into_path().map_err(|e| e.to_string())?;
-        write_artifact(&path, &bytes)
+        write_artifact(&path, &bytes)?;
+        Ok(Some(path.to_string_lossy().into_owned()))
     })
     .await
     .map_err(|e| e.to_string())?

@@ -1,3 +1,4 @@
+import { matchesThread, useThreadView } from "@/hooks/useThreadView";
 import React, { useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { emit } from "@tauri-apps/api/event";
@@ -102,6 +103,7 @@ const CASES = [
 const LAST_USED = [["None", null], ["niisan", niisan.path], ["boat", boat.path]] as const;
 
 function ProjectRemotesDemo() {
+  const threads = useThreadView("Projects", "demo.projects");
   const [selected, setSelected] = useState<string | null>(null);
   const [lastUsed, setLastUsed] = useState<string | null>(null);
   const PROJECTS = useMemo(() => groupProjects(RECORDS, lastUsed ? [lastUsed] : []), [lastUsed]);
@@ -113,11 +115,12 @@ function ProjectRemotesDemo() {
       <DemoThemeBar />
       <div className="flex gap-6 p-3 text-ui">
         <div className="flex h-[760px] shrink-0 rounded-xl border border-border">
-          <Sidebar
-            items={ITEMS} search="" onSearchChange={() => {}} searchOpen={false} onSearchOpenChange={() => {}}
+          <Sidebar threads={threads}
+            items={ITEMS.filter(i => matchesThread(threads.filter, i, STATUS[i.sessionId] ?? i.status, false))}
+            search="" onSearchChange={() => {}} searchOpen={false} onSearchOpenChange={() => {}}
             statusBySession={STATUS} askingSessions={new Set()} prFor={() => undefined}
             selectedSessionId={selected} collapsed={false} onSelect={setSelected} groups={[]}
-            onDropSession={() => {}} splitLearned onNewSession={() => {}}
+            onDropSession={() => {}} onNewSession={() => {}}
             drafts={[]} draftsShown={false} onToggleDrafts={() => {}} openDraftId={null}
             onOpenDraft={() => {}} onDeleteDraft={() => {}} onSetFlags={async () => {}}
             onFork={async () => {}} onDelete={async () => {}} onDetach={async () => {}} onMarkUnread={() => {}}

@@ -38,7 +38,8 @@ export function BoardRouteIcon({ route, atom, className = "size-4 shrink-0" }: {
   return <Icon className={className} aria-hidden />;
 }
 
-export function BoardSidebar({ overview, route, onOpen, onCreate, onMoveChannel }: {
+export function BoardSidebar({ overview, route, onOpen, onCreate, onMoveChannel, followedByAtoms = true }: {
+  followedByAtoms?: boolean;
   overview?: BoardOverview;
   route?: BoardRoute;
   onOpen: (route: BoardRoute) => void;
@@ -177,7 +178,7 @@ export function BoardSidebar({ overview, route, onOpen, onCreate, onMoveChannel 
           <span className="truncate">{drag.path}</span>
         </div>
       </>, document.body)}
-      <h2 className="board-sidebar-heading">Atoms</h2>
+      {followedByAtoms && <h2 className="board-sidebar-heading">Atoms</h2>}
     </div>
   );
 }

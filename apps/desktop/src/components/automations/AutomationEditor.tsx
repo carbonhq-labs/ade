@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Clock3, LoaderCircle, MessagesSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import type { Template } from "./templates";
 import { Input, inputClassName } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select-field";
 import { AGENT_NAMES } from "@/components/settings/agentConfig";
@@ -170,10 +170,12 @@ export default function AutomationEditor({
   server,
   projects,
   agents,
+  template,
   onClose,
   onSaved,
 }: {
   automation: Automation | null;
+  template?: Template;
   /// "Automate this session": fields taken from the session, and the prompt drafted from it.
   prefill?: Prefill | null;
   server: string;
@@ -187,14 +189,14 @@ export default function AutomationEditor({
   const [spec, setSpec] = useState<Spec>(
     () =>
       automation?.spec ?? {
-        name: "",
-        prompt: "",
+        name: template?.name ?? "",
+        prompt: template?.prompt ?? "",
         project: displayPath(projects[0]?.path ?? ""),
         harness: agents.find((agent) => !missing(agent)) ?? agents[0],
         model: "",
         stance: "manual",
         effort: null,
-        schedule: defaultSchedule(),
+        schedule: template ? { frequency: "weekly", weekday: 0, time: "09:00:00", timezone: "UTC", date: null } : defaultSchedule(),
         board: null,
         ...prefill?.spec,
       },
@@ -307,59 +309,27 @@ export default function AutomationEditor({
     }
   }
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !saving) onClose();
-      }}
-    >
-      <DialogContent
-        dismissible={!saving}
-        showClose={!saving}
-        aria-describedby={undefined}
-        className="max-h-[90vh] max-w-lg overflow-y-auto"
-      >
-        <DialogTitle>{automation ? "Edit automation" : prefill ? "Automate this session" : "New automation"}</DialogTitle>
-        <form className="grid gap-4" onSubmit={submit}>
-          <Field label="Name">
-            <Input autoFocus required value={spec.name} onChange={(e) => update({ name: e.target.value })} />
-          </Field>
-          <Field label="Prompt">
-            <textarea
-              required
-              rows={prefill ? 7 : 3}
-              className={inputClassName + " h-auto resize-y"}
-              value={spec.prompt}
-              placeholder={drafting ? "Drafting a prompt from the session…" : undefined}
-              aria-busy={drafting}
-              onChange={(e) => update({ prompt: e.target.value })}
-            />
-          </Field>
-          {prefill && (drafting || draftNote) && (
-            <p aria-live="polite" className="-mt-2 flex items-start gap-2 text-ui text-muted-foreground">
-              {drafting && <LoaderCircle className="mt-0.5 size-4 shrink-0 animate-spin" />}
-              <span>
-                {drafting ? "Reading the conversation…" : draftNote}
-                {spare && (
-                  <>
-                    {" "}
-                    <button
-                      type="button"
-                      className="cursor-pointer text-foreground underline underline-offset-2"
-                      onClick={() => {
-                        update({ prompt: spare.text });
-                        setSpare(null);
-                        setDraftNote("");
-                      }}
-                    >
-                      {spare.label}
-                    </button>
-                  </>
-                )}
-              </span>
-            </p>
-          )}
-          <div className="grid grid-cols-2 gap-3">
+    <form className="flex min-h-0 min-w-0 flex-1 flex-col" onSubmit={submit}>
+      <header className="flex min-h-11 flex-wrap items-center gap-2 border-b px-3 py-2 text-ui">
+        <button type="button" className="text-muted-foreground hover:text-foreground" disabled={saving} onClick={onClose}>Automations</button>
+        <span aria-hidden="true">›</span>
+        <h1 className="mr-auto font-medium">{automation ? "Edit automation" : prefill ? "Automate this session" : "New automation"}</h1>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="ghost" disabled={saving} onClick={onClose}>
+              Cancel
+            </Button>
+            <Button disabled={!valid || saving || !agentAvailable || !projectAvailable}>
+              {automation ? "Save changes" : "Create automation"}
+            </Button>
+          </div>
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto grid max-w-3xl gap-6 px-5 py-8">
+          <input aria-label="Name" autoFocus required placeholder="Automation name"
+            className="min-w-0 rounded-md bg-transparent text-[22px] font-medium tracking-tight focus-visible:outline-ring"
+            value={spec.name} onChange={e => update({ name: e.target.value })}/>
+          {template && <p className="text-sm text-muted-foreground">{template.description}</p>}
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
             <Field label="Project">
               <SelectField
                 label="Project"
@@ -438,6 +408,7 @@ export default function AutomationEditor({
               Runs every command and edit without asking. Nobody is there to stop it, so keep the prompt narrow.
             </p>
           )}
+          <section className="grid gap-3 rounded-2xl border bg-card p-4">
           <div className="grid gap-1.5 border-t border-border pt-4 text-ui font-medium">
             Starts on
             <div role="radiogroup" aria-label="Starts on" className="grid grid-cols-2 gap-2">
@@ -494,21 +465,45 @@ export default function AutomationEditor({
               </p>
             </>
           )}
-          {error && (
-            <p role="alert" className="text-ui text-destructive">
-              {error}
+          </section>
+          <Field label="Instructions">
+            <textarea
+              required
+              rows={6}
+              className={inputClassName + " h-auto resize-y rounded-2xl bg-card p-4 text-sm leading-relaxed"}
+              value={spec.prompt}
+              placeholder={drafting ? "Drafting a prompt from the session…" : undefined}
+              aria-busy={drafting}
+              onChange={(e) => update({ prompt: e.target.value })}
+            />
+          </Field>
+          {prefill && (drafting || draftNote) && (
+            <p aria-live="polite" className="-mt-2 flex items-start gap-2 text-ui text-muted-foreground">
+              {drafting && <LoaderCircle className="mt-0.5 size-4 shrink-0 animate-spin" />}
+              <span>
+                {drafting ? "Reading the conversation…" : draftNote}
+                {spare && (
+                  <>
+                    {" "}
+                    <button
+                      type="button"
+                      className="cursor-pointer text-foreground underline underline-offset-2"
+                      onClick={() => {
+                        update({ prompt: spare.text });
+                        setSpare(null);
+                        setDraftNote("");
+                      }}
+                    >
+                      {spare.label}
+                    </button>
+                  </>
+                )}
+              </span>
             </p>
           )}
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="ghost" disabled={saving} onClick={onClose}>
-              Cancel
-            </Button>
-            <Button disabled={!valid || saving || !agentAvailable || !projectAvailable}>
-              {automation ? "Save changes" : "Create automation"}
-            </Button>
-          </div>
-        </form>
-      </DialogContent>
-    </Dialog>
+          {error && <p role="alert" className="text-ui text-destructive">{error}</p>}
+        </div>
+      </div>
+    </form>
   );
 }
