@@ -3,7 +3,6 @@ import { useMcpLogin } from "@/hooks/useMcpLogin";
 import { useMcpServers } from "@/hooks/useMcpServers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { openCloudSettings, useCloudAccount } from "@/lib/workspaceCloud";
 
 const target = { file: "carbon", project: null } as const;
 const tools = [
@@ -12,7 +11,6 @@ const tools = [
 ];
 
 export function AgentIntegrations({ manage }: { manage: () => void }) {
-  const { overview, plan } = useCloudAccount();
   const { sources, busy, status, error, save, logout, remove, refresh } = useMcpServers();
   const { states, signIn } = useMcpLogin();
   const [variable, setVariable] = useState("SLACK_USER_TOKEN");
@@ -28,10 +26,6 @@ export function AgentIntegrations({ manage }: { manage: () => void }) {
   return <section className="settings-section text-ui">
     <h2>Agent connections</h2>
     <div className="settings-card settings-rows">
-      {plan && <div data-setting="GitHub" className="flex items-center justify-between gap-2">
-        <div>GitHub<p className="text-muted-foreground">Private checkouts and automatic reviews</p></div>
-        <Button size="sm" variant="outline" onClick={() => openCloudSettings.emit("accounts")}>{overview?.connections.includes("github") ? "Manage GitHub" : "Connect GitHub"}</Button>
-      </div>}
       {tools.map(({ name, label, url, description }) => {
         const server = group?.servers.find(s => s.name === name);
         const state = server && status?.statuses.find(s => s.owner === group?.owner && !s.project && s.name === name)?.status;

@@ -5,7 +5,7 @@ import { parseAtomReply } from "@/lib/atomReply";
 import { channel } from "@/lib/channel";
 import { setSessions } from "@/lib/sessionStore";
 import type { AgentEvent, Project, SessionIndexItem as Thread } from "@/types/events";
-import type { DemoNotice } from "./cloudToasts";
+import type { DemoNotice } from "./remoteToasts";
 import { chatEvent, completed, prompt } from "./threadChats";
 import { playback, type Reply } from "./threadPlayback";
 import { cloudMachine, createPersonalServers, devices, type MachineId } from "./workspaceMachines";

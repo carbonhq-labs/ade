@@ -2,12 +2,8 @@ import { AtomConversation, useAtomConversation } from "@/components/atoms/AtomCo
 import { useDesktopWorkspace, WorkspaceData } from "@/components/workspace/DesktopWorkspace";
 import { WorkspacePreview, PreviewNavigation, useInspectedThread, useWorkspacePreview, type PreviewSearchProps } from "@/components/WorkspacePreview";
 import TaskControls from "@/components/composer/TaskControls";
-import { MachineSetupLaunch } from "@/components/cloud/MachineSetupLaunch";
 import { useComposerTask } from "@/hooks/useComposerTask";
-import { hasTaskAccess, isCloudConversation, openCloudSettings, openCloudTask, useCloudAccount, type ProjectSetup } from "@/lib/workspaceCloud";
-import { CloudTaskChat, CloudTaskRows } from "@/components/cloud/CloudTaskChat";
 import { useConversationMove } from "@/components/composer/useConversationMove";
-import CloudSetup from "@/components/composer/CloudSetup";
 import { IS_MAC } from "@/lib/platform";
 import { useCanvasDesktop } from "@/hooks/useCanvasDesktop";
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
@@ -30,7 +26,6 @@ import Chat from "@/components/Chat";
 import ChatInput from "@/components/ChatInput";
 import DiffWorkerPool from "@/components/DiffWorkerPool";
 import NoticeStack from "@/components/NoticeStack";
-import WorkspaceDialog from "@/components/cloud/WorkspaceDialog";
 import LinkDialog from "@/components/chat/LinkDialog";
 import QuitDialog from "@/components/QuitDialog";
 import type { SettingsTab } from "@/components/SettingsPage";
@@ -238,7 +233,6 @@ import {
   showJumpBadges,
 } from "@/lib/digitChords";
 import { dismissNotice, getNotices, pushNotice } from "@/hooks/useNotices";
-import { useCloudNotifications } from "@/hooks/useCloudNotifications";
 import { checkChangelog, markChangelogSeen, type Release } from "@/lib/changelog";
 import WhatsNewCard from "@/components/WhatsNewCard";
 import { useFeatureFlags } from "@/hooks/useFeatureFlags";
@@ -349,7 +343,6 @@ function App() {
     projects,
     machineProjects,
     continueSession, moving, mergeProjects,
-    cloud,
     projectPath,
     branches,
     branch,
@@ -443,22 +436,10 @@ function App() {
   }, [drafts, openDraftId]);
   const composerKey = selectedSessionId ?? (openDraftId ? draftKey(openDraftId) : null);
 
-  const { w: cloudTeam, overview: cloudOverview } = useCloudAccount("tasks");
-  const [cloudTaskId, selectCloudTask] = useState("");
-  const taskAccess = cloudTeam && hasTaskAccess(cloudTeam, cloudOverview);
-  const cloudTask = !selectedSessionId && taskAccess && cloudTeam.machines.find(m => m.id === cloudTaskId && isCloudConversation(m, cloudOverview, cloudTeam));
-  useEffect(() => {
-    if (selectedSessionId || openDraftId || !taskAccess || !cloudTeam.machines.some(m => m.id === cloudTaskId)) selectCloudTask("");
-  }, [selectedSessionId, openDraftId, cloudTeam, cloudTaskId, taskAccess]);
-  const task = useComposerTask({
-    harness, onStarted: openCloudTask.emit,
-    projects: machineProjects, path: projectPath, branches, draft: openDraftId ? getDraft(openDraftId) : undefined,
-    update: updateDraft, local: activeServer === LOCAL && !cloud.state, error: setError,
-  });
-  const managedTask = !selectedSessionId && task.destination.active;
-  function finishTask(message: string) {
+  const task = useComposerTask({ draft: drafts.find(d => d.id === openDraftId), update: updateDraft });
+  function finishTask(_message: string) {
     if (task.options.pinned) void setSessionFlags(newTaskId, { pinned: true });
-    void task.sentLocal(newTaskId, message);
+    void task.sentLocal(newTaskId);
   }
 
   useEffect(
@@ -612,10 +593,7 @@ function App() {
     source: selectedSession, harness, projects: machineProjects, busy: busy || queuedMessages.length > 0 || !!switchingTo,
     moving, continueSession, mergeProjects, settings: () => openSettings("servers"),
   });
-  const sendHeld = switchingTo ? "Switching agent…" : move.progress ?? (!selectedSessionId && task.held ? task.held : managedTask ? null :
-    !selectedSessionId && cloud.state && !cloud.state.ready
-      ? cloud.state.error ? "Retry Cloud setup or switch to this computer" : "You can send once setup finishes"
-      : agentUpdates.running === harness &&
+  const sendHeld = switchingTo ? "Switching agent…" : move.progress ?? (agentUpdates.running === harness &&
         activeServer === LOCAL &&
         (!selectedSessionId || harness === "pi" || harness === "fx")
         ? `Updating ${agentLabel}. Send once it finishes.`
@@ -1022,16 +1000,6 @@ function App() {
     setSettingsTab(tab);
     setSettingsOpen(true);
   };
-  const [projectSetup, setProjectSetup] = useState<{ workspace: string; project: ProjectSetup }>();
-  useEffect(() => openCloudSettings.subscribe(target => {
-    if (typeof target === "string") return openSettings(target);
-    if (!cloudTeam?.plan) return;
-    setProjectSetup({ workspace: cloudTeam.id, project: target });
-    openSettings("workspaceProjects");
-  }), [openSettings, cloudTeam]);
-  useEffect(() => {
-    if (!settingsOpen || settingsTab !== "workspaceProjects" || projectSetup?.workspace !== cloudTeam?.id) setProjectSetup(undefined);
-  }, [settingsOpen, settingsTab, cloudTeam?.id, projectSetup]);
   const closeSettings = useCallback(() => {
     setSettingsOpen(false);
     setSettingsTab("appearance");
@@ -1343,7 +1311,6 @@ function App() {
   const sidebarDrawn = usePaneWidth("sidebar");
 
   const sessionToolsVisible = !issuesOpen && !designOpen && !settingsOpen && !spacesOpen && !fullPageOpen;
-  const takeCloudNotice = useCloudNotifications(navGen, sessionToolsVisible && cloudTask ? cloudTask.id : undefined);
   const panelShown = sessionToolsVisible && !!dock.active;
   const visibleTool = (tab: PanelTab) => sessionToolsVisible && (dock.active === tab || viewTab === tab);
   const showPanel = useCallback((tab: PanelTab, id = selectedSessionId) => {
@@ -2005,7 +1972,7 @@ function App() {
   // pointed — a worktree, or a project switched away from since. The `@` picker
   // resolves against the same directory for the same reason, and off the same
   // expression so the two can't answer for different trees.
-  const composerCwd = selectedSession?.cwd ?? (!selectedSessionId && !cloud.state ? existingWorktree?.path : null) ?? projectPath;
+  const composerCwd = selectedSession?.cwd ?? (!selectedSessionId ? existingWorktree?.path : null) ?? projectPath;
   // What the `&` picker offers: the space's sessions in the repo this composer
   // is aimed at. The **space** is the same outer scope `visibleSessions` takes,
   // and for the same reason — a session another space is running must not be
@@ -2561,7 +2528,6 @@ function App() {
 
   const showNewTaskComposer = () => setViewTabs((prev) => ({ ...prev, [newTaskId]: "chat" }));
   const handleNewSession = (path?: string) => {
-    selectCloudTask("");
     cancelPendingIssueConversation(newTaskId);
     resetSession();
     const next = newTaskProject(sidebarProjects, projectPath, selectedSession?.projectPath, path);
@@ -2569,11 +2535,6 @@ function App() {
     showNewTaskComposer();
   };
 
-  useEffect(() => openCloudTask.subscribe(id => goToSession(() => {
-    resetSession();
-    showNewTaskComposer();
-    selectCloudTask(id);
-  })));
 
   // Back and forward over pages and sessions. Every move is recorded off what
   // ends up on screen, so no route in has to remember to; a step marks where
@@ -2775,7 +2736,7 @@ function App() {
   };
 
   const activateNotice = (id: string) => {
-    if (!takeCloudNotice(id)) goToSession(() => void openNotice(id));
+    goToSession(() => void openNotice(id));
   };
   // A ref, since the listener is registered once and the handler reads state.
   const openFromNoticeRef = useRef(activateNotice);
@@ -3207,7 +3168,7 @@ function App() {
   useHotkey("worktree.toggle", () => setUseWorktree((v) => !v), {
     // A worktree has nothing to fork from until a project is picked, which is
     // the same condition the toggle itself is drawn under.
-    enabled: composingNewSession && projectPath !== null && !pendingBranch && !cloud.state,
+    enabled: composingNewSession && projectPath !== null && !pendingBranch,
   });
   // No accelerator: Shift+Tab on its own, and the model gets it because the
   // model is the pick reached for most often. The CLI spends this chord on
@@ -3767,23 +3728,21 @@ function App() {
   );
 
   const destination: DestinationProps = {
-    managed: task.destination,
     projects: sidebarProjects,
     projectPath,
-    cloud: "__TAURI_INTERNALS__" in window ? cloud : undefined,
     onSelectProject: (path) => {
       if (!path && space) changeSpace(null);
       handleSelectProject(path);
     },
     onAttachProject: (server, list) => handleAttachProject(server, list, space),
-    branches: managedTask ? task.pushed : branches,
-    branch: managedTask ? task.options.branch ?? task.project?.branch ?? null : useWorktree ? worktreeBase : branch,
-    onSelectBranch: managedTask ? ref => task.change({ branch: ref }) : useWorktree ? setWorktreeBase : handleSelectBranch,
+    branches,
+    branch: useWorktree ? worktreeBase : branch,
+    onSelectBranch: useWorktree ? setWorktreeBase : handleSelectBranch,
     onOpenBranches: refreshBranches,
     pendingBranch,
     onConfirmBranchSwitch: stash => pendingBranch && runCheckout(pendingBranch, stash),
     onCancelBranchSwitch: () => setPendingBranch(null),
-    useWorktree: managedTask || useWorktree,
+    useWorktree,
   };
 
   // One composer, drawn under the transcript on Chat and in the floating card
@@ -3805,25 +3764,7 @@ function App() {
       inlineContext={conversation && <AddContext {...contextActions} />}
       placeholder={previewAtom ? `Message ${shownSession?.title}…` : !selectedSessionId && pendingIssue ? "Describe an issue. @files. /skills."
         : !floating && !shownSession ? "Ask anything, / for commands, @ for context" : undefined}
-      onSend={(message, attachments, annotations, delivery) => {
-        if (!managedTask) return void sendFromComposer(message, attachments, annotations, delivery);
-        if (attachments.length || annotations.length) {
-          setError("Remove local attachments and annotations before sending to Cloud.");
-          return false;
-        }
-        void task.sendCloud(message, harness, { model: modelId, effort, fast, permissionMode }).then(sent => {
-          if (!sent || readDraft(composerKey).trim() !== message) return;
-          if (openDraftId) {
-            if (openDraftRef.current === openDraftId) {
-              openDraftRef.current = null;
-              setOpenDraftId(null);
-            }
-            removeDraft(openDraftId);
-          }
-          writeDraft(composerKey, "");
-        });
-        return false;
-      }}
+      onSend={(message, attachments, annotations, delivery) => { void sendFromComposer(message, attachments, annotations, delivery); }}
       commands={slashCommands}
       commandsLoading={slashCommandsLoading}
       mcpServers={mcpServers}
@@ -3881,7 +3822,7 @@ function App() {
       notice={
         offlineServer ? (
           <ServerOfflineNotice server={offlineServer} />
-        ) : !selectedSessionId && !managedTask && missingAgent && (!cloud.state || cloud.state.ready) ? (
+        ) : !selectedSessionId && missingAgent ? (
           <AgentMissingNotice agent={missingAgent} />
         ) : loggedOutAgent && authTurn && selectedSession ? (
           <LoginExpiredNotice
@@ -3895,10 +3836,6 @@ function App() {
       pending={
         <>
         {selectedSessionId && move.pending}
-        {!selectedSessionId && cloud.state && <CloudSetup cloud={cloud} />}
-        {managedTask && task.launch && <div className="mb-2 px-2">
-          <MachineSetupLaunch key={`${composerKey}:${task.overview?.user.id}:${task.launch.w.id}:${task.launch.project}:${task.project?.setupVersion}`} {...task.launch} />
-        </div>}
         {selectedSessionId && <RecoveryNotice key={`${activeServer}:${selectedSessionId}`} sessionId={selectedSessionId} server={activeServer} busy={busy} />}
         {selectedItem?.continueAt && (
           <AutoContinueNotice
@@ -3960,7 +3897,7 @@ function App() {
           onPermissionModeChange={setPermissionMode}
           {...destination}
           extra={!selectedSessionId && !pendingIssue && <TaskControls options={task.options} change={task.change}
-            overview={task.overview} w={task.team} project={task.project} base={worktreeBase} onBase={setWorktreeBase}
+            base={worktreeBase} onBase={setWorktreeBase}
             branches={useWorktree && !existingWorktree && projectPath ? branches : null} onMcp={() => openSettings("mcp")} />}
           onToggleWorktree={() => setUseWorktree(v => !v)}
           existingCheckout={existingWorktree ? existingWorktree.branch ?? "Detached HEAD" : undefined}
@@ -4001,10 +3938,8 @@ function App() {
           openAtoms();
           pickAtom(atoms.inventory!.atoms.find(a => a.sessionId === selectedSessionId)?.id ?? atoms.inventory!.atoms[0].id);
         } : undefined}
-        onCreate={() => setAtomSource(null)} onSettings={() => openSettings("workspace")}
+        onCreate={() => setAtomSource(null)} onSettings={() => openSettings("appearance")}
         onSearch={() => setCommandMenu("All")} onNew={() => goToSession(handleNewSession)} />}
-      cloudTasks={taskAccess && (cloudOverview?.privateTasks || cloudTeam.feed || cloudTeam.machines.some(m => m.kind === "task")) ?
-        <CloudTaskRows threads={threads} w={cloudTeam} search={search} selected={cloudTaskId} /> : null}
       threads={threads}
       onTransform={setAtomSource}
       onError={setError}
@@ -4661,7 +4596,7 @@ function App() {
       pageWithSidebar={automationSidebar}
       // The issues page fills the column, so the centred empty-composer state
       // is wrong there even with no session selected.
-      centered={!cloudTask && !shownSession && !issuesOpen && viewTab === "chat"}
+      centered={!shownSession && !issuesOpen && viewTab === "chat"}
       home={{ open: activityOpen, cards: profileOpen ? null : activityCards() }}
       panelLeft={panelSide === "left"}
       panelOpen={issuesOpen && !!pickedIssue}
@@ -4918,7 +4853,7 @@ function App() {
         // Under the transcript on Chat alone. Every other tab floats it in a
         // card naming the session it sends into, since a bare composer there
         // would write to a conversation the reader can't see.
-        issuesOpen || cloudTask || viewTab !== "chat" ? null : <>
+        issuesOpen || viewTab !== "chat" ? null : <>
           {previewUI.AtomStatus && previewAtom && <previewUI.AtomStatus key={previewAtom} sessionId={previewAtom} />}
           {composer(false)}
         </>
@@ -4977,9 +4912,7 @@ function App() {
           make: the transcript keeps its scroll position and its highlighted
           diffs, and the repo view keeps its selection and its reads. */}
       <TabBody active={!issuesOpen && viewTab === "chat"}>
-      {cloudTask && cloudTeam && cloudOverview ? (
-        <CloudTaskChat key={cloudTask.id} w={cloudTeam} m={cloudTask} overview={cloudOverview} close={() => selectCloudTask("")} />
-      ) : mainGroup ? (
+      {mainGroup ? (
         <SplitView
           columns={paneColumns}
           focusedId={selectedSessionId}
@@ -5031,7 +4964,7 @@ function App() {
           <Chat
             {...paneState(mainSessionId ?? "")}
             {...paneChat}
-            canReply={!!conversation && !managedTask}
+            canReply={!!conversation}
             onStop={mainSessionId === selectedSessionId ? handleInterrupt : undefined}
             childAsks={askOwner && askOwner === mainSessionId ? atomChildCards : undefined}
             crowded={!collapsed && (panelShown || crewUp || (issuesOpen && !!pickedIssue))}
@@ -5173,7 +5106,6 @@ function App() {
     <DragGhost />
     <QuitDialog />
     <LinkDialog />
-    <WorkspaceDialog />
     {profileOpen && (
       <ProfilePage profile={userProfile} onSave={saveProfile} onClose={closeSettings} rail={rail}
         navigation={navigation} activity={activityCards} fullscreen={fullscreen}
@@ -5190,7 +5122,6 @@ function App() {
       tab={settingsTab === "profile" ? "appearance" : settingsTab}
       onTabChange={(tab) => { setSettingsFocus(null); setSettingsTab(tab); }}
       focus={settingsFocus}
-      projectSetup={projectSetup?.workspace === cloudTeam?.id ? projectSetup?.project : undefined}
       onFocused={settingsFocused}
       onOpenBoardChannel={(path) => {
         openAtoms();

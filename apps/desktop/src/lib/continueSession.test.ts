@@ -9,14 +9,14 @@ const call = vi.mocked(invoke);
 const target = "carbon://desk/home/carbon";
 beforeEach(() => { call.mockReset(); });
 
-it("allows a Cloud session to return to the linked checkouts but never reuses a task machine", () => {
-  const cloud = "carbon://cloud-task/home/carbon";
-  const projects = groupProjects(["/app", target, cloud].map(path => ({
+it("returns a remote session to the other linked checkouts", () => {
+  const remote = "carbon://remote-box/home/carbon";
+  const projects = groupProjects(["/app", target, remote].map(path => ({
     path, name: "Carbon", remote: "github.com/example/carbon",
   } as Project)));
-  const project = continuationProject(projects, cloud)!;
-  expect(otherCheckouts(project, "cloud-task").map(p => p.path)).toEqual(["/app", target]);
-  expect(otherCheckouts(project, "desk").map(p => p.path)).toEqual(["/app"]);
+  const project = continuationProject(projects, remote)!;
+  expect(otherCheckouts(project, "remote-box").map(p => p.path)).toEqual(["/app", target]);
+  expect(otherCheckouts(project, "desk").map(p => p.path)).toEqual(["/app", remote]);
   expect(continuationProject(projects, "carbon://other/unknown")).toBeUndefined();
 });
 

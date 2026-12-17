@@ -1,5 +1,3 @@
-import { openCloudSettings, useCloudAccount } from "@/lib/workspaceCloud";
-import { remoteOf } from "@/lib/projectMachines";
 import { LOCAL_MACHINE_LOWER } from "@/lib/platform";
 import { homeDir } from "@tauri-apps/api/path";
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
@@ -67,13 +65,11 @@ export default function AttachProjectDialog({
   /// Every route ends in the list `add_project` answers for `server`.
   onAttached: (server: ServerId, list: Project[]) => void;
 }) {
-  const remotes = useServers().filter((s) => !localOnly && s.status === "connected" && !s.id.startsWith("cloud-"));
+  const remotes = useServers().filter((s) => !localOnly && s.status === "connected");
   const choices = [LOCAL, ...remotes.map((s) => s.id)].filter((id) =>
     !linkTo || !machinesOf(linkTo).some((p) => serverOfPath(p.path) === id),
   );
   const [server, setServer] = useState<ServerId>(LOCAL);
-  const { ready: cloudReady } = useCloudAccount();
-  const [share, setShare] = useState(false);
   const [busy, setBusy] = useState(false);
   const [repos, setRepos] = useState<GithubRepo[] | null>(null);
   const [unavailable, setUnavailable] = useState<PrUnavailable | null>(null);
@@ -159,12 +155,6 @@ export default function AttachProjectDialog({
       const list = linkTo ? await linkProjectMachine(linkTo, server, run, projects) : await run();
       onAttached(server, list);
       onClose();
-      const p = list.find(project => !attached.has(project.path));
-      if (share && cloudReady && p && server === LOCAL && !linkTo) {
-        const remote = remoteOf(p);
-        openCloudSettings.emit({ projects: true, name: p.name, localPath: p.path, repo: remote?.startsWith("github.com/") ? remote.slice(11) : undefined });
-      }
-      setShare(false);
     } catch (e) {
       setFailure(String(e));
     } finally {
@@ -317,10 +307,6 @@ export default function AttachProjectDialog({
           )}
         </div>
 
-        {cloudReady && !localOnly && !linkTo && server === LOCAL && <div className="flex items-center justify-between gap-2 text-ui">
-          <label className="flex items-center gap-2"><input type="checkbox" checked={share} onChange={e => setShare(e.target.checked)} />Choose workspace access after attaching</label>
-          <Button size="sm" variant="outline" type="button" onClick={() => { onClose(); openCloudSettings.emit("workspaceProjects"); }}>Empty Cloud project</Button>
-        </div>}
         {failure && <p className="text-ui whitespace-pre-wrap text-destructive">{failure}</p>}
 
         {/* One row either way: the path field takes the place of the two

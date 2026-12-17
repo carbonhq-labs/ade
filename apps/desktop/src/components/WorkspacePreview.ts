@@ -119,7 +119,6 @@ export const WorkspacePreview = createContext<{
     answerFor: (sessionId: string) => ComposerAnswer | ((text: string) => boolean | Promise<boolean>) | undefined;
   };
   AtomStatus?: ComponentType<{ sessionId: string }>;
-  Settings: ComponentType;
   Activity: ComponentType<{
     sessionId?: string; state?: MarkState; label?: string; size?: number; speed?: number; paused?: boolean;
   }>;

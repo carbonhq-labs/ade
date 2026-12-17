@@ -288,19 +288,6 @@ describe("grouping by git remote", () => {
     }
   });
 
-  it("files a Cloud task under the one project its remote, else its name, points at", () => {
-    const site = on("local", "/Users/me/site", { name: "site", remote: "github.com/a/site" });
-    const loose = on("boat", "/home/me/site", { name: "site", remote: null });
-    const fork = on("niisan", "C:\\site", { name: "site", remote: "github.com/b/site" });
-    const task = (remote: string | null) => on("cloud-1", "/home/user/task", { name: "site", remote });
-    const lookup = (list: Project[]) => groupProjects(list).map((p) => p.lookupFolders ?? []);
-    // A different repository never joins through the remote-less copy.
-    expect(lookup([site, loose, task("github.com/b/site")]).flat()).not.toContain(task(null).path);
-    expect(lookup([site, loose, task("github.com/a/site")])[0]).toContain(task(null).path);
-    // A remote-less task between two remotes of one name joins neither.
-    expect(lookup([site, fork, task(null)]).flat()).not.toContain(task(null).path);
-  });
-
   it("joins remote-less copies whatever order they arrive in, and none that contest a machine", () => {
     const named = on("boat", "/home/me/carbon", { name: "carbon" });
     const ade = on("niisan", "C:\\ade", { remote: null });
@@ -346,13 +333,4 @@ describe("grouping by git remote", () => {
     const left = groupProjects([niisan, boat]);
     expect(machinesOf(left[0])).toEqual([boat, niisan]);
   });
-});
-
-it("groups Cloud history without offering an old task as a new checkout", () => {
-  const task = { ...mac, path: qualify("/home/user/carbon-task", "cloud-123"), folders: [] };
-  const [project] = groupProjects([task, mac, box], [task.path]);
-  expect(machinesOf(project)).toEqual([mac, box]);
-  expect(preferredPath(project)).toBe(mac.path);
-  expect(projectOf([project], task.path)).toBe(project);
-  expect(groupProjects([task])).toEqual([]);
 });

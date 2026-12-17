@@ -11,7 +11,6 @@ import { useAgentAvailability } from "@/hooks/useAgentAvailability";
 import { useBoardOverview } from "@/hooks/useBoard";
 import { referenceMarkdown } from "@/lib/board/context";
 import { acpLabel } from "@/lib/acpAgents";
-import { cloudDialog, openCloudSettings, useCloudAccount } from "@/lib/workspaceCloud";
 import { LOCAL } from "@/lib/transport";
 import type { Harness, SessionIndexItem } from "@/types/events";
 import AtomAppearance from "./AtomAppearance";
@@ -27,7 +26,6 @@ export default function NewAtomDialog({ act, harness, agents, onClose, onCreated
   onClose: () => void;
   onCreated: (id: string) => void;
 }) {
-  const { plan, ready: cloudReady } = useCloudAccount();
   const availability = useAgentAvailability(LOCAL);
   const missing = (h: Harness) => availability?.some((a) => a.harness === h && !a.available) ?? false;
   const [name, setName] = useState(source?.title ?? "");
@@ -147,11 +145,6 @@ Read the original conversation for context with \`carbon session read ${source.s
               {source && <p className="text-ui text-muted-foreground">
                 The Atom gets its own workspace and a reference to this conversation in memory. The original thread stays here.
               </p>}
-              {!source && plan && <Button type="button" variant="outline" onClick={() => {
-                onClose();
-                if (!cloudReady) return openCloudSettings.emit("accounts");
-                cloudDialog.emit({ kind: "atom", name: name.trim() });
-              }}>Create in Carbon Cloud</Button>}
               {notice && <p role="note" className="text-ui text-muted-foreground">{notice}</p>}
             </fieldset>
           )}

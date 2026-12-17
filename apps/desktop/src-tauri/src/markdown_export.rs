@@ -85,9 +85,9 @@ pub async fn save_canvas_binary(app: tauri::AppHandle, title: String, format: St
     save_binary(app, title, data, label, extension).await
 }
 
-/// Keep untrusted Cloud files on this device, at a destination chosen in the save sheet.
+/// Keep untrusted chat files on this device, at a destination chosen in the save sheet.
 #[tauri::command]
-pub async fn save_cloud_artifact(
+pub async fn save_chat_file(
     app: tauri::AppHandle,
     name: String,
     content: String,
@@ -281,7 +281,7 @@ mod tests {
     }
 
     #[test]
-    fn cloud_files_have_safe_names_and_bounded_canonical_data() {
+    fn chat_files_have_safe_names_and_bounded_canonical_data() {
         assert_eq!(artifact_name("RésumÉ.PDF"), "RésumÉ.PDF");
         assert_eq!(artifact_name("launch.command"), "launch.command.bin");
         for name in [
@@ -298,7 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cloud_download_cannot_replace_a_file_or_drop_the_safe_suffix() {
+    fn a_chat_download_cannot_replace_a_file_or_drop_the_safe_suffix() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("script.sh.bin");
         write_artifact(&path, b"first").unwrap();

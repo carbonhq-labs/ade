@@ -125,7 +125,7 @@ pub mod wake;
 #[cfg(feature = "desktop")]
 pub mod servers;
 #[cfg(feature = "desktop")]
-mod cloud;
+mod onboarding;
 pub mod session;
 pub mod worktree_setup;
 pub mod share;
@@ -1113,23 +1113,11 @@ pub fn run() {
             servers::list_servers,
             servers::local_server,
             servers::local_machine_name,
-            cloud::cloud_onboarding_complete,
-            #[cfg(target_os = "macos")]
-            provider_connections::mac_cloud_session,
-            cloud::prepare_cloud,
-            cloud::discard_cloud,
+            onboarding::onboarding_complete,
             #[cfg(target_os = "macos")]
             provider_connections::mac_provider_connection,
             #[cfg(target_os = "macos")]
             provider_connections::github_device_login,
-            cloud::logins::cloud_login_settings,
-            cloud::logins::set_cloud_login_enabled,
-            #[cfg(target_os = "macos")]
-            cloud::claude::cloud_claude_label,
-            #[cfg(target_os = "macos")]
-            cloud::claude::connect_cloud_claude,
-            #[cfg(target_os = "macos")]
-            cloud::claude::forget_cloud_claude,
             servers::add_server,
             servers::remove_server,
             servers::reconnect_servers,
@@ -1161,7 +1149,7 @@ pub fn run() {
             markdown_export::save_powerpoint_file,
             markdown_export::save_svg_file,
             markdown_export::save_canvas_binary,
-            markdown_export::save_cloud_artifact,
+            markdown_export::save_chat_file,
             browser_open,
             #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux", windows)))]
             cef::browser_tabs,

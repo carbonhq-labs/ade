@@ -1,4 +1,3 @@
-import { SharedItems, ShareCopy } from "@/components/cloud/SharedItems";
 import { canvasPath } from "@/lib/canvasFile";
 import { useCanvasActivity } from "@/lib/canvasActivity";
 import { useCanvasWindowPart } from "@/lib/canvasWindow";
@@ -401,7 +400,7 @@ export function CanvasLibrary({
             <header className="mb-8 flex flex-wrap items-center justify-between gap-3">
               <h1 className="truncate text-xl font-medium">{title}</h1>
               <div className="flex flex-wrap items-center gap-2">
-                <SharedItems collection="folder" />
+
                 {!archived && (
                   <>
                     <Button size="sm" disabled={library.busy} onClick={() => create("create")}>
@@ -541,7 +540,7 @@ export function CanvasLibrary({
                         setRenaming(pendingRename.current);
                         pendingRename.current = null;
                       }}>
-                      {!archived && <ShareCopy file={file} />}
+
                       {!archived && (
                         <DropdownMenuItem
                           className="text-ui"

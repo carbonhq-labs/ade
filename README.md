@@ -81,6 +81,8 @@ from **Automations**. You can pause the schedule or run it on demand.
 carbon automation new "Run the link checker and list broken links" --schedule "daily 09:00"
 ```
 
+Carbon runs without a Carbon account. Connect agents with your own subscriptions or API keys, attach local projects, or add a server you manage in Settings → Servers. The public workspace contains the desktop, website and docs apps; it does not require a hosted account service.
+
 ## Layout
 
 | Path                | What                                                   |
@@ -125,6 +127,8 @@ filtered run with a bare `cargo test`.
 The [engineering docs](apps/desktop/docs/README.md) map subsystems and checks.
 See the [docs app guide](apps/docs/README.md) for its build and rewrite setup,
 and the [iOS guide](apps/ios/README.md) for native build and test commands.
+
+To check the standalone runtime, build `carbon-serve` from `apps/desktop/src-tauri` with `cargo build --no-default-features --features serve --bin carbon-serve`. Then run `node scripts/verify-standalone.mjs` from `apps/desktop`. The check uses two temporary data directories and loopback servers to verify local projects, agent account discovery, and a user-managed remote connection.
 
 ## The `carbon` CLI
 

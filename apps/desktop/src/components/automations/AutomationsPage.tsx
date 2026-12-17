@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useCloudAccount } from "@/lib/workspaceCloud";
-import { Dialog } from "@/components/ui/dialog";
 import { AutomationBrowser, AutomationTab, useAutomationBrowser } from "./AutomationBrowser";
 import { automationStatus, filterAutomations } from "./filters";
 import { Mark } from "./TriggerMark";
 import type { Template } from "./templates";
-import { external, Schedules, SharedAutomations } from "@/components/cloud/SharedAutomations";
 import { useEnabledAgents } from "@/hooks/useEnabledAgents";
 import { ArrowUpRight, ChevronDown, ChevronRight, Pencil, Play } from "lucide-react";
 import { AGENT_NAMES } from "@/components/settings/agentConfig";
@@ -148,8 +145,6 @@ function AutomationList({
   const browser = useAutomationBrowser("All automations");
   const { filters, sorted } = browser;
   const [template, setTemplate] = useState<Template>();
-  const { w, overview, ready } = useCloudAccount();
-  const connected = ready && w && overview && overview.compute !== false && !overview.demo && external(overview);
   const [inventory, setInventory] = useState<Inventory>();
   const [selected, setSelected] = useState<string | null>(null);
   const [editor, setEditor] = useState<Automation | "new" | null>(prefill ? "new" : null);
@@ -243,7 +238,7 @@ function AutomationList({
         projects={options}
         create={create}
         available={(t) =>
-          t.source === "Schedule" || (!!connected && (t.source === "Webhook" || (t.source === "Slack" && !overview?.hosted)))
+          t.source === "Schedule"
         }
         choose={(t) => {
           setTemplate(t);
@@ -251,7 +246,6 @@ function AutomationList({
         }}
         actions={
           <>
-            <SharedAutomations />
             {remotes.length > 0 && (
               <SelectField
                 label="Machine"
@@ -339,7 +333,6 @@ function AutomationList({
                       )}
                     </div>
                     <div className="flex flex-wrap gap-1.5">
-                      {!board && server === LOCAL && <SharedAutomations copy={spec} />}
                       {!board && (
                         <Button
                           size="sm"
@@ -413,29 +406,6 @@ function AutomationList({
           })}
         </div>
       </AutomationBrowser>
-      {connected &&
-        w &&
-        overview &&
-        template &&
-        (template.source === "Webhook" || (template.source === "Slack" && !overview.hosted)) && (
-          <Dialog
-            open
-            onOpenChange={(open) => {
-              if (!open) setTemplate(undefined);
-            }}
-          >
-            <Schedules
-              key={w.id}
-              w={w}
-              overview={overview}
-              copy={{
-                name: template.name,
-                prompt: template.prompt,
-                initialTrigger: { type: template.source === "Webhook" ? "webhook" : "slack" },
-              }}
-            />
-          </Dialog>
-        )}
       <AlertDialog
         open={!!deleting}
         onOpenChange={(open) => {

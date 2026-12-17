@@ -3,16 +3,13 @@ import { invoke, LOCAL, serverOfPath } from "./transport";
 import type { AgentAvailability, Harness, SessionSnapshot } from "@/types/events";
 
 export function continuationProject(projects: MachineProject[], path: string) {
-  const project = groupFor(projects, path);
-  if (project || !serverOfPath(path).startsWith("cloud-")) return project;
-  // A disposable Cloud checkout contributes history but cannot host a second session.
-  return projects.find(p => p.lookupFolders?.includes(path));
+  return groupFor(projects, path);
 }
 
 export function otherCheckouts(project: MachineProject, server: string) {
   return machinesOf(project).filter(p => {
     const id = serverOfPath(p.path);
-    return id !== server && !id.startsWith("cloud-");
+    return id !== server;
   });
 }
 

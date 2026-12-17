@@ -1,4 +1,3 @@
-import { ShareCopy } from "@/components/cloud/SharedItems";
 import { pathBasename } from "@/lib/paths";
 import { Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, Code2, Eye, FileText, Folder, History, Loader2, Link2, ListTree, MessageSquarePlus, MoreHorizontal, PanelTop, Presentation, Paperclip, SlidersHorizontal, Star, Trash2, Undo2, type LucideIcon } from "lucide-react";
@@ -195,7 +194,6 @@ export default function PageDocument({ page, active, projects, visibleProjects, 
       <DocumentTool label={draft.favorite ? "Remove from favorites" : "Add to favorites"} Icon={Star} selected={draft.favorite} disabled={draft.base.trashed} onClick={() => editPageDraft(page, { favorite: !draft.favorite })} />
       <DropdownMenu><DropdownMenuTrigger asChild><Button size="icon-sm" variant="ghost" aria-label="Document options"><MoreHorizontal /></Button></DropdownMenuTrigger><DropdownMenuContent className="w-56">
         <DropdownMenuLabel>Document</DropdownMenuLabel>
-        {!draft.base.trashed && <ShareCopy page={() => ({ title: draft.title || "Untitled", body: editor.current?.getMarkdown() ?? draft.markdown })} />}
         <DropdownMenuItem onSelect={() => void copyLink()}><Link2 />Copy document link</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => { flush(); setOutlineOpen(false); setHistoryOpen((v) => !v); }}><History />Version history</DropdownMenuItem>
         <DropdownMenuItem disabled={draft.base.trashed} onSelect={() => setLinkPickerOpen(true)}><Link2 />Link another Page</DropdownMenuItem>

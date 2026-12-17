@@ -48,7 +48,6 @@ export default function LiveComposer({ state, changeState, layout, floating, ato
   const [path, setPath] = useState(projects[0].path);
   const [branch, setBranch] = useState("main");
   const [base, setBase] = useState("main");
-  const [cloud, setCloud] = useState(false);
   const [remote, setRemote] = useState(false);
   const [progress, setProgress] = useState("");
   const [destinationName, setDestinationName] = useState("");
@@ -124,7 +123,7 @@ export default function LiveComposer({ state, changeState, layout, floating, ato
     setReceipt("Draft saved in this preview");
   }, { enabled: fresh });
   useHotkey("harness.next", () => selectAgent(nextHarness(harness, agents)), { enabled: fresh });
-  useHotkey("worktree.toggle", toggleWorktree, { enabled: fresh && !!path && !(workspace && cloud) });
+  useHotkey("worktree.toggle", toggleWorktree, { enabled: fresh && !!path });
   useHotkey("project.next", () => {
     const index = projectList.findIndex(p => p.path === path);
     setPath(projectList[(index + 1) % projectList.length].path);
@@ -142,7 +141,7 @@ export default function LiveComposer({ state, changeState, layout, floating, ato
   });
 
   const contextActions = { onAttach: () => void pickAttachments(draftKey), onMentionPage: () => setPickingPage(true) };
-  const destination = { projects: projectList, path, selectProject: setPath, onAttach: attach, cloud, setCloud };
+  const destination = { projects: projectList, path, selectProject: setPath, onAttach: attach };
   return (
     <div
       onDragOver={e => e.preventDefault()}
@@ -167,8 +166,6 @@ export default function LiveComposer({ state, changeState, layout, floating, ato
           <WorkspaceBar projects={projectList} projectPath={path || null} draftKey={draftKey}
             onSelectProject={next => { setPath(next ?? ""); setTree(null); }}
             onAttachProject={(_, list) => attach(list)}
-            cloud={{ state: cloud ? { project: path, ready: { server: "demo", path, branch: base } } : null,
-              start: () => setCloud(true), cancel: () => setCloud(false) }}
             existingWorktree={tree} selectExistingWorktree={next => { setWorktree(false); setTree(next); }}
             useWorktree={worktree} setUseWorktree={chooseCheckout}
             branches={{ current: branch, branches, worktreeBases: [...branches, "origin/main"], defaultBase: "main", dirty: 0 }}
@@ -241,7 +238,7 @@ export default function LiveComposer({ state, changeState, layout, floating, ato
             {...(!fresh && layout === "current" ? { conversation: { branch, tokens: 2_600_000, machine: {
               progress: progress || undefined,
               blocked: busy ? "Wait for this turn to finish before moving." : undefined,
-              choices: [{ name: remote ? "This computer" : "Cloud", local: remote, select: previewMove }],
+              choices: [{ name: remote ? "This computer" : "Remote server", local: remote, select: previewMove }],
             } } } : contextActions)}
             contextUsage={fresh ? null : { used: 74000, max: 200000 }}
             sessionId={fresh ? null : draftKey} isNewSession={fresh} busy={busy} modelLast={fresh}

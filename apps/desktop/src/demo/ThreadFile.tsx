@@ -4,7 +4,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { pushNotice } from "@/hooks/useNotices";
 import { formatBytes } from "@/lib/format";
-import type { DemoNotice } from "./cloudToasts";
+import type { DemoNotice } from "./remoteToasts";
 import { handoff } from "./handoff";
 import { downloadFile } from "./threadDownload";
 import archive from "./forge-preview.zip?url&inline";

@@ -1,14 +1,12 @@
 import { useContext, useState, type ReactNode } from "react";
-import { Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, MessageSquare, Settings, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, MessageSquare, X } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { openCloudSettings, useCloudAccount, hasPrivateWorkflows } from "@/lib/workspaceCloud";
 import { mergeReadiness, summarizeChecks } from "@/lib/pr";
 import { openIssue } from "@/lib/issue";
 import { relativeTime } from "@/lib/format";
 import type { PullRequest, PrComment } from "@/types/events";
 import Avatar from "../Avatar";
 import { Markdown } from "../chat/Markdown";
-import { ReviewForm } from "../settings/Reviews";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { ThreadActivity } from "./ThreadActivity";
 import { PreviewNavigation, useWorkspacePreview } from "../WorkspacePreview";
@@ -111,24 +109,6 @@ export function PullOverview({ pr, info, children, copy, onChecks, onDiff, statu
       </button>}
     </div>}
   </>;
-}
-
-export function PullReview({ pr }: { pr: PullRequest }) {
-  const { w, overview, ready } = useCloudAccount();
-  const repo = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d+\/?$/.exec(pr.url)?.[1];
-  const project = ready && w && overview && repo && !overview.preview && !overview.local && !overview.demo &&
-    (!overview.hosted || hasPrivateWorkflows(overview)) && w.projects.find(p =>
-      p.repo.toLowerCase() === repo.toLowerCase() && p.creator === overview.user.id && !p.archived &&
-      (!overview.hosted || p.audience === "private"));
-  return <details className="pull-section" open>
-    <summary>Carbon Review <ChevronDown/></summary>
-    {project && w && overview && pr.state === "OPEN"
-      ? <ReviewForm key={w.id + "/" + project.id} w={w} overview={overview} project={project} pull={pr.number}/>
-      : <div className="pull-review">
-        <span>Carbon review unavailable for this {pr.state === "OPEN" ? "repository" : "pull request"}.</span>
-        <button className="pull-blue" onClick={() => openCloudSettings.emit("workspaceReviews")}><Settings/>Review settings</button>
-      </div>}
-  </details>;
 }
 
 export function PullActivity({ pr, info, filter, setFilter, render }: {

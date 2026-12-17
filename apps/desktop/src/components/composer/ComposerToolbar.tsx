@@ -1,5 +1,4 @@
 import { useWorkspacePreview } from "@/components/WorkspacePreview";
-import type { CloudPicker } from "@/hooks/useCloud";
 import type { ReactNode } from "react";
 import { FileText, GitBranch, Plus } from "lucide-react";
 
@@ -59,8 +58,6 @@ export type ComposerToolbarProps = {
   permissionMode: ApprovalPolicy;
   onPermissionModeChange: (mode: ApprovalPolicy) => void;
 
-  managed?: import("@/lib/taskOptions").Destination;
-  cloud?: CloudPicker;
   destinationAbove?: boolean;
   existingCheckout?: string;
   projectPicker?: ReactNode;
@@ -128,7 +125,6 @@ export default function ComposerToolbar({
   loadingModels,
   permissionMode,
   onPermissionModeChange,
-  cloud, managed,
   destinationAbove,
   existingCheckout,
   projectPicker,
@@ -195,7 +191,6 @@ export default function ComposerToolbar({
 
       {isNewSession && !destinationAbove && (projectPicker ?? (
         <ProjectSelector
-          cloud={cloud} managed={managed}
           projects={projects}
           value={projectPath}
           onSelect={onSelectProject}
@@ -221,7 +216,7 @@ export default function ComposerToolbar({
         />
       )}
 
-      {isNewSession && !destinationAbove && projectPath && !cloud?.state && !managed?.active && (
+      {isNewSession && !destinationAbove && projectPath && (
         <div className="relative flex items-center">
           {existingCheckout && <span className="max-w-32 truncate text-ui text-muted-foreground">{existingCheckout}</span>}
           <WorktreeMenu

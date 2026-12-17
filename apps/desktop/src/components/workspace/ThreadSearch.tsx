@@ -135,8 +135,8 @@ export function ThreadSearch(props: Props) {
     if (props.pages.spaces) items.push({ group: "Actions", label: "Open Spaces", icon: <PanelsTopLeft />, run: props.pages.spaces });
   }
   for (const { id, label, Icon, rows } of settings) {
-    items.push({ group: "Settings", label: id === "workspace" ? "Workspace" : label, icon: <Icon />,
-      keywords: id === "workspace" ? "avatar logo name" : rows.join(" "), run: () => props.onSettings(id) });
+    items.push({ group: "Settings", label: label, icon: <Icon />,
+      keywords: rows.join(" "), run: () => props.onSettings(id) });
   }
 
   const results = filterCommands(items, category, query);

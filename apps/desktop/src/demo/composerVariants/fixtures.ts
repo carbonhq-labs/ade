@@ -80,7 +80,7 @@ Object.assign(window, {
       switch (cmd) {
         case "plugin:event|listen": return 1;
         case "machine_usage": return { cores: 4, cpu: 0.02, memory: [524288, 16357786], disk: [21810381, 67108864] };
-        case "list_servers": return [{ id: "demo", name: "Cloud", on: true, status: "connected" }];
+        case "list_servers": return [{ id: "demo", name: "Remote server", on: true, status: "connected" }];
         case "local_machine_name": return "Matthieu’s MacBook Pro";
         case "local_server": return { id: "local", status: "connected" };
         case "agent_availability": return HARNESS_ORDER.map(harness => ({ harness, available: true }));

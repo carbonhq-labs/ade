@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { ArrowUpRight, Check, RotateCcw } from "lucide-react";
 import LogoOrb from "@/components/LogoOrb";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { scenarios, type DemoNotice, type Example } from "./cloudToasts";
+import { scenarios, type DemoNotice, type Example } from "./remoteToasts";
 import "../App.css";
 import { designs, ToastIcon, ToastStack, useToastDesign, type Design } from "@/components/workspace/ToastStack";
 
