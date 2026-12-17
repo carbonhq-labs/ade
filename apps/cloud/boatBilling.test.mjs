@@ -118,13 +118,13 @@ test("a full-price checkout grants access with tax included or added, never with
   await visit();
   const order = polar.checkouts.get((await workspace()).checkout);
   polar.pay(id);
-  const inclusive = { ...order, tax_behavior: "inclusive", net_amount: 1667, tax_amount: 333, total_amount: 2000 };
+  const inclusive = { ...order, tax_behavior: "inclusive", net_amount: 1250, tax_amount: 250, total_amount: 1500 };
   for (const change of [
-    { tax_amount: 332 }, { total_amount: 1999 }, { tax_behavior: "exclusive" }, { tax_behavior: null },
-    { tax_amount: -1, net_amount: 2001 }, { tax_amount: 333.5, net_amount: 1666.5 },
-    { tax_amount: 2000, net_amount: 0 }, { discount_amount: 1 }, { discount_id: randomUUID() },
-    { tax_behavior: null, tax_amount: null, net_amount: 2000 },
-    { tax_behavior: "exclusive", net_amount: 2000, total_amount: 2332 },
+    { tax_amount: 249 }, { total_amount: 1499 }, { tax_behavior: "exclusive" }, { tax_behavior: null },
+    { tax_amount: -1, net_amount: 1501 }, { tax_amount: 250.5, net_amount: 1249.5 },
+    { tax_amount: 1500, net_amount: 0 }, { discount_amount: 1 }, { discount_id: randomUUID() },
+    { tax_behavior: null, tax_amount: null, net_amount: 1500 },
+    { tax_behavior: "exclusive", net_amount: 1500, total_amount: 1749 },
   ]) {
     Object.assign(order, inclusive, change);
     await assert.rejects(send(), refused(409));
@@ -141,7 +141,7 @@ test("a full-price checkout grants access with tax included or added, never with
   await visit();
   const next = polar.checkouts.get((await workspace()).checkout);
   const renewed = polar.pay(id);
-  Object.assign(next, { tax_behavior: "exclusive", net_amount: 2000, tax_amount: 400, total_amount: 2400 });
+  Object.assign(next, { tax_behavior: "exclusive", net_amount: 1500, tax_amount: 300, total_amount: 1800 });
   await send(renewed);
   assert.equal(await worker.verify(await workspace()), plans[0]);
 });

@@ -150,7 +150,7 @@ test("three Postgres logins verify onboarding, sign and refresh entitlements and
     const call = await listen(host);
     const { member, session, workspace } = await verifyOwner(call, () => mailbox[0].code);
     const customer = { external_id: workspace, id: randomUUID(), active_subscriptions: [{
-      id: randomUUID(), product_id: polar.products[0], amount: 2000, currency: "usd", status: "active",
+      id: randomUUID(), product_id: polar.products[0], amount: 1500, currency: "usd", status: "active",
       recurring_interval: "month", current_period_start: new Date(Date.now() - 86400000).toISOString(),
       current_period_end: new Date(Date.now() + 28 * 86400000).toISOString(),
     }] };

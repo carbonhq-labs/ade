@@ -173,7 +173,7 @@ test("scopes are independent, bind one project and never expose another member's
   const report = await api(balance, usage);
   assert.equal(report.workspace, workspace);
   assert.equal(report.unit, "weighted_seconds");
-  assert.equal(report.limit, 30000 * 60);
+  assert.equal(report.limit, 10000 * 60);
   assert(report.reserved > 0 && report.used <= report.reserved);
   assert.equal(report.available, report.limit - report.reserved);
   assert(!JSON.stringify(report).includes(member.id));

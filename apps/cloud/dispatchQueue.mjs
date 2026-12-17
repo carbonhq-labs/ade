@@ -117,6 +117,26 @@ export function dispatchQueue(store, dispatchSecret, clock = now, accepted, admi
     return receipt(row);
   }
 
+  async function pendingControls(workspace, machine, at, before) {
+    const rows = await all(`SELECT * FROM dispatch_jobs WHERE workspace=? AND action='workflow'
+      AND finished IS NULL AND position<?`, workspace, before);
+    const controls = [];
+    for (const row of rows) {
+      const job = await open(row, at);
+      if (job?.workflow?.data?.id === machine) controls.push({ row, action: job.workflow.action });
+    }
+    return controls;
+  }
+
+  async function reserveStop(job, at, position) {
+    if (job.action !== "workflow" || job.workflow.action !== "taskStop") return false;
+    const machine = job.workflow.data.id;
+    const controls = await pendingControls(job.workspace, machine, at, position + 1);
+    if (controls.some(c => c.action === "taskStop")) return false;
+    return controls.some(c => c.action === "taskResume") || await one(`SELECT 1 FROM machines
+      WHERE workspace=? AND id=? AND state IN ('running','starting')`, job.workspace, machine);
+  }
+
   async function enqueue(job, reserveHold) {
     const { expires, ...request } = encode(job);
     const text = JSON.stringify({ ...request, expires });
@@ -132,7 +152,8 @@ export function dispatchQueue(store, dispatchSecret, clock = now, accepted, admi
       requireThat(expires > at, "Dispatch request expired.", 410);
       const { total, local } = await one(`SELECT COUNT(*) total,COUNT(CASE WHEN workspace=? THEN 1 END) local
         FROM dispatch_jobs WHERE finished IS NULL`, workspace);
-      requireThat((Number(total) < 256 && Number(local) < 32) || await reserveHold?.(), "Dispatch queue full.", 429);
+      requireThat((Number(total) < 256 && Number(local) < 32) || await reserveHold?.() ||
+        await reserveStop(job, at, position), "Dispatch queue full.", 429);
       const row = { id: randomUUID(), workspace, member, issuer: keyId, request: requestId, action, digest: fingerprint,
         position: position + 1, created: at, deadline: Math.min(at + waitLimit, expires) };
       await run("UPDATE dispatch_lock SET position=? WHERE id=1", row.position);
@@ -203,9 +224,15 @@ export function dispatchQueue(store, dispatchSecret, clock = now, accepted, admi
   const validate = claim => held(claim, renew);
 
   function finish(claim, { status, taskId }) {
-    return held(claim, (row, at) => {
+    return held(claim, async (row, at) => {
       requireThat(Number.isInteger(status) && status >= 100 && status <= 599, "Invalid dispatch status.");
       const ok = status >= 200 && status < 300;
+      if (ok && claim.job.action === "workflow" && claim.job.workflow.action === "taskStop") {
+        const controls = await pendingControls(row.workspace, claim.job.workflow.data.id, at, row.position);
+        for (const control of controls) {
+          if (control.action === "taskResume") await settle(control.row, at, "failed", 409);
+        }
+      }
       return settle(row, at, ok ? "succeeded" : "failed", status, ok && taskId != null ? field(taskId, "task") : null);
     });
   }

@@ -1,9 +1,9 @@
 export const now = () => Math.floor(Date.now() / 1000);
 
 export const plans = [
-  { id: "plus", name: "Carbon Plus", dollars: 20, minutes: 30_000 },
-  { id: "pro", name: "Carbon Pro", dollars: 100, minutes: 150_000 },
-  { id: "max", name: "Carbon Max", dollars: 200, minutes: 300_000 },
+  { id: "plus", name: "Carbon Plus", dollars: 15, minutes: 10_000, concurrentSandboxes: 10, startsPerMinute: 3, savedSnapshots: 3 },
+  { id: "pro", name: "Carbon Pro", dollars: 50, minutes: 50_000, concurrentSandboxes: 50, startsPerMinute: 8, savedSnapshots: 10 },
+  { id: "max", name: "Carbon Max", dollars: 100, minutes: 150_000, concurrentSandboxes: 150, startsPerMinute: 15, savedSnapshots: 25 },
 ];
 
 export const sizes = [

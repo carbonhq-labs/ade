@@ -65,6 +65,9 @@ export function leases(store, driver, authSecret, clock = now, workerGuard) {
     const at = clock();
     const duration = Math.min(windowSeconds, limit(w) - at, await available(w, m));
     requireThat(duration >= 60, "Less than one minute available. Stop another machine or wait for renewal.", 402);
+    if (workerGuard || driver.meteredStarts) {
+      requireThat(await store.startCapacity(w, at), "Workspace start limit reached. Wait or stop another machine.", 429);
+    }
     const deadline = at + duration;
     await run(`INSERT INTO usage(machine,workspace,period,started,"end",weight) VALUES(?,?,?,?,?,?)`,
       m.id, w.id, w.period, at, deadline, m.weight);

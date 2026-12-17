@@ -16,6 +16,8 @@ import { setupService } from "./splitSetup.mjs";
 import { privateBoatWorker } from "./splitWorker.mjs";
 import { secret } from "./store.mjs";
 
+export const currentLimits = { activeSandboxes: 100, creationRatePerMinute: 12, creationRequestsPerHour: 60, creationRequestsPerDay: 200 };
+
 export async function hostedFixture({ mail, manual = true, workflows = false, upgrade = false, delivery, createGuest = local,
   betaEmails, wrapServer, deferWorker = false }) {
   const socket = process.env.CARBON_TEST_PG_SOCKET;
@@ -114,7 +116,7 @@ export async function hostedFixture({ mail, manual = true, workflows = false, up
         return Response.json({ id: 1, full_name: "studio/demo", permissions: { pull: true } });
       },
       async boat(op, ...args) {
-        if (op === "limits") return JSON.stringify({ machineTypes: [{ type: "small", available: true }] });
+        if (op === "limits") return JSON.stringify({ currentLimits, machineTypes: [{ type: "small", available: true }] });
         if (op === "new") {
           const id = "bx_onboarding" + nextMachine++;
           const labels = Object.fromEntries(args.flatMap((arg, i) => arg === "--label" ? [args[i + 1].split("=")] : []));

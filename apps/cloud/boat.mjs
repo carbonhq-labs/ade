@@ -89,6 +89,7 @@ export async function availableFleet(boat = runBoat, window, onLimit) {
   requireThat(available.length, "No supported Boat machine sizes available.");
   return {
     sizes: sizes.map(s => ({ ...s, available: available.includes(s) })),
+    fleetLimits: limits.currentLimits,
     savedSnapshots: features?.some(f => f.key === "savedSnapshots" && f.available === true) ?? false,
   };
 }
@@ -121,7 +122,11 @@ export async function privateTaskDriver(guard, { boat = runBoat, forward = fetch
   const allocation = hostedAllocation(owned, config);
   const alert = window && onLimit && fenced(onLimit);
   const command = window ? supervisedBoat(boat, guard, allocation, window, alert) : owned;
-  const { sizes } = await availableFleet(command, window, alert);
+  const { sizes, fleetLimits } = await availableFleet(command, window, alert);
+  if (config.delivery) {
+    requireThat(["activeSandboxes", "creationRatePerMinute", "creationRequestsPerHour", "creationRequestsPerDay"]
+      .every(key => Number.isSafeInteger(fleetLimits?.[key]) && fleetLimits[key] > 0), "Check Boat fleet limits.", 503);
+  }
   const { start, stop, reconnect, connected, providerInfo, renew, forget, pulse, taskSignals, chat, close, changes, testTask, previewPort } =
     boatDriver(fenced(forward), command, fenced(openTunnel), api, allocation);
   return { start, stop, reconnect, connected, providerInfo, renew, forget, pulse, taskSignals, chat, close,
@@ -131,7 +136,7 @@ export async function privateTaskDriver(guard, { boat = runBoat, forward = fetch
         "Private GitHub access is read-only.", 403);
       return github(url, init);
     }),
-    sizes, operatingUntil: window?.end, requiresModel: true, requiresVerifiedLease: true, setup: true, reviewCheckout: true, savedSnapshots: false };
+    sizes, fleetLimits, operatingUntil: window?.end, requiresModel: true, requiresVerifiedLease: true, setup: true, reviewCheckout: true, savedSnapshots: false };
 }
 
 export function boatDriver(forward, boat = runBoat, openTunnel = tunnel, api = carbon, allocation) {
@@ -299,7 +304,7 @@ print(json.dumps([int(p) for p in sys.argv[1:] if missing(p)]))`;
     }
   }
   return {
-    start, stop, reconnect, connected, providerInfo, requiresModel: true, verify: verifyProvider, setup: true, reviewCheckout: true,
+    start, stop, reconnect, connected, providerInfo, requiresModel: true, meteredStarts: true, verify: verifyProvider, setup: true, reviewCheckout: true,
     reader: (m, data) => crewReader(boat, machineId(m), { ...data, provider: m.modelProvider },
       (...args) => upload(boat, machineId(m), ...args)),
     async captureArtifact(m, path) {

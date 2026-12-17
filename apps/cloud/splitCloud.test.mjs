@@ -76,7 +76,7 @@ async function fixture(t, { unverified = false, unpaid = false } = {}) {
   const models = await connections(store, migration.encryptionSecret);
   const version = await models.save(user.id, "anthropic", "sk-ant-api-" + secret());
   const customer = { external_id: workspace, id: randomUUID(), active_subscriptions: [{
-    id: randomUUID(), product_id: polar.products[0], amount: 2000, currency: "usd", status: "active",
+    id: randomUUID(), product_id: polar.products[0], amount: 1500, currency: "usd", status: "active",
     recurring_interval: "month", current_period_start: new Date().toISOString(),
     current_period_end: new Date(Date.now() + 30 * 86400000).toISOString(),
   }] };

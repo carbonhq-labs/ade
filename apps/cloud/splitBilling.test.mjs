@@ -38,7 +38,7 @@ async function fixture(t, key = secret()) {
   const polar = fixturePolar("");
   const hosted = splitBilling(store, polar, key);
   const worker = splitBilling(store, { products: polar.products }, key.publicKey ? { publicKey: key.publicKey } : key);
-  const sub = { id: "subscription", product_id: polar.products[0], status: "active", amount: 2000,
+  const sub = { id: "subscription", product_id: polar.products[0], status: "active", amount: 1500,
     currency: "usd", recurring_interval: "month", current_period_start: date(now() - 60),
     current_period_end: date(now() + 30 * 86400) };
   const customer = { id: "customer", external_id: "w", active_subscriptions: [sub] };
@@ -113,7 +113,7 @@ test("offline verification rejects hand-written plans, changed mappings, stale s
 
 test("subscriptions require an unambiguous active monthly USD product at its exact price", async t => {
   const { polar, worker, send, workspace, customer, sub } = await fixture(t);
-  for (const change of [{ status: "trialing" }, { amount: 1999 }, { amount: 2001 }, { currency: "eur" },
+  for (const change of [{ status: "trialing" }, { amount: 1499 }, { amount: 1501 }, { currency: "eur" },
     { product_id: "unknown" }, { product_id: polar.products[2] }, { recurring_interval: "year" },
     { recurring_interval_count: 3 }, { id: "" }, { current_period_start: date(now() + 600) },
     { current_period_end: date(now()) }, { current_period_end: "invalid" }, { ends_at: date(now()) },
@@ -285,7 +285,7 @@ test("refresh rechecks customer, subscription, price and cancellation, and stops
   const { polar, hosted, worker, send, workspace, customer, sub } = await fixture(t);
   for (const change of [{ external_id: "other" }, { id: "foreign" }, { deleted_at: date(now()) },
     { active_subscriptions: [] }, { active_subscriptions: [{ ...sub, id: "other" }] },
-    { active_subscriptions: [{ ...sub, amount: 1999 }] }]) {
+    { active_subscriptions: [{ ...sub, amount: 1499 }] }]) {
     await send();
     const w = await workspace();
     t.mock.timers.tick(halfDay);

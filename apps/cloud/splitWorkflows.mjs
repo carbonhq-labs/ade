@@ -130,12 +130,17 @@ export async function workerWorkflows(app, store, fleet, models, catalog, config
     }
   }
 
-  async function ready({ action, workspace, workflow }) {
-    if (action === "delivery" || !Object.hasOwn(engines, action) || await available(workspace)) return true;
-    if (action === "review") return !await store.one("SELECT 1 FROM review_rounds WHERE id=? AND state='Queued'", workflow.id);
+  async function needsStart({ action, workflow }) {
+    if (action === "delivery" && delivery) {
+      return !!await store.one(`SELECT 1 FROM task_delivery d JOIN machines m ON m.id=d.machine
+        WHERE m.id=? AND m.state='stopped' AND d.revision=? AND d.due=? AND d.held=0`,
+        workflow.id, workflow.revision, workflow.due);
+    }
+    if (action === "review") return !!await store.one("SELECT 1 FROM review_rounds WHERE id=? AND state='Queued'", workflow.id);
+    if (action !== "automation") return false;
     const schedule = await store.one(`SELECT s.state AS schedule,m.state AS atom FROM schedules s
       LEFT JOIN machines m ON m.id=s.atom WHERE s.id=?`, workflow.schedule);
-    return schedule?.schedule !== "Active" || schedule.atom === "running";
+    return schedule?.schedule === "Active" && schedule.atom !== "running";
   }
 
   async function execute(claim) {
@@ -214,5 +219,5 @@ export async function workerWorkflows(app, store, fleet, models, catalog, config
     }
     await delivery?.maintain();
   }
-  return { execute, recover, maintain, ready, delivery, previewServer: previews?.server };
+  return { execute, recover, maintain, needsStart, delivery, previewServer: previews?.server };
 }

@@ -93,6 +93,84 @@ async function fixture(t, createGuest, delivery) {
   return { f, store, workspace, project, post, submit, command, receipt, run, policy, schedule, desktop, webhook, login, teammate };
 }
 
+test("v7 leaves a burst queued without a claim or charge and permits a stop to free capacity", options, async t => {
+  const { f, desktop, post, run, store } = await fixture(t, undefined, await deliveryGithub(t));
+  const boat = f.transport.boat;
+  f.transport.boat = async (op, ...args) => op === "limits" ? JSON.stringify({
+    machineTypes: [{ type: "small", available: true }],
+    currentLimits: { activeSandboxes: 1, creationRatePerMinute: 12, creationRequestsPerHour: 60, creationRequestsPerDay: 200 },
+  }) : boat(op, ...args);
+  await f.restart();
+  const create = requestId => post("desktop/create", { ...desktop, requestId, prompt: "Check the project" }, 202);
+  const receipt = requestId => post("desktop/receipt", { ...desktop, requestId });
+  const first = randomUUID(), next = randomUUID();
+  await Promise.all([create(first), create(first)]);
+  await f.worker.drain();
+  const { taskId } = await receipt(first);
+  assert(taskId);
+  const queued = await create(next);
+  await f.worker.drain();
+  assert.equal((await create(next)).id, queued.id);
+  assert.equal((await receipt(next)).state, "queued");
+  assert.equal((await store.one("SELECT attempts FROM dispatch_jobs WHERE id=?", queued.id)).attempts, 0);
+  assert.equal((await store.all("SELECT * FROM usage")).length, 1);
+  await run("taskStop", { id: taskId });
+  await f.worker.drain();
+  assert.equal((await receipt(next)).status, 201);
+  assert.equal(f.launches.length, 2);
+  assert.equal((await store.all("SELECT * FROM usage")).length, 2);
+  await run("taskStop", { id: (await receipt(next)).taskId });
+  const third = randomUUID(), fourth = randomUUID();
+  await create(third);
+  await f.worker.drain();
+  await run("taskStop", { id: (await receipt(third)).taskId });
+  await create(fourth);
+  await f.restart();
+  await f.worker.drain();
+  assert.equal((await receipt(fourth)).state, "queued");
+  assert.equal((await store.all("SELECT * FROM usage")).length, 3);
+  await store.run(`UPDATE usage SET started=started-60,"end"="end"-60 WHERE machine=?`, taskId);
+  await f.worker.drain();
+  assert.equal((await receipt(fourth)).status, 201);
+  assert.equal(f.launches.length, 4);
+});
+
+test("a full v7 queue admits an owner stop and cancels earlier queued resumes of that task only", options, async t => {
+  const { f, desktop, post, run, store, submit, command, receipt } = await fixture(t, undefined, await deliveryGithub(t));
+  const create = async () => {
+    const requestId = randomUUID();
+    await post("desktop/create", { ...desktop, requestId, prompt: "Run a check" }, 202);
+    await f.worker.drain();
+    const { taskId } = await post("desktop/receipt", { ...desktop, requestId });
+    assert(taskId);
+    return taskId;
+  };
+  const first = await create(), second = await create(), third = await create();
+  for (const id of [first, second]) await run("taskStop", { id });
+  const resume = id => command("taskResume", { id, size: "small", weight: 1, confirm: true });
+  const pending = resume(first), other = resume(second);
+  await submit(pending);
+  await submit(other);
+  for (let i = 0; i < 30; i++) await submit(resume(first));
+  await submit(resume(second), 429);
+  const stop = command("taskStop", { id: first });
+  await submit(stop);
+  await submit(command("taskStop", { id: first }), 429);
+  const liveStop = command("taskStop", { id: third });
+  await submit(liveStop);
+  await f.worker.drain();
+  await f.worker.drain();
+  assert.equal((await receipt(stop)).status, 200);
+  assert.equal((await receipt(liveStop)).status, 200);
+  assert.equal((await receipt(pending)).status, 409);
+  assert.equal((await receipt(other, 202)).state, "queued");
+  await store.run(`UPDATE usage SET started=started-60,"end"="end"-60`);
+  await f.worker.drain();
+  assert.equal((await receipt(other)).status, 200);
+  assert.equal((await store.one("SELECT state FROM machines WHERE id=?", first)).state, "stopped");
+  assert.equal((await store.all("SELECT * FROM usage")).length, 4);
+});
+
 async function deliveryTask(t) {
   const github = await deliveryGithub(t);
   const context = await fixture(t, undefined, github);

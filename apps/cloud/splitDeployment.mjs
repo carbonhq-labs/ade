@@ -272,7 +272,7 @@ export async function deployment(config) {
   }
 }
 
-export async function acquireWorker(store, hosted = false, maxMachines = 8) {
+export async function acquireWorker(store, hosted = false, { supervised, delivery, limits } = {}) {
   const id = randomUUID();
   const at = now();
   const result = await store.run(`UPDATE split_runtime SET owner=?,heartbeat=?,expires=?${hosted ? ",available_sizes=NULL" : ""}
@@ -289,9 +289,26 @@ export async function acquireWorker(store, hosted = false, maxMachines = 8) {
   async function guard() {
     requireThat(await held(), "Worker lease lost.", 503);
   }
-  async function available(workspace) {
-    const rows = await store.all(`SELECT workspace FROM machines WHERE state NOT IN ('stopped','deleted')`);
-    return rows.length < maxMachines && rows.filter(row => row.workspace === workspace).length < 2;
+  async function fleetRoom() {
+    const fleet = limits();
+    const at = now();
+    const totals = await store.one(`SELECT
+      (SELECT COUNT(*) FROM machines WHERE state NOT IN ('stopped','deleted')) AS running,
+      COUNT(CASE WHEN started>? THEN 1 END) AS minute, COUNT(CASE WHEN started>? THEN 1 END) AS hour,
+      COUNT(*) AS day FROM usage WHERE started>?`, at - 60, at - 3600, at - 86400);
+    return Math.min((supervised ? 1 : fleet.activeSandboxes) - Number(totals.running),
+      fleet.creationRatePerMinute - Number(totals.minute), fleet.creationRequestsPerHour - Number(totals.hour),
+      fleet.creationRequestsPerDay - Number(totals.day));
+  }
+  async function available(workspace, pending = 0, scan = {}) {
+    if (!delivery) {
+      const rows = await store.all(`SELECT workspace FROM machines WHERE state NOT IN ('stopped','deleted')`);
+      return rows.length < 8 && rows.filter(row => row.workspace === workspace).length < 2;
+    }
+    const w = await store.one("SELECT id,plan,expires FROM workspaces WHERE id=?", workspace);
+    if (!w || !store.active(w)) return true;
+    scan.room ??= await fleetRoom();
+    return pending < scan.room && store.startCapacity(w);
   }
   async function capacity(workspace) {
     await renew();

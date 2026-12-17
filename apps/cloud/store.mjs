@@ -98,6 +98,13 @@ export function open(file, databaseUrl) {
     requireThat(plan, "Choose a paid plan to use this workspace.", 402);
     return plan;
   }
+  async function startCapacity(w, at = now()) {
+    const plan = paid(w);
+    const { running, starts } = await one(`SELECT
+      (SELECT COUNT(*) FROM machines WHERE workspace=? AND state NOT IN ('stopped','deleted')) AS running,
+      (SELECT COUNT(*) FROM usage WHERE workspace=? AND started>?) AS starts`, w.id, w.id, at - 60);
+    return Number(running) < plan.concurrentSandboxes && Number(starts) < plan.startsPerMinute;
+  }
   async function allowance(w) {
     const { used, reserved } = await one(`SELECT
       coalesce(sum(${postgres ? "greatest" : "max"}(0,${postgres ? "least" : "min"}("end",?)-started)*weight),0) used,
@@ -214,5 +221,5 @@ export function open(file, databaseUrl) {
       };
     }));
   }
-  return { ...connection, initializeSchema: true, initialize, admin, allowed, share, removeMember, create, join, access, paid, hasPlan, active, allowance, overview };
+  return { ...connection, initializeSchema: true, initialize, admin, allowed, share, removeMember, create, join, access, paid, hasPlan, active, startCapacity, allowance, overview };
 }

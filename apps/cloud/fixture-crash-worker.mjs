@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { currentLimits } from "./fixture-hosted.mjs";
 import { privateBoatWorker } from "./splitWorker.mjs";
 
 assert(process.send && !process.env.BOAT_API_KEY && process.env.CARBON_TEST_PG_SOCKET?.startsWith("/"));
@@ -7,7 +8,7 @@ process.once("message", async config => {
   assert.match(config.deployment, /^host[a-f0-9]{32}$/);
   const worker = await privateBoatWorker(config, {
     async boat(op, ...args) {
-      if (op === "limits") return JSON.stringify({ machineTypes: [{ type: "small", available: true }] });
+      if (op === "limits") return JSON.stringify({ currentLimits, machineTypes: [{ type: "small", available: true }] });
       assert.equal(op, "new");
       process.send(args.filter((_, i) => args[i - 1] === "--label"));
       return new Promise(() => {});
